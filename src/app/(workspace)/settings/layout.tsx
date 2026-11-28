@@ -25,16 +25,13 @@ export default function SettingsLayout({
   ];
 
   return (
-    <div className="p-4 sm:p-8 max-w-5xl mx-auto space-y-6">
+    <div className="p-4 sm:p-8 max-w-5xl mx-auto space-y-5">
       {/* Settings Header */}
-      <div className="pb-4 border-b border-[var(--border)]">
-        <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">Settings</h1>
-        <p className="text-xs text-[var(--text-muted)] mt-1">
-          Manage AI providers, reasoning models, visual aesthetics, and integrations.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+        <h1 className="text-lg font-bold tracking-tight text-[var(--text)]">Settings</h1>
 
         {/* Tab navigation */}
-        <div className="flex items-center gap-1.5 overflow-x-auto mt-4 pb-1 text-xs">
+        <div className="flex items-center gap-1.5 overflow-x-auto text-xs">
           {settingsTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = pathname === tab.href || pathname.startsWith(`${tab.href}/`);

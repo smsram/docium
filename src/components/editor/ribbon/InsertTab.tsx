@@ -42,8 +42,10 @@ import { ShapeType } from '../extensions/ShapeNode';
 import { Dropdown, DropdownItem } from '@/components/ui/Dropdown';
 import { Popover } from '@/components/ui/Popover';
 import { InputDialog } from '@/components/ui/InputDialog';
+import { WorkspaceImagePickerModal } from '../modals/WorkspaceImagePickerModal';
 
 interface InsertTabProps {
+  workspaceId?: string;
   editor: Editor | null;
   onOpenLinkModal: () => void;
   onOpenCitationModal: () => void;
@@ -55,6 +57,7 @@ interface InsertTabProps {
 }
 
 export function InsertTab({
+  workspaceId,
   editor,
   onOpenLinkModal,
   onOpenCitationModal,
@@ -69,6 +72,7 @@ export function InsertTab({
   const [showSymbolsPopover, setShowSymbolsPopover] = useState(false);
   const [showCellShading, setShowCellShading] = useState(false);
   const [showImageUrlDialog, setShowImageUrlDialog] = useState(false);
+  const [showWorkspaceImagePicker, setShowWorkspaceImagePicker] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!editor) return null;
@@ -363,6 +367,12 @@ export function InsertTab({
       icon: ImageIcon,
       onClick: handleInsertImageUrl,
     },
+    {
+      id: 'img-workspace',
+      label: 'Select from Workspace...',
+      icon: ImageIcon,
+      onClick: () => setShowWorkspaceImagePicker(true),
+    },
   ];
 
   const calloutDropdownItems: DropdownItem[] = [
@@ -514,6 +524,30 @@ export function InsertTab({
               items={tableStyleDropdownItems}
               menuWidth="w-48"
             />
+
+            {/* Allow Table Break Across Pages Toggle */}
+            {(() => {
+              const allowBreak = editor.getAttributes('table')?.breakAcrossPages !== false;
+              return (
+                <button
+                  type="button"
+                  onClick={() => editor.chain().focus().setTableBreakAcrossPages(!allowBreak).run()}
+                  className={`flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                    allowBreak
+                      ? 'bg-[var(--primary-light)] text-[var(--primary)]'
+                      : 'hover:bg-[var(--accent)] text-[var(--text-muted)]'
+                  }`}
+                  title={
+                    allowBreak
+                      ? 'Break rows across pages: Enabled (click to keep table together on one page)'
+                      : 'Break rows across pages: Disabled (click to allow splitting across pages)'
+                  }
+                >
+                  <Split className="h-3 w-3" />
+                  <span>{allowBreak ? 'Break Pages' : 'Keep Together'}</span>
+                </button>
+              );
+            })()}
 
             <button
               type="button"
@@ -738,6 +772,15 @@ export function InsertTab({
           setShowImageUrlDialog(false);
         }}
         onCancel={() => setShowImageUrlDialog(false)}
+      />
+
+      <WorkspaceImagePickerModal
+        isOpen={showWorkspaceImagePicker}
+        onClose={() => setShowWorkspaceImagePicker(false)}
+        workspaceId={workspaceId}
+        onSelectImage={(url, alt) => {
+          editor.chain().focus().setImage({ src: url, alt: alt || '' }).run();
+        }}
       />
     </div>
   );

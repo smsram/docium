@@ -86,6 +86,7 @@ export class GeminiAdapter implements BaseProviderAdapter {
       contents,
       generationConfig: {
         temperature: options.temperature ?? 0.4,
+        ...(options.maxTokens ? { maxOutputTokens: options.maxTokens } : {}),
       },
     };
 

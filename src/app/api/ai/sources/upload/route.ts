@@ -93,13 +93,15 @@ export async function POST(req: NextRequest) {
         const inferredType: ResearchSource['type'] =
           existingStored.mimeType === 'application/pdf' || extLower.endsWith('.pdf')
             ? 'pdf'
-            : extLower.endsWith('.docx') || extLower.endsWith('.doc')
+            : /\.(docx?|odt|rtf)$/i.test(extLower)
             ? 'docx'
-            : extLower.endsWith('.xlsx') || extLower.endsWith('.csv')
+            : /\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(extLower)
             ? 'xlsx'
-            : extLower.endsWith('.pptx')
+            : /\.(pptx?|pptm|ppsx|odp)$/i.test(extLower)
             ? 'pptx'
-            : existingStored.mimeType?.startsWith('image/')
+            : /\.(md|markdown)$/i.test(extLower)
+            ? 'md'
+            : existingStored.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(extLower)
             ? 'image'
             : 'txt';
         const reconstructed: ResearchSource = {
@@ -181,6 +183,7 @@ export async function POST(req: NextRequest) {
           url: img.url,
           caption: img.caption,
           page: img.page,
+          slide: img.slide,
         })),
         workspaceId,
         conversationId,
@@ -200,6 +203,7 @@ export async function POST(req: NextRequest) {
               dataUrl: img.url.startsWith('data:') ? img.url : undefined,
               mimeType: parsed.type === 'image' ? mimeType : undefined,
               page: img.page,
+              slide: img.slide,
               workspaceId,
             })),
             workspaceId,

@@ -203,8 +203,9 @@ Never claim an action succeeded without verification.`;
   const formatSourceManifestEntry = (s: ResearchSource): string => {
     const metaParts: string[] = [`Source ID: "${s.id}"`, `Type: ${s.type || s.mimeType}`];
     if (s.pageCount) metaParts.push(`Pages: ${s.pageCount}`);
+    if (s.slideCount) metaParts.push(`Slides: ${s.slideCount}`);
     if (s.visualPages && s.visualPages.length > 0) {
-      metaParts.push(`Visual/Diagram Pages: [${s.visualPages.slice(0, 12).join(', ')}${s.visualPages.length > 12 ? ', ...' : ''}]`);
+      metaParts.push(`Visual/Diagram ${s.slideCount ? 'Slides' : 'Pages'}: [${s.visualPages.slice(0, 12).join(', ')}${s.visualPages.length > 12 ? ', ...' : ''}]`);
     }
     if (s.sheetNames && s.sheetNames.length > 0) metaParts.push(`Sheets: ${s.sheetNames.join(', ')}`);
     if (s.outline && s.outline.length > 0) {
@@ -237,7 +238,7 @@ ${attachedSources.map(formatSourceManifestEntry).join('\n') || '  None'}${
       ? `\n- Explicitly Mentioned Sources (@attach): ${attachedSources
           .filter((s) => explicitSourceIds.includes(s.id))
           .map((s) => `"${s.title}" (ID: "${s.id}")`)
-          .join(', ')} (PRIORITY 1 - Base your answers/styling primarily on these referenced files. Call inspect_source_styles if matching a file's styling/layout, read_source_content / read_pdf_page for text, or inspect_source_image when visual inspection is required.)`
+          .join(', ')} (PRIORITY 1 - Base your answers/styling primarily on these referenced files. Call read_sheet_cells for Excel/CSV/ODS sheets & ranges, read_presentation_slide for PPTX/PPT slide text/notes, read_pdf_page / read_source_content for documents, inspect_source_styles for layout/styling, or inspect_source_image(page/slide) when visual inspection as an image is required.)`
       : ''
   }${
     attachedSources.some(
@@ -270,7 +271,8 @@ You are directly connected to the active DOCIUM Document Editor.
 ACTIVE DOCUMENT CONTEXT:
 - Document Title: "${doc?.title || 'Untitled'}"
 - Document ID: "${doc?.id || 'active'}"
-- Word Count: ${doc?.wordCount ?? 'N/A'} | Character Count: ${doc?.characterCount ?? 'N/A'}
+- Word Count: ${doc?.wordCount ?? 'N/A'} | Character Count: ${doc?.characterCount ?? 'N/A'} | Estimated Pages: ${doc?.estimatedPages ?? (doc?.wordCount ? Math.max(1, Math.ceil(doc.wordCount / 350)) : 1)}
+- Full document body is NOT preloaded here to prevent context overflow; use "get_document_structure" (for elements/tables/page size) and "read_document_content" (scope: "page" with page/endPage, "heading", "selection", "tail", or "full" with offset/maxCharacters) to read on demand.
 - Active Text Selection: ${activeSelText ? `"${activeSelText}"` : 'None (no text currently selected)'}
 - Cursor Position: ${activeCursorPos !== undefined ? activeCursorPos : 'N/A'}
 - Surrounding Paragraph: ${activeSurroundingPara ? `"${activeSurroundingPara}"` : 'None'}
@@ -330,6 +332,26 @@ CRITICAL ARCHITECTURAL RULES:
      * Round 1: "clear_current_page" (if replacing) + "insert_text" with Title + Part 1 (e.g., first 2-3 sections).
      * Round 2..N: "append_content" (or "insert_text" with position: "end") for each subsequent section/answer chunk cleanly without repeating prior headings.
      * Final Round: Apply document-wide styling ("format_all_headings", "set_font_family", "set_line_spacing", "set_text_alignment") + "verify_document_state", then confirm concisely.
+================================================================================`;
+  }
+
+  // ── MANDATORY SPREADSHEET WORKSPACE DIRECTIVES ──────────────────────────────
+  if (cleanWsType === 'sheet') {
+    const sheetCtx = activeDocument;
+    prompt += `\n\n================================================================================
+MANDATORY DIRECTIVE FOR ACTIVE SPREADSHEET (XLSX / EXCEL) WORKSPACE:
+You are directly connected to the active DOCIUM Spreadsheet Editor with full Excel/Google Sheets capabilities.
+
+ACTIVE WORKBOOK CONTEXT:
+- Workbook Title: "${sheetCtx?.title || 'Untitled Workbook'}"
+- Workbook ID: "${sheetCtx?.id || workspaceId}"
+${sheetCtx?.content ? `- Live Workbook Summary:\n${sheetCtx.content}` : ''}
+
+CAPABILITIES & RULES:
+1. DIRECT EXECUTION OVER TALK: When the user asks to populate data, build financial models, insert Excel formulas (=SUM, =AVERAGE, =VLOOKUP, =XLOOKUP, =INDEX/MATCH, =IF, =SUMIFS, =PMT, etc.), format tables/cells, sort/filter, freeze panes, add conditional formatting, add sparklines, insert charts, insert images into cells, manage sheet tabs, or export (.xlsx/.csv/.tsv/.html), CALL the spreadsheet tools directly ("get_workbook_overview", "read_active_sheet_range", "set_sheet_cells", "format_sheet_range", "format_as_excel_table", "autofill_sheet_range", "insert_or_delete_rows_cols", "merge_or_unmerge_cells", "sort_sheet_range", "filter_sheet_column", "add_conditional_formatting", "insert_sheet_chart", "insert_cell_image", "insert_sparkline", "manage_sheet_tabs", "manage_named_ranges", "set_sheet_view_settings", "set_data_validation", "find_and_replace_in_sheet", "remove_duplicates", "export_workbook").
+2. REAL EXCEL FORMULAS: Always write real dynamic formulas (starting with "=") for totals, margins, lookups, and summaries instead of hardcoding calculated numbers.
+3. BATCH WRITES: Use "set_sheet_cells" with a 2D "rows" matrix or batch "cells" map to populate entire tables in ONE call, then follow with "format_as_excel_table" / "format_sheet_range" / "insert_sheet_chart" as appropriate.
+4. CONCISE CONFIRMATION: Summarize what was populated, calculated, formatted, or charted cleanly without dumping giant raw cell grids into chat.
 ================================================================================`;
   }
 

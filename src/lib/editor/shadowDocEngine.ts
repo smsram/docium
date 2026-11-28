@@ -70,6 +70,106 @@ function normalizeForMatch(s: string): string {
     .trim();
 }
 
+export interface LogicalHtmlTable {
+  logicalIndex: number;
+  tableId: string;
+  start: number;
+  end: number;
+  rawHtml: string;
+  mergedHtml: string;
+  text: string;
+  rowCount: number;
+  colCount: number;
+  hasHeaderRow: boolean;
+}
+
+/**
+ * Groups consecutive HTML `<table>` elements where continuation slices carry
+ * `data-split-continuation="true"` or a matching `data-table-id` into unified logical tables.
+ */
+export function extractLogicalHtmlTables(html: string): LogicalHtmlTable[] {
+  if (!html) return [];
+  const rawMatches = Array.from(html.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi));
+  const groups: Array<{
+    tableId: string;
+    start: number;
+    end: number;
+    slices: Array<{ raw: string; openTag: string; inner: string }>;
+  }> = [];
+
+  for (const m of rawMatches) {
+    const raw = m[0];
+    const start = m.index ?? 0;
+    const end = start + raw.length;
+    const openMatch = raw.match(/^<table\b([^>]*)>/i);
+    const attrs = openMatch?.[1] || '';
+    const openTag = openMatch?.[0] || '<table>';
+    const inner = raw.slice(openTag.length, raw.length - '</table>'.length);
+    const isCont = /data-split-continuation=["']true["']/i.test(attrs);
+    const tableIdMatch = attrs.match(/data-table-id=["']([^"']+)["']/i);
+    const tableId = tableIdMatch?.[1] || '';
+
+    const prev = groups[groups.length - 1];
+    const sharesId = Boolean(prev && tableId && prev.tableId === tableId);
+    if (prev && (isCont || sharesId)) {
+      prev.end = end;
+      prev.slices.push({ raw, openTag, inner });
+    } else {
+      groups.push({
+        tableId: tableId || `table-${groups.length + 1}`,
+        start,
+        end,
+        slices: [{ raw, openTag, inner }],
+      });
+    }
+  }
+
+  return groups.map((g, logicalIndex) => {
+    const rawHtml = g.slices.map((s) => s.raw).join('');
+    let mergedHtml = g.slices[0].raw;
+    if (g.slices.length > 1) {
+      const firstOpenClean = g.slices[0].openTag.replace(/\s*data-split-continuation=["'][^"']*["']/gi, '');
+      const combinedRows = g.slices
+        .map((s) => (s.inner.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || []).join(''))
+        .join('');
+      mergedHtml = `${firstOpenClean}<tbody>${combinedRows}</tbody></table>`;
+    }
+    const rowCount = (mergedHtml.match(/<tr\b/gi) || []).length;
+    const thCount = (mergedHtml.match(/<th\b/gi) || []).length;
+    const tdCount = (mergedHtml.match(/<td\b/gi) || []).length;
+    const colCount = Math.max(thCount, Math.round(tdCount / Math.max(1, rowCount)));
+    return {
+      logicalIndex,
+      tableId: g.tableId,
+      start: g.start,
+      end: g.end,
+      rawHtml,
+      mergedHtml,
+      text: stripTagsToPlainText(mergedHtml),
+      rowCount,
+      colCount,
+      hasHeaderRow: thCount > 0,
+    };
+  });
+}
+
+/**
+ * Merges pagination-split continuation tables in an HTML string back into single tables.
+ */
+export function mergeSplitHtmlTables(html: string): string {
+  if (!html) return html;
+  const logical = extractLogicalHtmlTables(html);
+  if (logical.length === 0) return html;
+  let out = '';
+  let cursor = 0;
+  for (const tbl of logical) {
+    out += html.slice(cursor, tbl.start) + tbl.mergedHtml;
+    cursor = tbl.end;
+  }
+  out += html.slice(cursor);
+  return out;
+}
+
 /**
  * Parses top-level HTML blocks from document content HTML.
  */
@@ -287,6 +387,35 @@ function findBlockInHtml(
   }
 
   const reqType = (blockType || 'any').toLowerCase();
+  if (reqType === 'table') {
+    let tables = extractLogicalHtmlTables(html);
+    if (afterHeading) {
+      const sec = findHeadingSectionSpanInHtml(html, afterHeading);
+      if (sec.found) {
+        tables = tables.filter((t) => t.start >= sec.headingStart && t.end <= sec.sectionEnd);
+      }
+    }
+    const normQuery = containsText ? normalizeForMatch(containsText).toLowerCase() : '';
+    let matched: LogicalHtmlTable | undefined;
+    if (typeof blockIndex === 'number' && blockIndex >= 0 && !containsText) {
+      matched = tables[blockIndex];
+    } else {
+      matched = tables.find(
+        (t) => !normQuery || normalizeForMatch(t.text).toLowerCase().includes(normQuery)
+      );
+    }
+    if (!matched) return null;
+    return {
+      index: matched.logicalIndex,
+      tagName: 'table',
+      blockType: 'table',
+      start: matched.start,
+      end: matched.end,
+      rawHtml: matched.rawHtml,
+      text: matched.text,
+    };
+  }
+
   const filtered = blocks.filter((b) => {
     if (reqType === 'any') return true;
     if (reqType === 'code' || reqType === 'codeblock') return b.blockType === 'codeBlock';
@@ -508,7 +637,13 @@ export function validateActionAgainstActiveDoc(
     return { ok: true };
   }
 
-  if (action === 'style_table') {
+  if (action === 'style_table' || action === 'set_table_page_break') {
+    if (payload.applyToAll) {
+      if (extractLogicalHtmlTables(html).length === 0) {
+        return { ok: false, error: 'No tables found in document.' };
+      }
+      return { ok: true };
+    }
     const tbl = findBlockInHtml(
       html,
       'table',
@@ -517,7 +652,7 @@ export function validateActionAgainstActiveDoc(
       payload.afterHeading ? String(payload.afterHeading) : undefined
     );
     if (!tbl) {
-      return { ok: false, error: `No matching table found to style. ${suggestNearbyHints(html)}` };
+      return { ok: false, error: `No matching table found. ${suggestNearbyHints(html)}` };
     }
     return { ok: true };
   }
@@ -528,6 +663,61 @@ export function validateActionAgainstActiveDoc(
     const blk = findBlockInHtml(html, 'any', snippet || undefined, idx);
     if (!blk) {
       return { ok: false, error: `Target paragraph/block not found. ${suggestNearbyHints(html)}` };
+    }
+    return { ok: true };
+  }
+
+  if (
+    action === 'resize_image' ||
+    action === 'resize_shape' ||
+    action === 'resize_text_box' ||
+    action === 'resize_element'
+  ) {
+    const reqType =
+      action === 'resize_image'
+        ? 'image'
+        : action === 'resize_shape'
+        ? 'shape'
+        : action === 'resize_text_box'
+        ? 'textBox'
+        : String(payload.elementType || 'any').toLowerCase();
+
+    const imgCount = (html.match(/<img\b/gi) || []).length;
+    const shapeCount = (html.match(/data-type=["']docium-shape["']/gi) || []).length;
+    const tbCount = (html.match(/data-type=["']docium-textbox["']/gi) || []).length;
+
+    const avail =
+      reqType === 'image' || reqType === 'chart' || reqType === 'diagram'
+        ? imgCount
+        : reqType === 'shape'
+        ? shapeCount
+        : reqType === 'textbox' || reqType === 'text_box'
+        ? tbCount
+        : imgCount + shapeCount + tbCount;
+
+    if (avail === 0) {
+      return {
+        ok: false,
+        error: `No ${reqType === 'any' ? 'images, shapes, or text boxes' : reqType} found in active document.`,
+      };
+    }
+
+    const idx =
+      typeof payload.elementIndex === 'number'
+        ? payload.elementIndex
+        : typeof payload.imageIndex === 'number'
+        ? payload.imageIndex
+        : typeof payload.shapeIndex === 'number'
+        ? payload.shapeIndex
+        : typeof payload.textBoxIndex === 'number'
+        ? payload.textBoxIndex
+        : undefined;
+
+    if (idx !== undefined && (idx < 0 || idx >= avail)) {
+      return {
+        ok: false,
+        error: `Requested index ${idx} is out of range (found ${avail} matching element(s), valid indices: 0-${avail - 1}).`,
+      };
     }
     return { ok: true };
   }
@@ -807,6 +997,61 @@ export function applyEditorActionToShadowDocHtml(
       updateCounts(html.replace(re, '$1'));
     } else {
       updateCounts(html.replace(/<a[^>]*>([\s\S]*?)<\/a>/gi, '$1'));
+    }
+    return;
+  }
+
+  if (
+    action === 'resize_image' ||
+    action === 'resize_shape' ||
+    action === 'resize_text_box' ||
+    action === 'resize_element'
+  ) {
+    const computedW =
+      payload.widthPercent !== undefined
+        ? Math.round((640 * Math.min(100, Math.max(10, Number(payload.widthPercent)))) / 100)
+        : payload.width !== undefined
+        ? Math.round(Number(payload.width))
+        : undefined;
+    const computedH =
+      payload.height !== undefined
+        ? Math.min(940, Math.round(Number(payload.height)))
+        : payload.minHeight !== undefined
+        ? Math.round(Number(payload.minHeight))
+        : undefined;
+    if (computedW !== undefined || computedH !== undefined) {
+      const targetIdx = Number(
+        payload.elementIndex ?? payload.imageIndex ?? payload.shapeIndex ?? payload.textBoxIndex ?? 0
+      );
+      const reqType =
+        action === 'resize_image'
+          ? 'image'
+          : action === 'resize_shape'
+          ? 'shape'
+          : action === 'resize_text_box'
+          ? 'textBox'
+          : String(payload.elementType || 'image').toLowerCase();
+      if (reqType === 'image' || reqType === 'chart' || reqType === 'diagram' || reqType === 'any') {
+        let count = 0;
+        const updated = html.replace(/<img\b([^>]*)>/gi, (full, attrs) => {
+          const match = Boolean(payload.resizeAll) || count === targetIdx;
+          count++;
+          if (!match) return full;
+          let nextAttrs = attrs;
+          if (computedW !== undefined) {
+            nextAttrs = /\bwidth=/i.test(nextAttrs)
+              ? nextAttrs.replace(/\bwidth=["']?\d+["']?/i, `width="${computedW}"`)
+              : `${nextAttrs} width="${computedW}"`;
+          }
+          if (computedH !== undefined) {
+            nextAttrs = /\bheight=/i.test(nextAttrs)
+              ? nextAttrs.replace(/\bheight=["']?\d+["']?/i, `height="${computedH}"`)
+              : `${nextAttrs} height="${computedH}"`;
+          }
+          return `<img${nextAttrs}>`;
+        });
+        updateCounts(updated);
+      }
     }
   }
 }

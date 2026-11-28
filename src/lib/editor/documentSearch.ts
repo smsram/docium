@@ -420,6 +420,98 @@ export function findRangeByAnchors(
  * Finds matching block nodes of any supported type (paragraph, codeBlock, blockquote,
  * table, callout, image, shape, textBox, equation, list, or 'any').
  */
+export interface LogicalTableSlice {
+  from: number;
+  to: number;
+  node: ProseMirrorNode;
+  rowStartIndex: number;
+}
+
+export interface LogicalTableGroup {
+  logicalIndex: number;
+  tableId: string;
+  from: number;
+  to: number;
+  totalRows: number;
+  colCount: number;
+  text: string;
+  sectionTitle?: string;
+  slices: LogicalTableSlice[];
+}
+
+/**
+ * Groups ProseMirror `table` nodes with any contiguous pagination-split continuation slices
+ * (`isContinuation === true` or matching shared `tableId`) into single logical tables so AI tools
+ * and formatting actions never double-count or mis-style split tables as separate tables.
+ */
+export function groupLogicalTablesInDoc(
+  doc: ProseMirrorNode,
+  options?: {
+    containsText?: string;
+    afterHeading?: string;
+  }
+): LogicalTableGroup[] {
+  let minPos = 0;
+  let maxPos = doc.content.size;
+  if (options?.afterHeading) {
+    const sec = findSectionByHeading(doc, options.afterHeading);
+    if (sec.found && sec.from !== undefined && sec.to !== undefined) {
+      minPos = sec.from;
+      maxPos = sec.to;
+    }
+  }
+
+  const allGroups: LogicalTableGroup[] = [];
+  let currentHeading: string | undefined;
+
+  doc.forEach((node, pos) => {
+    if (node.type.name === 'heading') {
+      currentHeading = node.textContent.trim();
+      return;
+    }
+    if (node.type.name !== 'table') return;
+
+    const to = pos + node.nodeSize;
+    const nodeTableId = node.attrs?.tableId ? String(node.attrs.tableId) : '';
+    const isCont = Boolean(node.attrs?.isContinuation);
+    const prevGroup = allGroups[allGroups.length - 1];
+    const sharesId = Boolean(prevGroup && nodeTableId && prevGroup.tableId === nodeTableId);
+
+    if (prevGroup && (isCont || sharesId)) {
+      const sliceRowStart = prevGroup.totalRows;
+      prevGroup.slices.push({ from: pos, to, node, rowStartIndex: sliceRowStart });
+      prevGroup.to = to;
+      prevGroup.totalRows += node.childCount;
+      const sliceText = node.textContent.trim();
+      if (sliceText) {
+        prevGroup.text = prevGroup.text ? `${prevGroup.text}\n${sliceText}` : sliceText;
+      }
+    } else {
+      const firstRow = node.firstChild;
+      const colCount = firstRow ? firstRow.childCount : 0;
+      allGroups.push({
+        logicalIndex: allGroups.length,
+        tableId: nodeTableId || `table-${allGroups.length + 1}`,
+        from: pos,
+        to,
+        totalRows: node.childCount,
+        colCount,
+        text: node.textContent.trim(),
+        sectionTitle: currentHeading,
+        slices: [{ from: pos, to, node, rowStartIndex: 0 }],
+      });
+    }
+  });
+
+  const normContains = (options?.containsText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return allGroups.filter((g) => {
+    const inSection = g.from >= minPos && g.from < maxPos;
+    if (!inSection) return false;
+    if (!normContains) return true;
+    return g.text.replace(/\s+/g, ' ').toLowerCase().includes(normContains);
+  });
+}
+
 export function findBlockNodes(
   doc: ProseMirrorNode,
   options?: {
@@ -432,6 +524,22 @@ export function findBlockNodes(
   const reqType = (options?.blockType || 'any').toLowerCase();
   const contains = (options?.containsText || '').trim().toLowerCase();
   const maxResults = options?.maxResults ?? 20;
+
+  if (reqType === 'table') {
+    return groupLogicalTablesInDoc(doc, {
+      containsText: options?.containsText,
+      afterHeading: options?.afterHeading,
+    })
+      .slice(0, maxResults)
+      .map((g, idx) => ({
+        blockIndex: idx,
+        type: 'table',
+        from: g.from,
+        to: g.to,
+        text: g.text,
+        sectionTitle: g.sectionTitle,
+      }));
+  }
 
   let minPos = 0;
   let maxPos = doc.content.size;

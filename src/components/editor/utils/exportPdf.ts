@@ -1005,8 +1005,18 @@ export async function buildVectorPdf(
         cursorY = Math.max(savedCursor, rowY + layout.rowHeightMm);
       };
 
-      for (let ri = 0; ri < rows.length; ri++) {
-        const rowLayout = buildRowLayout(rows[ri]);
+      const rowsLayouts = rows.map((r: any) => buildRowLayout(r));
+      const breakAcrossPages = node.attrs?.breakAcrossPages !== false;
+      if (!breakAcrossPages && rowsLayouts.length > 0) {
+        const totalTableH = rowsLayouts.reduce((sum: number, l: any) => sum + l.rowHeightMm, 0);
+        const fullPageBodyH = contentBottomMm - contentTopMm;
+        if (cursorY + totalTableH > contentBottomMm && totalTableH <= fullPageBodyH && cursorY > contentTopMm + 1) {
+          advancePageOrColumn();
+        }
+      }
+
+      for (let ri = 0; ri < rowsLayouts.length; ri++) {
+        const rowLayout = rowsLayouts[ri];
         if (cursorY + rowLayout.rowHeightMm > contentBottomMm && cursorY > contentTopMm + 1) {
           advancePageOrColumn();
           if (headerLayout && ri > 0) {

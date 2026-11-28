@@ -19,6 +19,11 @@ import { parseCloudflarePairs } from '../credentials';
 import { normalizeCloudflareAccountId, normalizeCloudflareModelId, normalizeBase64DataUrl } from '../adapters/cloudflare';
 import { validateImageBuffer, optimizeImageBufferForVision } from '../pdf/pdfService';
 import type { ImageAnalysisPayload } from '../images/imageUnderstanding';
+import {
+  resolveModelContextLimit,
+  parseContextLengthError,
+  fitMessagesToTokenBudget,
+} from '../contextBudget';
 
 export type VisionErrorCategory =
   | 'AUTHENTICATION_ERROR'
@@ -270,11 +275,11 @@ ${userInstruction}`;
       };
     }
 
-    // 5. Execute multimodal inspection through the normalized provider adapter
+    // 5. Execute multimodal inspection through the normalized provider adapter with context budget & overflow recovery
     const adapter = resolveProviderAdapter(providerId);
     const isQwenModel = /qwen/i.test(modelId);
     const finalVisionPrompt = isQwenModel ? `/no_think\n${systemVisionPrompt}\n/no_think` : systemVisionPrompt;
-    const normalizedMessages: NormalizedMessage[] = [
+    const baseVisionMessages: NormalizedMessage[] = [
       {
         role: 'user',
         content: finalVisionPrompt,
@@ -282,22 +287,49 @@ ${userInstruction}`;
       },
     ];
 
+    let modelContextLimit = resolveModelContextLimit(modelId, providerId);
+    let observedInTokens: number | undefined = undefined;
     let outputText = '';
     let streamError: string | null = null;
 
-    for await (const chunk of adapter.generateStream(normalizedMessages, [], {
-      model: modelId,
-      apiKey: apiKey || '',
-      accountId,
-      baseUrl,
-      signal: options.signal,
-    })) {
-      if (chunk.type === 'delta' && chunk.delta) {
-        outputText += chunk.delta;
-      } else if (chunk.type === 'error' && chunk.error) {
-        streamError = chunk.error;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const budgetFit = fitMessagesToTokenBudget(baseVisionMessages, [], {
+        contextLimit: modelContextLimit,
+        preferredMaxTokens: 4096,
+        compactionLevel: attempt,
+        observedOverflowInputTokens: observedInTokens,
+      });
+
+      outputText = '';
+      streamError = null;
+
+      for await (const chunk of adapter.generateStream(budgetFit.messages, [], {
+        model: modelId,
+        apiKey: apiKey || '',
+        accountId,
+        baseUrl,
+        maxTokens: budgetFit.maxTokens,
+        signal: options.signal,
+      })) {
+        if (chunk.type === 'delta' && chunk.delta) {
+          outputText += chunk.delta;
+        } else if (chunk.type === 'error' && chunk.error) {
+          streamError = chunk.error;
+          break;
+        }
+      }
+
+      if (!streamError) break;
+
+      const overflow = parseContextLengthError(streamError);
+      if (!overflow.isContextError || attempt >= 2 || options.signal?.aborted) {
         break;
       }
+      if (overflow.contextLimit) modelContextLimit = overflow.contextLimit;
+      if (overflow.inputTokens) observedInTokens = overflow.inputTokens;
+      console.warn(
+        `[DOCIUM Vision Diagnostics] Context overflow on ${providerId}/${modelId}, retrying with tighter budget (attempt ${attempt + 1}/2)...`
+      );
     }
 
     if (streamError) {

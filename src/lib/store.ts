@@ -2,6 +2,10 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { createSafeWorkspaceStorage } from './storage/safeStorage';
 import {
+  isSearchConfiguredInSettings,
+  isImageGenConfiguredInSettings,
+} from './ai/capabilityAvailability';
+import {
   DocumentItem,
   SpreadsheetItem,
   PresentationItem,
@@ -37,6 +41,9 @@ import {
 } from './sampleData';
 
 interface WorkspaceState {
+  // Hydration state (true once async IndexedDB rehydration finishes)
+  _hasHydrated: boolean;
+
   // Data
   documents: DocumentItem[];
   sheets: SpreadsheetItem[];
@@ -149,10 +156,20 @@ interface WorkspaceState {
   toggleStar: (id: string) => void;
 
   // Actions - Sheets
+  updateSpreadsheet: (sheetDocId: string, updates: Partial<import('./types').SpreadsheetItem>) => void;
   updateSheetCell: (sheetDocId: string, sheetId: string, cellCoord: string, cellData: Partial<CellData>) => void;
-  addSheetTab: (sheetDocId: string, name: string) => void;
+  updateSheetCells: (sheetDocId: string, sheetId: string, updates: Record<string, Partial<CellData> | null>) => void;
+  updateSheetData: (sheetDocId: string, sheetId: string, updates: Partial<import('./types').SheetData>) => void;
+  addSheetTab: (sheetDocId: string, name: string) => string;
+  renameSheetTab: (sheetDocId: string, sheetId: string, name: string) => void;
+  deleteSheetTab: (sheetDocId: string, sheetId: string) => void;
+  duplicateSheetTab: (sheetDocId: string, sheetId: string) => void;
+  reorderSheetTab: (sheetDocId: string, fromIdx: number, toIdx: number) => void;
+  setSheetTabColor: (sheetDocId: string, sheetId: string, color?: string) => void;
+  replaceWorkbookSheets: (sheetDocId: string, sheets: import('./types').SheetData[], activeSheetId?: string) => void;
 
   // Actions - Slides
+  updateSlide: (slideDocId: string, updates: Partial<PresentationItem>) => void;
   updateSlideElement: (slideDocId: string, slideIndex: number, elementId: string, updates: Partial<SlideElement>) => void;
   addSlidePage: (slideDocId: string) => void;
 
@@ -201,6 +218,11 @@ interface WorkspaceState {
     newContent: string
   ) => AiChatMessage | null;
   truncateConversationFromMessage: (
+    documentId: string,
+    conversationId: string,
+    messageId: string
+  ) => void;
+  removeMessageFromConversation: (
     documentId: string,
     conversationId: string,
     messageId: string
@@ -257,6 +279,8 @@ interface WorkspaceState {
 export const useWorkspaceStore = create<WorkspaceState>()(
   persist(
     (set, get) => ({
+      _hasHydrated: false,
+
       // Initial Data
       documents: SAMPLE_DOCUMENTS,
       sheets: SAMPLE_SHEETS,
@@ -618,7 +642,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       // Initial Composer Draft
       composerDraft: {
         prompt: '',
-        format: 'auto',
+        format: 'doc',
         attachments: [],
         urls: [],
         enabledTools: {
@@ -763,7 +787,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         set({
           composerDraft: {
             prompt: '',
-            format: 'auto',
+            format: 'doc',
             attachments: [],
             urls: [],
             enabledTools: {
@@ -802,8 +826,12 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               apiKey: config.apiKey,
               baseUrl: config.baseUrl,
               model: config.selectedModel,
-              accountId: config.accountId || (id === 'cloudflare' ? get().cloudflareConfig?.accountId : undefined),
-              apiToken: config.apiKey || (id === 'cloudflare' ? get().cloudflareConfig?.apiToken : undefined),
+              accountId:
+                config.accountId ||
+                (id === 'cloudflare' || id === 'cloudflare-flux' ? get().cloudflareConfig?.accountId : undefined),
+              apiToken:
+                config.apiKey ||
+                (id === 'cloudflare' || id === 'cloudflare-flux' ? get().cloudflareConfig?.apiToken : undefined),
             }),
           });
           const data = await res.json();
@@ -909,14 +937,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               {
                 id: 's1',
                 name: 'Sheet 1',
-                rowCount: 20,
-                colCount: 8,
-                cells: {
-                  A1: { value: 'Item', bold: true },
-                  B1: { value: 'Amount', bold: true },
-                  A2: { value: 'Sample' },
-                  B2: { value: '100', format: 'number' },
-                },
+                rowCount: 100,
+                colCount: 26,
+                gridlinesVisible: true,
+                headingsVisible: true,
+                cells: {},
               },
             ],
           };
@@ -1009,6 +1034,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }));
       },
 
+      updateSpreadsheet: (sheetDocId, updates) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) =>
+            doc.id === sheetDocId ? { ...doc, ...updates, updatedAt: new Date().toISOString() } : doc
+          ),
+        }));
+      },
+
       updateSheetCell: (sheetDocId, sheetId, cellCoord, cellData) => {
         set((state) => ({
           sheets: state.sheets.map((doc) => {
@@ -1032,20 +1065,167 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }));
       },
 
-      addSheetTab: (sheetDocId, name) => {
+      updateSheetCells: (sheetDocId, sheetId, updates) => {
         set((state) => ({
           sheets: state.sheets.map((doc) => {
             if (doc.id !== sheetDocId) return doc;
-            const newTabId = `tab-${Date.now()}`;
             return {
               ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets: doc.sheets.map((sheet) => {
+                if (sheet.id !== sheetId) return sheet;
+                const nextCells = { ...sheet.cells };
+                for (const [coord, patch] of Object.entries(updates)) {
+                  if (patch === null) {
+                    delete nextCells[coord];
+                  } else {
+                    const existing = nextCells[coord] || { value: '' };
+                    nextCells[coord] = { ...existing, ...patch };
+                  }
+                }
+                return { ...sheet, cells: nextCells };
+              }),
+            };
+          }),
+        }));
+      },
+
+      updateSheetData: (sheetDocId, sheetId, updates) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets: doc.sheets.map((sheet) =>
+                sheet.id === sheetId ? { ...sheet, ...updates } : sheet
+              ),
+            };
+          }),
+        }));
+      },
+
+      addSheetTab: (sheetDocId, name) => {
+        const newTabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
               sheets: [
                 ...doc.sheets,
-                { id: newTabId, name, rowCount: 20, colCount: 8, cells: {} },
+                { id: newTabId, name, rowCount: 100, colCount: 26, gridlinesVisible: true, headingsVisible: true, cells: {} },
               ],
               activeSheetId: newTabId,
             };
           }),
+        }));
+        return newTabId;
+      },
+
+      renameSheetTab: (sheetDocId, sheetId, name) => {
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets: doc.sheets.map((s) => (s.id === sheetId ? { ...s, name: trimmed } : s)),
+            };
+          }),
+        }));
+      },
+
+      deleteSheetTab: (sheetDocId, sheetId) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            if (doc.sheets.length <= 1) return doc;
+            const filtered = doc.sheets.filter((s) => s.id !== sheetId);
+            const nextActive = doc.activeSheetId === sheetId ? filtered[0]?.id || '' : doc.activeSheetId;
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets: filtered,
+              activeSheetId: nextActive,
+            };
+          }),
+        }));
+      },
+
+      duplicateSheetTab: (sheetDocId, sheetId) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            const idx = doc.sheets.findIndex((s) => s.id === sheetId);
+            if (idx === -1) return doc;
+            const src = doc.sheets[idx];
+            const copyId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+            const copy = {
+              ...JSON.parse(JSON.stringify(src)),
+              id: copyId,
+              name: `${src.name} (Copy)`,
+            };
+            const nextSheets = [...doc.sheets];
+            nextSheets.splice(idx + 1, 0, copy);
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets: nextSheets,
+              activeSheetId: copyId,
+            };
+          }),
+        }));
+      },
+
+      reorderSheetTab: (sheetDocId, fromIdx, toIdx) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            if (fromIdx < 0 || toIdx < 0 || fromIdx >= doc.sheets.length || toIdx >= doc.sheets.length) return doc;
+            const nextSheets = [...doc.sheets];
+            const [moved] = nextSheets.splice(fromIdx, 1);
+            nextSheets.splice(toIdx, 0, moved);
+            return { ...doc, updatedAt: new Date().toISOString(), sheets: nextSheets };
+          }),
+        }));
+      },
+
+      setSheetTabColor: (sheetDocId, sheetId, color) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets: doc.sheets.map((s) => (s.id === sheetId ? { ...s, tabColor: color } : s)),
+            };
+          }),
+        }));
+      },
+
+      replaceWorkbookSheets: (sheetDocId, sheets, activeSheetId) => {
+        set((state) => ({
+          sheets: state.sheets.map((doc) => {
+            if (doc.id !== sheetDocId) return doc;
+            return {
+              ...doc,
+              updatedAt: new Date().toISOString(),
+              sheets,
+              activeSheetId: activeSheetId || sheets[0]?.id || doc.activeSheetId,
+            };
+          }),
+        }));
+      },
+
+      updateSlide: (slideDocId, updates) => {
+        set((state) => ({
+          slides: state.slides.map((doc) =>
+            doc.id === slideDocId ? { ...doc, ...updates, updatedAt: new Date().toISOString() } : doc
+          ),
         }));
       },
 
@@ -1635,6 +1815,44 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         });
       },
 
+      removeMessageFromConversation: (documentId, conversationId, messageId) => {
+        const nowIso = new Date().toISOString();
+        set((state) => {
+          const filterOut = (msgs: AiChatMessage[]) => msgs.filter((m) => m.id !== messageId);
+
+          if (documentId === 'general') {
+            return {
+              generalConversations: state.generalConversations.map((c) =>
+                c.id === conversationId
+                  ? { ...c, messages: filterOut(c.messages), updatedAt: nowIso }
+                  : c
+              ),
+              aiMessages: filterOut(state.aiMessages),
+            };
+          }
+
+          const existingConvs = state.documentConversations?.[documentId] || [];
+          const updatedConvs = existingConvs.map((conv) =>
+            conv.id === conversationId
+              ? { ...conv, messages: filterOut(conv.messages), updatedAt: nowIso }
+              : conv
+          );
+
+          return {
+            documentConversations: {
+              ...state.documentConversations,
+              [documentId]: updatedConvs,
+            },
+            itemConversations: state.itemConversations?.[documentId]
+              ? {
+                  ...state.itemConversations,
+                  [documentId]: filterOut(state.itemConversations[documentId]),
+                }
+              : state.itemConversations,
+          };
+        });
+      },
+
       setConversationRunStatus: (documentId, conversationId, runStatus) => {
         set((state) => {
           if (documentId === 'general') {
@@ -1898,11 +2116,22 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         const firstLine = trimmedPrompt ? trimmedPrompt.split('\n')[0].replace(/^[#*-]\s*/, '').trim() : '';
         const cleanTitle = firstLine ? (firstLine.length > 55 ? firstLine.slice(0, 52) + '...' : firstLine) : defaultTitle;
 
+        const inferTypeFromName = (name: string, mime?: string): ResearchSource['type'] => {
+          const low = name.toLowerCase();
+          if (low.endsWith('.pdf') || mime === 'application/pdf') return 'pdf';
+          if (/\.(docx?|odt|rtf)$/i.test(low)) return 'docx';
+          if (/\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(low)) return 'xlsx';
+          if (/\.(pptx?|pptm|ppsx|odp)$/i.test(low)) return 'pptx';
+          if (/\.(md|markdown)$/i.test(low)) return 'md';
+          if (mime?.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(low)) return 'image';
+          return 'txt';
+        };
+
         const attachedSources: ResearchSource[] = [
           ...attachments.map((a, i) => ({
             id: `src-${Date.now()}-${i}`,
             title: a.name,
-            type: (a.name.endsWith('.pdf') ? 'pdf' : a.name.endsWith('.docx') ? 'docx' : 'note') as ResearchSource['type'],
+            type: inferTypeFromName(a.name, a.type),
             snippet: `Uploaded file (${a.size}) indexed as context.`,
             addedAt: now,
             status: 'indexed' as const,
@@ -1958,38 +2187,12 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             sheets: [
               {
                 id: 's1',
-                name: 'Financial Overview',
-                rowCount: 25,
-                colCount: 8,
-                cells: {
-                  A1: { value: 'Metric / Line Item', bold: true, align: 'left' },
-                  B1: { value: 'Q1', bold: true, align: 'right' },
-                  C1: { value: 'Q2', bold: true, align: 'right' },
-                  D1: { value: 'Q3', bold: true, align: 'right' },
-                  E1: { value: 'Q4', bold: true, align: 'right' },
-                  F1: { value: 'Total / Growth', bold: true, align: 'right' },
-
-                  A2: { value: 'Gross Revenue' },
-                  B2: { value: '125000', format: 'currency', align: 'right' },
-                  C2: { value: '155000', format: 'currency', align: 'right' },
-                  D2: { value: '190000', format: 'currency', align: 'right' },
-                  E2: { value: '240000', format: 'currency', align: 'right' },
-                  F2: { value: '=SUM(B2:E2)', bold: true, align: 'right' },
-
-                  A3: { value: 'Direct Expenses' },
-                  B3: { value: '45000', format: 'currency', align: 'right' },
-                  C3: { value: '52000', format: 'currency', align: 'right' },
-                  D3: { value: '61000', format: 'currency', align: 'right' },
-                  E3: { value: '72000', format: 'currency', align: 'right' },
-                  F2_sub: { value: '=SUM(B3:E3)', bold: true, align: 'right' },
-
-                  A4: { value: 'Net Operating Profit', bold: true },
-                  B4: { value: '80000', format: 'currency', align: 'right', bold: true },
-                  C4: { value: '103000', format: 'currency', align: 'right', bold: true },
-                  D4: { value: '129000', format: 'currency', align: 'right', bold: true },
-                  E4: { value: '168000', format: 'currency', align: 'right', bold: true },
-                  F4: { value: '=SUM(B4:E4)', bold: true, align: 'right' },
-                },
+                name: 'Sheet 1',
+                rowCount: 100,
+                colCount: 26,
+                gridlinesVisible: true,
+                headingsVisible: true,
+                cells: {},
               },
             ],
           };
@@ -2037,16 +2240,15 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           sources: [],
           selectedTools: {
             internetSearch:
-              get().composerDraft?.enabledTools?.internetSearch ??
-              Boolean(
-                get().providers?.brave?.apiKey ||
-                get().providers?.tavily?.apiKey ||
-                get().providers?.serper?.apiKey ||
-                get().providers?.searxng?.baseUrl
-              ),
-            imageSearch: get().composerDraft?.enabledTools?.imageSearch || false,
-            imageGeneration: get().composerDraft?.enabledTools?.imageGeneration || false,
-            diagramsAndGraphs: get().composerDraft?.enabledTools?.diagramsAndGraphs || true,
+              isSearchConfiguredInSettings(get().providers) &&
+              (get().composerDraft?.enabledTools?.internetSearch ?? true),
+            imageSearch:
+              isSearchConfiguredInSettings(get().providers) &&
+              Boolean(get().composerDraft?.enabledTools?.imageSearch),
+            imageGeneration:
+              isImageGenConfiguredInSettings(get().providers, get().cloudflareConfig) &&
+              Boolean(get().composerDraft?.enabledTools?.imageGeneration),
+            diagramsAndGraphs: get().composerDraft?.enabledTools?.diagramsAndGraphs ?? true,
             documentOperations: true,
           },
         };
@@ -2174,7 +2376,16 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         };
       },
       onRehydrateStorage: () => (state) => {
-        if (!state) return;
+        if (!state) {
+          useWorkspaceStore.setState({ _hasHydrated: true });
+          return;
+        }
+
+        state._hasHydrated = true;
+
+        if (state.composerDraft && state.composerDraft.format === 'auto') {
+          state.composerDraft.format = 'doc';
+        }
 
         // 1. Normalize all persisted workspace item records at data boundary
         if (Array.isArray(state.documents)) {

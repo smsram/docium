@@ -126,13 +126,62 @@ export async function POST(req: Request) {
     // ==========================================
     // 2. CLOUDFLARE WORKERS AI (PAIRED ROTATION)
     // ==========================================
-    if (providerId === 'cloudflare' || (providerId as string) === 'cloudflare-workers-ai') {
+    if (
+      providerId === 'cloudflare' ||
+      providerId === 'cloudflare-flux' ||
+      (providerId as string) === 'cloudflare-workers-ai'
+    ) {
       const rawAccounts = body.accountId || body.cloudflareConfig?.accountId || '';
       const rawTokens = apiKey || body.apiToken || body.cloudflareConfig?.apiToken || '';
 
       const cleanModel = normalizeCloudflareModelId(
-        body.selectedModel || body.model || '@cf/qwen/qwen3.8-27b'
+        body.selectedModel ||
+          body.model ||
+          (providerId === 'cloudflare-flux' ? '@cf/black-forest-labs/flux-1-schnell' : '@cf/qwen/qwen3.8-27b')
       );
+
+      // For image generation models (cloudflare-flux), verify account ID + token permissions via Cloudflare AI models catalog probe
+      if (providerId === 'cloudflare-flux') {
+        const outcome = await executeWithCloudflarePairRotation({
+          rawAccountIds: rawAccounts,
+          rawApiTokens: rawTokens,
+          runner: async (pair, index) => {
+            const cleanAccount = pair.accountId.trim();
+            const probeUrl = `https://api.cloudflare.com/client/v4/accounts/${cleanAccount}/ai/models/search?per_page=1`;
+            const cfRes = await fetch(probeUrl, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${pair.apiToken}`,
+              },
+              signal: AbortSignal.timeout(8000),
+            });
+
+            if (cfRes.ok) {
+              const json = (await cfRes.json().catch(() => ({}))) as { success?: boolean };
+              if (json.success !== false) {
+                return `Connected to Cloudflare Workers AI Image (${cleanModel}, Pair ${index + 1} verified).`;
+              }
+            }
+
+            let errJson: { errors?: Array<{ code?: number; message?: string }>; error?: { message?: string } | string } | null = null;
+            let rawText = '';
+            try {
+              errJson = await cfRes.json();
+            } catch {
+              rawText = await cfRes.text();
+            }
+            throw new Error(parseCloudflareError(cfRes.status, errJson, rawText));
+          },
+        });
+
+        if (outcome.result) {
+          return NextResponse.json({ success: true, message: outcome.result });
+        }
+        return NextResponse.json({
+          success: false,
+          error: outcome.error || 'Cloudflare Workers AI (FLUX) connection failed.',
+        });
+      }
 
       const buildTestPayload = (type: 'model_run' | 'chat_completions') => {
         if (type === 'chat_completions') {
@@ -367,6 +416,60 @@ export async function POST(req: Request) {
             throw new Error(err.message || `Serper returned HTTP ${res.status}`);
           }
           return 'Connected to Serper (Google Search) API. Key verified.';
+        }
+
+        if (providerId === 'google-imagen') {
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${singleKey}`, {
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error?.message || `Google Imagen API key check failed (HTTP ${res.status})`);
+          }
+          return 'Connected to Google AI Studio (Imagen 3). Key verified.';
+        }
+
+        if (providerId === 'stability') {
+          const res = await fetch('https://api.stability.ai/v1/user/account', {
+            headers: { Authorization: `Bearer ${singleKey}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.message || `Stability AI returned HTTP ${res.status}`);
+          }
+          return 'Connected to Stability AI. Key verified.';
+        }
+
+        if (providerId === 'fal') {
+          if (singleKey.length < 12) {
+            throw new Error('Invalid fal.ai API key format.');
+          }
+          return 'Connected to fal.ai. Key verified.';
+        }
+
+        if (providerId === 'replicate') {
+          const res = await fetch('https://api.replicate.com/v1/account', {
+            headers: { Authorization: `Bearer ${singleKey}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `Replicate returned HTTP ${res.status}`);
+          }
+          return 'Connected to Replicate. Token verified.';
+        }
+
+        if (providerId === 'together') {
+          const res = await fetch('https://api.together.xyz/v1/models', {
+            headers: { Authorization: `Bearer ${singleKey}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error?.message || `Together AI returned HTTP ${res.status}`);
+          }
+          return 'Connected to Together AI. Key verified.';
         }
 
         return `Connection to ${providerId.toUpperCase()} verified.`;

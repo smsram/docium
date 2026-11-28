@@ -29,6 +29,11 @@ import { convertMarkdownToDocumentHtml } from '@/components/editor/utils/markdow
 import { applyEditorActionToShadowDocHtml } from '@/lib/editor/shadowDocEngine';
 import { hydrateWorkspaceIndexes } from '../serverIndexBridge';
 import { optimizeImageBufferForVision } from '../pdf/pdfService';
+import {
+  resolveModelContextLimit,
+  parseContextLengthError,
+  fitMessagesToTokenBudget,
+} from '../contextBudget';
 
 /**
  * Mirrors dispatched browser editor actions onto the server's in-memory activeDocContext
@@ -63,6 +68,21 @@ export interface AgentRunParams {
     provider?: string;
     apiKey?: string;
     baseUrl?: string;
+    fallbacks?: Array<{ provider: string; apiKey: string; baseUrl?: string }>;
+  };
+  imageGenConfig?: {
+    provider?: string;
+    apiKey?: string;
+    accountId?: string;
+    model?: string;
+    baseUrl?: string;
+    fallbacks?: Array<{
+      provider: string;
+      apiKey: string;
+      accountId?: string;
+      model?: string;
+      baseUrl?: string;
+    }>;
   };
   enabledTools?: {
     internetSearch?: boolean;
@@ -252,6 +272,7 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
     case 'create_data_table':
       return 'Creating data visual';
     case 'generate_image':
+      return 'Generating image';
     case 'analyze_attached_image':
     case 'extract_text_from_image':
     case 'inspect_source_image':
@@ -260,6 +281,14 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
       return 'Calculating mathematical result';
     case 'search_sources':
       return 'Searching attached sources';
+    case 'read_sheet_cells':
+    case 'list_sheets':
+    case 'read_sheet_range':
+      return 'Reading spreadsheet';
+    case 'read_presentation_slide':
+    case 'list_slides':
+    case 'read_slide_content':
+      return 'Reading presentation';
     case 'read_source':
     case 'inspect_source':
     case 'extract_source_tables':
@@ -911,8 +940,8 @@ export function shouldEnableToolsForPrompt(
     return false;
   }
 
-  // In document workspaces, any non-greeting request receives tools
-  if (workspaceType === 'doc') {
+  // In document and spreadsheet workspaces, any non-greeting request receives tools
+  if (workspaceType === 'doc' || workspaceType === 'sheet') {
     return true;
   }
 
@@ -927,7 +956,7 @@ export function shouldEnableToolsForPrompt(
 
   const hasImageGenIntent =
     Boolean(enabledTools?.imageGeneration) &&
-    /\b(generate|create|draw|make|render|illustrate)\s+(an?\s+)?(image|picture|photo|illustration|drawing|artwork|graphic|banner|logo)\b/i.test(clean);
+    /\b(generate|create|draw|make|render|illustrate|design|put|add|insert)\b.*\b(image|picture|photo|illustration|drawing|artwork|graphic|banner|logo)\b|\b(image|picture|illustration)\b/i.test(clean);
 
   const hasCalculationIntent =
     /\b(calculate|compute|solve|\d+\s*[\+\-\*\/%^]\s*\d+)\b/i.test(clean);
@@ -1175,6 +1204,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     'insert_document_table',
     'replace_table',
     'style_table',
+    'set_table_page_break',
     'insert_code_block',
     'insert_callout',
     'insert_shape',
@@ -1182,6 +1212,11 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     'insert_chart',
     'insert_diagram',
     'insert_image',
+    'replace_image',
+    'resize_image',
+    'resize_shape',
+    'resize_text_box',
+    'resize_element',
     'insert_equation',
     'insert_cover_page',
     'insert_footnote',
@@ -1457,27 +1492,77 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       });
     },
     apiKeys: {
-      tavily: params.searchConfig?.provider === 'tavily' ? params.searchConfig.apiKey || '' : process.env.TAVILY_API_KEY || '',
-      brave: params.searchConfig?.provider === 'brave' ? params.searchConfig.apiKey || '' : process.env.BRAVE_API_KEY || '',
-      serper: params.searchConfig?.provider === 'serper' ? params.searchConfig.apiKey || '' : process.env.SERPER_API_KEY || '',
+      tavily:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'tavily'
+          ? params.searchConfig.apiKey || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'tavily')?.apiKey || process.env.TAVILY_API_KEY || ''
+            : '',
+      brave:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'brave'
+          ? params.searchConfig.apiKey || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'brave')?.apiKey || process.env.BRAVE_API_KEY || ''
+            : '',
+      serper:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'serper'
+          ? params.searchConfig.apiKey || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'serper')?.apiKey || process.env.SERPER_API_KEY || ''
+            : '',
+      ...(enabledTools?.imageGeneration && params.imageGenConfig?.provider && params.imageGenConfig?.apiKey
+        ? { [params.imageGenConfig.provider]: params.imageGenConfig.apiKey }
+        : {}),
+      ...(enabledTools?.imageGeneration && params.imageGenConfig?.accountId
+        ? { 'cloudflare-account': params.imageGenConfig.accountId }
+        : {}),
+      ...(enabledTools?.imageGeneration && Array.isArray(params.imageGenConfig?.fallbacks)
+        ? Object.fromEntries(
+            params.imageGenConfig.fallbacks
+              .filter((fb) => fb.provider && fb.apiKey)
+              .map((fb) => [fb.provider, fb.apiKey])
+          )
+        : {}),
     },
-    searchProvider:
-      (params.searchConfig?.provider as 'tavily' | 'brave' | 'serper' | 'searxng') ||
-      (process.env.BRAVE_API_KEY
-        ? 'brave'
-        : process.env.TAVILY_API_KEY
-        ? 'tavily'
-        : process.env.SERPER_API_KEY
-        ? 'serper'
-        : undefined),
-    imageGenProvider: 'cloudflare-flux',
+    searchProvider: enabledTools?.internetSearch
+      ? (params.searchConfig?.provider as 'tavily' | 'brave' | 'serper' | 'searxng') ||
+        (process.env.BRAVE_API_KEY
+          ? 'brave'
+          : process.env.TAVILY_API_KEY
+          ? 'tavily'
+          : process.env.SERPER_API_KEY
+          ? 'serper'
+          : undefined)
+      : undefined,
+    searchFallbacks: enabledTools?.internetSearch ? params.searchConfig?.fallbacks : undefined,
+    imageGenProvider: enabledTools?.imageGeneration
+      ? params.imageGenConfig?.provider || undefined
+      : undefined,
+    imageGenAccountId: enabledTools?.imageGeneration
+      ? params.imageGenConfig?.accountId
+      : undefined,
+    imageGenModel: enabledTools?.imageGeneration
+      ? params.imageGenConfig?.model
+      : undefined,
+    imageGenBaseUrl: enabledTools?.imageGeneration
+      ? params.imageGenConfig?.baseUrl
+      : undefined,
+    imageGenFallbacks: enabledTools?.imageGeneration
+      ? params.imageGenConfig?.fallbacks
+      : undefined,
   };
 
   // 4. Dynamic Two-Layer Tool Discovery & Loading (Lean, Intent-Driven Preloading)
   const hasTurnAttachments = Boolean(params.attachments && params.attachments.length > 0);
   const hasExplicitMentions = Boolean(params.explicitSourceIds && params.explicitSourceIds.length > 0);
   const hasAttachments = attachedSources.length > 0 || hasTurnAttachments;
-  const promptReferencesSource = /\b(pdf|source|file|attachment|attached|upload|uploaded|program|extract)\b/i.test(userPrompt);
+  const hasSpreadsheetAttachments =
+    attachedSources.some((s) => s.type === 'xlsx' || /\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(s.title)) ||
+    (params.attachments || []).some((a) => /\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(a.name));
+  const hasPresentationAttachments =
+    attachedSources.some((s) => s.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(s.title)) ||
+    (params.attachments || []).some((a) => /\.(pptx?|pptm|ppsx|odp)$/i.test(a.name));
+  const promptReferencesSource = /\b(pdf|source|file|attachment|attached|upload|uploaded|program|extract|xlsx?|excel|ods|csv|tsv|sheet|sheets|workbook|row|rows|column|columns|cell|cells|pptx?|ppsx|odp|slide|slides|presentation|deck|docx?|word|odt|rtf|ipynb|notebook|json|epub|eml|document|spreadsheet)\b/i.test(userPrompt);
   const isSourceReferenced = hasTurnAttachments || hasExplicitMentions || (attachedSources.length > 0 && promptReferencesSource);
   const toolsNeeded = shouldEnableToolsForPrompt(userPrompt, hasAttachments, enabledTools, params.workspaceType);
 
@@ -1496,6 +1581,13 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     activeLoadedToolIds.add('read_source_content');
     activeLoadedToolIds.add('read_pdf_page');
     activeLoadedToolIds.add('search_pdf_content');
+    if (hasSpreadsheetAttachments || /\b(xlsx?|excel|ods|csv|tsv|sheet|sheets|workbook|cell|cells|row|rows|column)\b/i.test(userPrompt)) {
+      activeLoadedToolIds.add('read_sheet_cells');
+    }
+    if (hasPresentationAttachments || /\b(pptx?|ppsx|odp|slide|slides|presentation|deck|speaker\s*notes?)\b/i.test(userPrompt)) {
+      activeLoadedToolIds.add('read_presentation_slide');
+      activeLoadedToolIds.add('inspect_source_image');
+    }
     if (hasAttachments) {
       activeLoadedToolIds.add('inspect_source_styles');
     }
@@ -1504,6 +1596,12 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     }
     activeLoadedToolIds.add('get_task_scratchpad');
     activeLoadedToolIds.add('update_task_scratchpad');
+    if (enabledTools?.internetSearch) {
+      activeLoadedToolIds.add('web_search');
+    }
+    if (enabledTools?.imageGeneration) {
+      activeLoadedToolIds.add('generate_image');
+    }
   }
 
   // In Document workspaces, preload a lean core set (~24 tools) + intent-matched clusters
@@ -1547,6 +1645,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('insert_table');
       activeLoadedToolIds.add('style_table');
       activeLoadedToolIds.add('replace_table');
+      activeLoadedToolIds.add('set_table_page_break');
     }
     if (/\b(code|program|programs|script|python|javascript|typescript|java|c\+\+|snippet|function)\b/i.test(userPrompt)) {
       activeLoadedToolIds.add('insert_code_block');
@@ -1608,16 +1707,30 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('insert_diagram');
       activeLoadedToolIds.add('insert_chart');
     }
+    if (/\b(resize|scale|rescale|shrink|enlarge|width|height|bigger|smaller|dimensions?|size\s+of)\b/i.test(userPrompt)) {
+      activeLoadedToolIds.add('get_document_structure');
+      activeLoadedToolIds.add('resize_element');
+      activeLoadedToolIds.add('resize_image');
+      activeLoadedToolIds.add('resize_shape');
+      activeLoadedToolIds.add('resize_text_box');
+    }
     if (
       hasAttachments &&
       /\b(image|images|diagram|diagrams|figure|chart|visual|screenshot|picture|page\s*\d+)\b/i.test(userPrompt)
     ) {
       activeLoadedToolIds.add('inspect_source_image');
     }
-    // Web search: load when prompt involves research, news, latest info, or document creation from scratch
-    if (/\b(search|find|look up|research|latest|recent|current|news|update|google|web|internet|until now|as of|today)\b/i.test(userPrompt) ||
-        /\b(prepare|create|write|draft|generate|make)\b.*\b(document|report|article|paper|post|content)\b/i.test(userPrompt)) {
+    // Web search: load ONLY when Internet Search tool is enabled and prompt involves research or creation
+    if (
+      enabledTools?.internetSearch &&
+      (/\b(search|find|look up|research|latest|recent|current|news|update|google|web|internet|until now|as of|today)\b/i.test(userPrompt) ||
+        /\b(prepare|create|write|draft|generate|make)\b.*\b(document|report|article|paper|post|content)\b/i.test(userPrompt))
+    ) {
       activeLoadedToolIds.add('web_search');
+    }
+    if (enabledTools?.imageGeneration) {
+      activeLoadedToolIds.add('generate_image');
+      activeLoadedToolIds.add('insert_image');
     }
 
     // Preload source reading tools ONLY when sources/attachments are actually referenced in this turn
@@ -1628,6 +1741,13 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('read_source_content');
       activeLoadedToolIds.add('read_pdf_page');
       activeLoadedToolIds.add('search_pdf_content');
+      if (hasSpreadsheetAttachments) {
+        activeLoadedToolIds.add('read_sheet_cells');
+      }
+      if (hasPresentationAttachments) {
+        activeLoadedToolIds.add('read_presentation_slide');
+        activeLoadedToolIds.add('inspect_source_image');
+      }
       if (isStyleInspectionIntent) {
         activeLoadedToolIds.add('inspect_source_styles');
       }
@@ -1637,29 +1757,102 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     }
   }
 
-  // Proactively preload image/style source tools when relevant
-  if (hasImageAttachments) {
+  // In Spreadsheet (XLSX) workspaces, preload all Excel/Sheets tools directly
+  if (params.workspaceType === 'sheet') {
+    const coreSheetTools = [
+      'get_workbook_overview',
+      'read_active_sheet_range',
+      'set_sheet_cells',
+      'clear_sheet_range',
+      'format_sheet_range',
+      'format_as_excel_table',
+      'autofill_sheet_range',
+      'insert_or_delete_rows_cols',
+      'merge_or_unmerge_cells',
+      'sort_sheet_range',
+      'filter_sheet_column',
+      'add_conditional_formatting',
+      'insert_sheet_chart',
+      'insert_cell_image',
+      'insert_sparkline',
+      'manage_sheet_tabs',
+      'manage_named_ranges',
+      'set_sheet_view_settings',
+      'set_data_validation',
+      'find_and_replace_in_sheet',
+      'remove_duplicates',
+      'export_workbook',
+      'get_task_scratchpad',
+      'update_task_scratchpad',
+    ];
+    for (const id of coreSheetTools) {
+      activeLoadedToolIds.add(id);
+    }
+    if (hasAttachments || isSourceReferenced) {
+      activeLoadedToolIds.add('list_sources');
+      activeLoadedToolIds.add('get_source_details');
+      activeLoadedToolIds.add('search_sources');
+      activeLoadedToolIds.add('read_source_content');
+      activeLoadedToolIds.add('read_pdf_page');
+      activeLoadedToolIds.add('read_sheet_cells');
+      activeLoadedToolIds.add('inspect_source_image');
+    }
+    if (enabledTools?.internetSearch) {
+      activeLoadedToolIds.add('web_search');
+    }
+    if (enabledTools?.imageGeneration) {
+      activeLoadedToolIds.add('generate_image');
+      activeLoadedToolIds.add('insert_cell_image');
+    }
+  }
+
+  // Proactively preload image/style/spreadsheet/presentation source tools when relevant
+  if (hasImageAttachments || hasPresentationAttachments) {
     activeLoadedToolIds.add('inspect_source_image');
     activeLoadedToolIds.add('list_sources');
     activeLoadedToolIds.add('get_source_details');
+    if (hasPresentationAttachments) {
+      activeLoadedToolIds.add('read_presentation_slide');
+      activeLoadedToolIds.add('read_source_content');
+    }
     if (isStyleInspectionIntent) {
       activeLoadedToolIds.add('inspect_source_styles');
     }
-  } else if (isSourceReferenced) {
+  }
+  if (hasSpreadsheetAttachments) {
+    activeLoadedToolIds.add('read_sheet_cells');
+    activeLoadedToolIds.add('list_sources');
+    activeLoadedToolIds.add('get_source_details');
+    activeLoadedToolIds.add('read_source_content');
+  }
+  if (!hasImageAttachments && isSourceReferenced) {
     activeLoadedToolIds.add('list_sources');
     activeLoadedToolIds.add('get_source_details');
     activeLoadedToolIds.add('search_sources');
     activeLoadedToolIds.add('read_source_content');
     activeLoadedToolIds.add('read_pdf_page');
     activeLoadedToolIds.add('search_pdf_content');
+    if (hasSpreadsheetAttachments) {
+      activeLoadedToolIds.add('read_sheet_cells');
+    }
+    if (hasPresentationAttachments) {
+      activeLoadedToolIds.add('read_presentation_slide');
+      activeLoadedToolIds.add('inspect_source_image');
+    }
     if (isStyleInspectionIntent) {
       activeLoadedToolIds.add('inspect_source_styles');
     }
   }
 
+  if (enabledTools?.imageGeneration) {
+    activeLoadedToolIds.add('generate_image');
+  }
+
   // Hook up context.onLoadTools so load_tool_definitions activates tools for subsequent rounds
   toolExecutionContext.onLoadTools = (toolIds: string[]) => {
     for (const id of toolIds) {
+      if (id === 'generate_image' && !enabledTools?.imageGeneration) continue;
+      if (id === 'web_search' && !enabledTools?.internetSearch) continue;
       activeLoadedToolIds.add(id);
     }
   };
@@ -1728,29 +1921,84 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     yield createSSEEvent({ type: 'activity', event: searchAct });
 
     const activeSourceIds = new Set(attachedSources.map((s) => s.id));
-    const rawChunks = await searchRelevantChunks(userPrompt, workspaceId, 8);
-    const chunks = rawChunks.filter((c) => activeSourceIds.has(c.chunk.sourceId)).slice(0, 4);
-    const emittedCitationKeys = new Set<string>();
-    for (const chk of chunks) {
-      const citeKey = `src:${(chk.chunk.sourceId || chk.sourceTitle || '').toLowerCase()}`;
-      if (emittedCitationKeys.has(citeKey)) {
-        continue;
+    const maxChunksNeeded = Math.max(12, attachedSources.length * 4);
+    const rawChunks = await searchRelevantChunks(userPrompt, workspaceId, maxChunksNeeded);
+    const activeChunks = rawChunks.filter((c) => activeSourceIds.has(c.chunk.sourceId));
+
+    // Round-robin pick chunks per attached source so every attached file is represented fairly
+    const chunksBySource = new Map<string, typeof activeChunks>();
+    for (const chk of activeChunks) {
+      const list = chunksBySource.get(chk.chunk.sourceId) || [];
+      list.push(chk);
+      chunksBySource.set(chk.chunk.sourceId, list);
+    }
+    const chunks: typeof activeChunks = [];
+    const maxSelected = Math.max(8, attachedSources.length * 2);
+    let roundIdx = 0;
+    while (chunks.length < maxSelected) {
+      let added = false;
+      for (const s of attachedSources) {
+        const list = chunksBySource.get(s.id);
+        if (list && roundIdx < list.length) {
+          chunks.push(list[roundIdx]);
+          added = true;
+          if (chunks.length >= maxSelected) break;
+        }
       }
-      emittedCitationKeys.add(citeKey);
-      const cite = {
+      if (!added) break;
+      roundIdx++;
+    }
+
+    const emittedCitationKeys = new Set<string>();
+    const emitSourceCitation = async function* (cite: {
+      sourceId: string;
+      sourceTitle: string;
+      page?: number;
+      snippet: string;
+      url?: string;
+    }) {
+      const key = cite.url
+        ? `url:${cite.url}`
+        : `src:${(cite.sourceId || cite.sourceTitle || '').toLowerCase()}`;
+      if (emittedCitationKeys.has(key)) return;
+      emittedCitationKeys.add(key);
+      collectedCitations.push(cite);
+      yield createSSEEvent({ type: 'citation', citation: cite });
+    };
+
+    for (const chk of chunks) {
+      yield* emitSourceCitation({
         sourceId: chk.chunk.sourceId,
         sourceTitle: chk.sourceTitle,
         page: chk.chunk.page,
         snippet: chk.chunk.text.slice(0, 200),
-      };
-      collectedCitations.push(cite);
-      yield createSSEEvent({
-        type: 'citation',
-        citation: cite,
       });
     }
+
+    // Ensure EVERY file explicitly attached for this current response is included in citations
+    const turnAttachmentNames = new Set(
+      (params.attachments || []).map((a) => (a.name || '').toLowerCase()).filter(Boolean)
+    );
+    const explicitIdSet = new Set(params.explicitSourceIds || []);
+    for (const src of attachedSources) {
+      const isTurnAttached =
+        explicitIdSet.has(src.id) ||
+        turnAttachmentNames.has((src.title || '').toLowerCase());
+      if (!isTurnAttached) continue;
+      yield* emitSourceCitation({
+        sourceId: src.id,
+        sourceTitle: src.title,
+        snippet: (src.extractedText || src.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 200) || `Attached ${src.type || 'document'}`,
+      });
+    }
+
     searchAct.status = 'completed';
-    searchAct.safeSummary = chunks.length > 0 ? `Retrieved ${chunks.length} relevant sections` : (targetedSource ? `Read "${targetedSource.title}"` : 'Sources scanned');
+    searchAct.safeSummary =
+      chunks.length > 0
+        ? `Retrieved ${chunks.length} relevant sections across ${new Set(chunks.map((c) => c.chunk.sourceId)).size} source(s)`
+        : targetedSource
+          ? `Read "${targetedSource.title}"`
+          : 'Sources scanned';
     yield createSSEEvent({ type: 'activity', event: searchAct });
   }
 
@@ -1763,8 +2011,10 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     toolExecutionContext.apiKeys?.brave ||
     toolExecutionContext.apiKeys?.tavily ||
     toolExecutionContext.apiKeys?.serper;
-  const isSearchConfigured = Boolean(searchApiKey && searchApiKey.trim());
-  const isSearchEnabled = enabledTools?.internetSearch !== false;
+  const isSearchConfigured =
+    Boolean(searchApiKey && searchApiKey.trim()) ||
+    (searchProvider === 'searxng' && Boolean(params.searchConfig?.baseUrl?.trim()));
+  const isSearchEnabled = Boolean(enabledTools?.internetSearch);
 
   let preSearchedEvidence = '';
 
@@ -2054,6 +2304,9 @@ Report this exact API error to the user so they can verify their API key or prov
 
   const cfPairs = cfPairResult.pairs;
 
+  let modelContextLimit = resolveModelContextLimit(modelId, providerId);
+  let persistentCompactionLevel = 0;
+  let observedOverflowInputTokens: number | undefined = undefined;
   let lastAssistantContent = '';
 
   while (loopCount < dynamicBudget) {
@@ -2090,6 +2343,8 @@ Report this exact API error to the user so they can verify their API key or prov
     let roundSucceeded = false;
     let emptyRoundRetries = 0;
     const maxEmptyRoundRetries = loopCount === 1 ? 2 : 0;
+    let contextOverflowRetries = 0;
+    const maxContextOverflowRetries = 3;
     let repetitionLoopAborted = false;
 
     const detectTrailingRepetitionLoop = (text: string): { repeated: boolean; cleanedText: string } => {
@@ -2129,7 +2384,18 @@ Report this exact API error to the user so they can verify their API key or prov
     };
 
     while (!roundSucceeded) {
-      const roundMessages = buildCompactedMessagesForRound(loopCount);
+      const rawRoundMessages = buildCompactedMessagesForRound(loopCount);
+      const budgetFit = fitMessagesToTokenBudget(rawRoundMessages, normalizedTools, {
+        contextLimit: modelContextLimit,
+        compactionLevel: persistentCompactionLevel,
+        observedOverflowInputTokens,
+      });
+      if (budgetFit.wasCompacted) {
+        console.log(
+          `[DOCIUM AI Diagnostic] Pre-flight context budget compacted prompt (round ${loopCount}, estInputTokens=${budgetFit.estimatedInputTokens}, maxTokens=${budgetFit.maxTokens}, limit=${modelContextLimit}, level=${persistentCompactionLevel})`
+        );
+      }
+
       const roundAbortController = new AbortController();
       const onParentAbort = () => roundAbortController.abort();
       if (signal) {
@@ -2138,11 +2404,12 @@ Report this exact API error to the user so they can verify their API key or prov
       }
       repetitionLoopAborted = false;
 
-      const stream = adapter.generateStream(roundMessages, normalizedTools, {
+      const stream = adapter.generateStream(budgetFit.messages, normalizedTools, {
         model: modelId,
         apiKey,
         baseUrl,
         accountId,
+        maxTokens: budgetFit.maxTokens,
         signal: roundAbortController.signal,
         preferredPairIndex: activeCfPairIndex,
         onCredentialActive: (info: any) => {
@@ -2265,6 +2532,38 @@ Report this exact API error to the user so they can verify their API key or prov
       }
 
       if (errorInStream) {
+        const overflow = parseContextLengthError(errorInStream);
+        if (overflow.isContextError) {
+          if (overflow.contextLimit) modelContextLimit = overflow.contextLimit;
+          if (overflow.inputTokens) observedOverflowInputTokens = overflow.inputTokens;
+
+          if (contextOverflowRetries < maxContextOverflowRetries && !signal?.aborted) {
+            contextOverflowRetries++;
+            persistentCompactionLevel = Math.max(persistentCompactionLevel + 1, contextOverflowRetries);
+
+            // Reset partial round buffers before retrying compacted payload
+            assistantContent = '';
+            roundReasoningContent = '';
+            pendingCalls.length = 0;
+            roundBufferedDeltas = [];
+            roundBufferedReasoning = [];
+            insideThinkTag = false;
+
+            console.warn(
+              `[DOCIUM AI Diagnostic] Context length exceeded (${providerId} / ${modelId}, reportedIn=${overflow.inputTokens || 'unknown'}, limit=${modelContextLimit}). Auto-compacting (level ${persistentCompactionLevel}, retry ${contextOverflowRetries}/${maxContextOverflowRetries})...`
+            );
+            continue;
+          }
+
+          const friendlyOverflowMsg = `The prompt exceeded ${modelId}'s maximum context window (${modelContextLimit.toLocaleString()} tokens) even after automatic context compaction. Try starting a new chat thread, reducing huge pasted text/attachments, or switching to a model with a larger context limit.`;
+          initialAct.status = 'failed';
+          initialAct.safeSummary = friendlyOverflowMsg;
+          yield createSSEEvent({ type: 'activity', event: initialAct });
+          yield createSSEEvent({ type: 'status', status: 'failed' });
+          yield createSSEEvent({ type: 'error', message: friendlyOverflowMsg });
+          return;
+        }
+
         initialAct.status = 'failed';
         initialAct.safeSummary = errorInStream;
         yield createSSEEvent({ type: 'activity', event: initialAct });
@@ -2749,12 +3048,98 @@ Report this exact API error to the user so they can verify their API key or prov
       });
       yield createSSEEvent({ type: 'activity', event: act });
 
-      // Save extracted source content to task scratchpad
-      if ((tc.name === 'read_pdf_page' || tc.name === 'search_pdf_content' || tc.name === 'read_source_content' || tc.name === 'inspect_source_image') && result.success && result.data) {
-        const ext = (result.data as any).content || (result.data as any).extractedText || (result.data as any).text;
+      // Save extracted source content to task scratchpad AND emit/record citation for every source read by tools
+      if (
+        (tc.name === 'read_pdf_page' ||
+          tc.name === 'search_pdf_content' ||
+          tc.name === 'read_source_content' ||
+          tc.name === 'inspect_source_image' ||
+          tc.name === 'read_sheet_cells' ||
+          tc.name === 'read_presentation_slide' ||
+          tc.name === 'search_sources' ||
+          tc.name === 'inspect_source_styles') &&
+        result.success &&
+        result.data
+      ) {
+        const d = result.data as Record<string, any>;
+        const ext = d.content || d.extractedText || d.text || d.summary;
         if (ext) {
           currentScratchpad = `[Extracted Source Content: ${tc.name}]\n${String(ext).slice(0, 2000)}\n\n${currentScratchpad}`;
           yield createSSEEvent({ type: 'scratchpad', notes: currentScratchpad });
+        }
+
+        const recordToolCitation = async function* (cite: {
+          sourceId: string;
+          sourceTitle: string;
+          page?: number;
+          snippet: string;
+          url?: string;
+        }) {
+          const normKey = `src:${(cite.sourceId || cite.sourceTitle || '').toLowerCase()}`;
+          const existing = collectedCitations.find(
+            (c) => `src:${(c.sourceId || c.sourceTitle || '').toLowerCase()}` === normKey
+          );
+          if (!existing) {
+            collectedCitations.push(cite);
+            yield createSSEEvent({ type: 'citation', citation: cite });
+          } else if (cite.page && !existing.page) {
+            existing.page = cite.page;
+            yield createSSEEvent({ type: 'citation', citation: cite });
+          }
+        };
+
+        const rawArgId = String((tc.arguments as any)?.sourceId || result.sourceId || d.sourceId || '').trim();
+        const rawArgTitle = String(d.sourceTitle || d.title || d.fileName || '').trim();
+        const matchedSource =
+          attachedSources.find(
+            (s) =>
+              (rawArgId && (s.id === rawArgId || s.title.toLowerCase() === rawArgId.toLowerCase())) ||
+              (rawArgTitle && s.title.toLowerCase() === rawArgTitle.toLowerCase())
+          ) || undefined;
+
+        if (matchedSource) {
+          const pageNum =
+            typeof d.page === 'number'
+              ? d.page
+              : typeof d.pageNumber === 'number'
+                ? d.pageNumber
+                : typeof d.slideNumber === 'number'
+                  ? d.slideNumber
+                  : typeof (tc.arguments as any)?.pageNumber === 'number'
+                    ? (tc.arguments as any).pageNumber
+                    : typeof (tc.arguments as any)?.slideNumber === 'number'
+                      ? (tc.arguments as any).slideNumber
+                      : undefined;
+          const snippetText =
+            (ext ? String(ext) : JSON.stringify(d))
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 200) || `Referenced ${matchedSource.title}`;
+          yield* recordToolCitation({
+            sourceId: matchedSource.id,
+            sourceTitle: matchedSource.title,
+            page: pageNum,
+            snippet: snippetText,
+          });
+        }
+
+        // Also record individual matched sources from search_sources / search_pdf_content results
+        if (Array.isArray(d.results)) {
+          for (const r of d.results.slice(0, 8)) {
+            const sId = String(r?.sourceId || r?.id || '').trim();
+            const sTitle = String(r?.sourceTitle || r?.title || '').trim();
+            const src = attachedSources.find(
+              (s) => (sId && s.id === sId) || (sTitle && s.title.toLowerCase() === sTitle.toLowerCase())
+            );
+            if (src) {
+              yield* recordToolCitation({
+                sourceId: src.id,
+                sourceTitle: src.title,
+                page: typeof r?.page === 'number' ? r.page : undefined,
+                snippet: String(r?.snippet || r?.text || src.extractedText || src.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 200) || `Matched in ${src.title}`,
+              });
+            }
+          }
         }
       }
 
@@ -2829,12 +3214,18 @@ Report this exact API error to the user so they can verify their API key or prov
         }
       }
 
-      // Add tool output back to conversation context
+      // Add tool output back to conversation context (bounded to avoid single-tool context blowup)
+      const rawToolContent = result.success ? JSON.stringify(result.data || 'OK') : `Error: ${result.error}`;
+      const maxToolContentChars = 24_000;
+      const boundedToolContent =
+        rawToolContent.length > maxToolContentChars
+          ? `${rawToolContent.slice(0, 18_000)}\n\n...[${rawToolContent.length - 22_000} chars omitted to stay within model context budget]...\n\n${rawToolContent.slice(-4_000)}`
+          : rawToolContent;
       messages.push({
         role: 'tool',
         name: tc.name,
         toolCallId: tc.id,
-        content: result.success ? JSON.stringify(result.data || 'OK') : `Error: ${result.error}`,
+        content: boundedToolContent,
       });
     }
 

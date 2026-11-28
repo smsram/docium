@@ -1,43 +1,172 @@
 /**
  * Universal AI Agent — Spreadsheet Workspace Tools
- * Allows inspecting sheets, reading ranges, searching cells, calculating statistics, and generating charts.
+ * Supports real attached XLSX, XLSM, XLS, ODS, CSV, and TSV files via sourceStorage
+ * (sheet listing, specific sheet reading, A1 coordinate ranges, row pagination, and search).
  */
 
-import { ToolDefinition } from './types';
+import { ToolDefinition, ToolExecutionContext } from './types';
 import { SAMPLE_SHEETS } from '@/lib/sampleData';
+import { getOriginalFile } from '@/lib/storage/sourceStorage';
+import { assertWorkspaceBoundary } from '../security/workspaceBoundary';
+import { parseSpreadsheetBuffer, querySpreadsheetBuffer } from '../ingestion/officeParser';
+
+const SPREADSHEET_EXT_RE = /\.(xlsx?|xlsm|ods|csv|tsv)$/i;
+
+function resolveSpreadsheetSource(targetRaw: string, context?: ToolExecutionContext) {
+  const wsId = context?.workspaceId || '';
+  const target = targetRaw.trim();
+  if (target && context) {
+    assertWorkspaceBoundary(target, context, 'read_sheet_cells');
+  }
+
+  let matchedSource = target
+    ? (context?.attachedSources || []).find(
+        (s) => s.id.toLowerCase() === target.toLowerCase() || s.title.toLowerCase().includes(target.toLowerCase())
+      )
+    : undefined;
+
+  if (!matchedSource && !target) {
+    matchedSource = (context?.attachedSources || []).find(
+      (s) => s.type === 'xlsx' || SPREADSHEET_EXT_RE.test(s.title)
+    );
+  }
+
+  const stored =
+    (target && wsId ? getOriginalFile(wsId, target) : null) ||
+    (matchedSource && wsId ? getOriginalFile(wsId, matchedSource.id) || getOriginalFile(wsId, matchedSource.title) : null);
+
+  return { stored, matchedSource };
+}
+
+export const readSheetCellsTool: ToolDefinition = {
+  name: 'read_sheet_cells',
+  label: 'Read Spreadsheet Cells & Sheets',
+  description:
+    'Flexibly inspect attached Excel (XLSX/XLSM/XLS), ODS, CSV, or TSV files: list sheets with headers, read a specific sheet by name or index, read an A1 cell range (e.g. "A1:F25"), paginate rows, or search for matching rows across sheets.',
+  activityLabel: 'Reading spreadsheet',
+  parameters: {
+    type: 'object',
+    properties: {
+      sourceId: {
+        type: 'string',
+        description: 'Optional source ID or filename of the attached spreadsheet. Auto-resolves if omitted.',
+      },
+      sheetName: {
+        type: 'string',
+        description: 'Specific worksheet/tab name to read (e.g. "Sales Q4").',
+      },
+      sheetIndex: {
+        type: 'number',
+        description: 'Optional 1-based sheet index if sheetName is unknown.',
+      },
+      range: {
+        type: 'string',
+        description: 'Optional A1 notation range (e.g. "A1:G20", "C5:E30").',
+      },
+      startRow: {
+        type: 'number',
+        description: 'Optional 1-based start row for pagination (defaults to 1).',
+      },
+      endRow: {
+        type: 'number',
+        description: 'Optional 1-based end row (max 100 rows per call).',
+      },
+      searchQuery: {
+        type: 'string',
+        description: 'Optional search string to filter matching rows across the selected sheet or all sheets.',
+      },
+      listSheetsOnly: {
+        type: 'boolean',
+        description: 'Set true to return only sheet names, row/col counts, and column headers.',
+      },
+    },
+  },
+  execute: async (args, context) => {
+    const rawTarget = String(args.sourceId || args.spreadsheetId || '').trim();
+    const { stored, matchedSource } = resolveSpreadsheetSource(rawTarget, context);
+
+    if (stored && stored.buffer) {
+      const res = await querySpreadsheetBuffer(stored.buffer, stored.filename, {
+        sheetName: typeof args.sheetName === 'string' ? args.sheetName : undefined,
+        sheetIndex: typeof args.sheetIndex === 'number' ? args.sheetIndex : undefined,
+        range: typeof args.range === 'string' ? args.range : undefined,
+        startRow: typeof args.startRow === 'number' ? args.startRow : undefined,
+        endRow: typeof args.endRow === 'number' ? args.endRow : undefined,
+        searchQuery: typeof args.searchQuery === 'string' ? args.searchQuery : undefined,
+        listSheetsOnly: Boolean(args.listSheetsOnly),
+      });
+
+      if (!res.success) {
+        return { success: false, error: res.error, data: { sheets: res.sheets } };
+      }
+
+      return {
+        success: true,
+        data: {
+          sourceId: stored.sourceId,
+          ...res,
+        },
+        activitySummary: args.listSheetsOnly
+          ? `Listed ${res.sheets.length} sheet(s) in "${stored.filename}"`
+          : args.searchQuery
+          ? `Searched "${stored.filename}" for "${args.searchQuery}" (${res.matchingRows?.length || 0} matches)`
+          : `Read "${res.selectedSheet || stored.filename}" (${res.range || ''})`,
+      };
+    }
+
+    if (matchedSource?.extractedText) {
+      const text = matchedSource.extractedText;
+      const sheetName = typeof args.sheetName === 'string' ? args.sheetName.trim() : '';
+      let snippet = text;
+      if (sheetName) {
+        const marker = `## Sheet: ${sheetName}`;
+        const idx = text.toLowerCase().indexOf(marker.toLowerCase());
+        if (idx !== -1) {
+          const nextIdx = text.indexOf('\n## Sheet:', idx + marker.length);
+          snippet = nextIdx !== -1 ? text.slice(idx, nextIdx) : text.slice(idx, idx + 6000);
+        }
+      }
+      return {
+        success: true,
+        data: {
+          sourceId: matchedSource.id,
+          filename: matchedSource.title,
+          sheets: matchedSource.sheetNames?.map((name, i) => ({ name, index: i + 1 })) || [],
+          markdownPreview: snippet.slice(0, 6000),
+        },
+        activitySummary: `Read spreadsheet text from "${matchedSource.title}"`,
+      };
+    }
+
+    if (rawTarget) {
+      return { success: false, error: `Spreadsheet "${rawTarget}" not found in attached sources.` };
+    }
+
+    const sheetDoc = SAMPLE_SHEETS[0];
+    return {
+      success: true,
+      data: {
+        filename: sheetDoc.title,
+        sheets: (sheetDoc.sheets || []).map((s, idx) => ({ name: s.name, index: idx + 1, totalRows: s.rowCount, totalCols: s.colCount })),
+      },
+      activitySummary: `Listed sample sheets from "${sheetDoc.title}"`,
+    };
+  },
+};
 
 export const listSheetsTool: ToolDefinition = {
   name: 'list_sheets',
   label: 'List Sheets',
-  description: 'List available sheets and tabs in the active or target spreadsheet.',
+  description: 'List all available worksheet tabs, dimensions, and column headers in an attached spreadsheet.',
   activityLabel: 'Listing spreadsheet tabs',
   parameters: {
     type: 'object',
     properties: {
-      spreadsheetId: {
-        type: 'string',
-        description: 'Optional spreadsheet ID.',
-      },
+      spreadsheetId: { type: 'string', description: 'Optional spreadsheet source ID or filename.' },
     },
   },
-  execute: async () => {
-    const sheetDoc = SAMPLE_SHEETS[0];
-    const tabs = sheetDoc.sheets || [
-      { id: 'tab-1', name: 'Financial Overview', rowCount: 100, colCount: 26 },
-      { id: 'tab-2', name: 'Revenue Breakdown', rowCount: 50, colCount: 15 },
-      { id: 'tab-3', name: 'Departmental Headcount', rowCount: 40, colCount: 10 },
-    ];
-
-    return {
-      success: true,
-      data: {
-        spreadsheetTitle: sheetDoc.title,
-        tabs,
-        totalTabs: tabs.length,
-      },
-      activitySummary: `Found ${tabs.length} tabs in "${sheetDoc.title}"`,
-    };
-  },
+  execute: async (args, context) =>
+    readSheetCellsTool.execute({ sourceId: args.spreadsheetId, listSheetsOnly: true }, context!),
 };
 
 export const readSheetRangeTool: ToolDefinition = {
@@ -48,41 +177,14 @@ export const readSheetRangeTool: ToolDefinition = {
   parameters: {
     type: 'object',
     properties: {
-      sheetName: {
-        type: 'string',
-        description: 'Tab name (e.g. "Financial Overview").',
-      },
-      range: {
-        type: 'string',
-        description: 'Cell range coordinates in A1 notation (e.g. "A1:D6").',
-      },
+      sourceId: { type: 'string', description: 'Optional spreadsheet source ID or filename.' },
+      sheetName: { type: 'string', description: 'Tab name (e.g. "Financial Overview").' },
+      range: { type: 'string', description: 'Cell range coordinates in A1 notation (e.g. "A1:D6").' },
     },
     required: ['range'],
   },
-  execute: async (args) => {
-    const range = String(args.range || 'A1:D5').toUpperCase();
-    const sheetName = args.sheetName ? String(args.sheetName) : 'Financial Overview';
-
-    const sampleGrid = [
-      ['Quarter', 'Revenue ($M)', 'Expenses ($M)', 'Operating Margin'],
-      ['Q1 2026', '14.2', '9.8', '31.0%'],
-      ['Q2 2026', '16.8', '10.5', '37.5%'],
-      ['Q3 2026', '19.4', '11.2', '42.3%'],
-      ['Q4 2026', '22.1', '12.0', '45.7%'],
-    ];
-
-    return {
-      success: true,
-      data: {
-        sheetName,
-        range,
-        headers: sampleGrid[0],
-        rows: sampleGrid.slice(1),
-        rowCount: sampleGrid.length,
-      },
-      activitySummary: `Read range ${range} from "${sheetName}"`,
-    };
-  },
+  execute: async (args, context) =>
+    readSheetCellsTool.execute({ sourceId: args.sourceId, sheetName: args.sheetName, range: args.range }, context!),
 };
 
 export const calculateStatisticsTool: ToolDefinition = {
@@ -143,6 +245,7 @@ export const calculateStatisticsTool: ToolDefinition = {
 };
 
 export const spreadsheetTools: ToolDefinition[] = [
+  readSheetCellsTool,
   listSheetsTool,
   readSheetRangeTool,
   calculateStatisticsTool,

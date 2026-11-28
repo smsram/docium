@@ -1,15 +1,19 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { GeneratedImageMetadata } from '@/lib/types';
-import { ImageIcon, Download, Sparkles } from 'lucide-react';
+import { ImageIcon, Download, Sparkles, FilePlus2, Check, Copy } from 'lucide-react';
 
 interface InlineGeneratedImageProps {
   image: GeneratedImageMetadata;
   className?: string;
+  onInsertIntoDoc?: (image: GeneratedImageMetadata) => void;
 }
 
-export function InlineGeneratedImage({ image, className = '' }: InlineGeneratedImageProps) {
+export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }: InlineGeneratedImageProps) {
+  const [inserted, setInserted] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+
   const handleDownload = () => {
     const a = document.createElement('a');
     a.href = image.url;
@@ -19,47 +23,101 @@ export function InlineGeneratedImage({ image, className = '' }: InlineGeneratedI
     document.body.removeChild(a);
   };
 
+  const handleInsert = () => {
+    if (!onInsertIntoDoc) return;
+    onInsertIntoDoc(image);
+    setInserted(true);
+    setTimeout(() => setInserted(false), 2000);
+  };
+
+  const handleCopyPrompt = () => {
+    navigator.clipboard.writeText(image.prompt);
+    setCopiedPrompt(true);
+    setTimeout(() => setCopiedPrompt(false), 1800);
+  };
+
+  const hasValidPreview =
+    image.url.startsWith('data:image/') ||
+    image.url.startsWith('blob:') ||
+    image.url.startsWith('http');
+
   return (
-    <div className={`my-3 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] shadow-xs ${className}`}>
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 text-xs bg-[var(--surface)]">
-        <div className="flex items-center gap-1.5 font-medium text-[var(--text)]">
-          <Sparkles className="h-3.5 w-3.5 text-[var(--primary)]" />
-          <span>Generated Illustration</span>
-          <span className="font-mono text-[10px] text-[var(--text-muted)]">({image.aspectRatio})</span>
+    <div
+      className={`my-2.5 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] shadow-sm transition-all ${className}`}
+    >
+      {/* Top Meta Bar */}
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2 text-xs bg-[var(--surface)]/80">
+        <div className="flex items-center gap-2 font-medium text-[var(--text)] min-w-0">
+          <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[var(--primary-light)] text-[var(--primary)] shrink-0">
+            <Sparkles className="h-3 w-3" />
+          </span>
+          <span className="truncate font-semibold">Generated Visual</span>
+          <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] shrink-0">
+            {image.aspectRatio}
+          </span>
+          {image.provider && (
+            <span className="hidden sm:inline truncate text-[10px] text-[var(--text-muted)]">
+              • {image.provider}
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={handleDownload}
-          className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
-          title="Download image"
-        >
-          <Download className="h-3 w-3" />
-          <span>Save</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onInsertIntoDoc && (
+            <button
+              type="button"
+              onClick={handleInsert}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary-light)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white transition-colors cursor-pointer"
+              title="Insert into document"
+            >
+              {inserted ? <Check className="h-3 w-3" /> : <FilePlus2 className="h-3 w-3" />}
+              <span>{inserted ? 'Inserted' : 'Insert'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+            title="Download PNG"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Save</span>
+          </button>
+        </div>
       </div>
 
-      {/* Image Preview */}
-      <div className="relative w-full flex items-center justify-center bg-black/5 overflow-hidden">
-        {image.url.startsWith('data:image/') || image.url.startsWith('blob:') || image.url.startsWith('http') ? (
+      {/* Large Image Canvas */}
+      <div className="relative w-full flex items-center justify-center bg-black/[0.04] dark:bg-white/[0.025] p-2 overflow-hidden">
+        {hasValidPreview ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={image.url}
             alt={image.prompt}
-            className="w-full max-h-[380px] object-contain transition-transform"
+            className="w-full max-h-[480px] rounded-xl object-contain shadow-xs"
           />
         ) : (
-          <div className="h-48 flex items-center justify-center text-xs text-[var(--text-muted)]">
+          <div className="h-52 flex items-center justify-center text-xs text-[var(--text-muted)]">
             <ImageIcon className="h-6 w-6 mr-2 opacity-50" />
             <span>Image asset ready</span>
           </div>
         )}
       </div>
 
-      {/* Caption & Prompt */}
-      <div className="p-2.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] bg-[var(--surface)]">
-        <span className="font-semibold text-[var(--text)] mr-1">Prompt:</span>
-        <span className="italic">&ldquo;{image.prompt}&rdquo;</span>
+      {/* Prompt Footer */}
+      <div className="flex items-start justify-between gap-2 px-3.5 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface)]/70">
+        <div className="min-w-0 flex-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+          <span className="inline-block rounded bg-[var(--accent)] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--text)] mr-1.5 align-middle">
+            Prompt
+          </span>
+          <span className="text-[var(--text)]/90">{image.prompt}</span>
+        </div>
+        <button
+          type="button"
+          onClick={handleCopyPrompt}
+          className="shrink-0 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+          title="Copy prompt"
+        >
+          {copiedPrompt ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+        </button>
       </div>
     </div>
   );

@@ -20,6 +20,7 @@ interface WorkspaceClientProps {
 export function WorkspaceClient({ itemId }: WorkspaceClientProps) {
   const [mounted, setMounted] = useState(false);
   const { getItemById } = useWorkspaceStore();
+  const hasHydrated = useWorkspaceStore((s) => s._hasHydrated);
 
   useEffect(() => {
     setMounted(true);
@@ -29,16 +30,16 @@ export function WorkspaceClient({ itemId }: WorkspaceClientProps) {
 
   // Sync document title with item title
   useEffect(() => {
-    if (item?.title) {
+    if (hasHydrated && item?.title) {
       document.title = `${item.title} — Docium`;
     }
     return () => {
       document.title = 'Docium — AI Productivity Workspace';
     };
-  }, [item?.title]);
+  }, [hasHydrated, item?.title]);
 
-  // Stable SSR & initial hydration skeleton (prevents hydration mismatch)
-  if (!mounted) {
+  // Stable SSR & initial IndexedDB hydration skeleton (prevents stale/empty title flash or premature writes)
+  if (!mounted || !hasHydrated) {
     return (
       <div className="h-screen w-screen flex flex-col bg-[var(--background)] animate-pulse select-none overflow-hidden">
         {/* Top bar skeleton */}

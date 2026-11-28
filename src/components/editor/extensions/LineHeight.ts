@@ -20,7 +20,27 @@ export const LineHeight = Extension.create({
         attributes: {
           lineHeight: {
             default: null,
-            parseHTML: (element) => element.getAttribute('data-line-spacing') || element.style.lineHeight || null,
+            parseHTML: (element) => {
+              const explicit = element.getAttribute('data-line-spacing');
+              if (explicit) return explicit;
+              const rawStyleLh = element.style.lineHeight;
+              if (!rawStyleLh) return null;
+              const num = parseFloat(rawStyleLh);
+              if (!Number.isFinite(num) || num <= 0) return null;
+              // Inline CSS line-height without data-line-spacing is already a CSS multiplier
+              // (or pt/px value); convert back to canonical Word spacing step to prevent double 1.15x scaling.
+              let cssMult = num;
+              if (rawStyleLh.toLowerCase().endsWith('pt') || rawStyleLh.toLowerCase().endsWith('px')) {
+                const fontPx = parseFloat(element.style.fontSize || '14.67') || 14.67;
+                const lhPx = rawStyleLh.toLowerCase().endsWith('pt') ? (num * 96) / 72 : num;
+                cssMult = lhPx / fontPx;
+              }
+              if (Math.abs(cssMult - 1.18) < 0.03) return '1';
+              if (Math.abs(cssMult - 1.38) < 0.03) return null;
+              if (Math.abs(cssMult - 1.65) < 0.03) return '1.5';
+              if (Math.abs(cssMult - 2.15) < 0.03) return '2';
+              return String(Math.round((cssMult / 1.15) * 100) / 100);
+            },
             renderHTML: (attributes) => {
               if (!attributes.lineHeight) return {};
               const lhNum = parseFloat(String(attributes.lineHeight));

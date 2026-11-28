@@ -262,6 +262,37 @@ async function rasterizeImageViaDom(
   });
 }
 
+function detectImageFormatFromBytes(
+  bytes: Uint8Array
+): 'png' | 'jpg' | 'gif' | 'bmp' | 'webp' | 'unknown' {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'jpg';
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'gif';
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return 'bmp';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'webp';
+  }
+  return 'unknown';
+}
+
 async function resolveImageBytes(
   src: string,
   targetW = 400,
@@ -280,25 +311,37 @@ async function resolveImageBytes(
     }
 
     if (src.startsWith('data:image/')) {
-      const mimeMatch = src.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.*)$/);
+      const mimeMatch = src.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]*)$/);
       if (mimeMatch) {
         const rawExt = mimeMatch[1].toLowerCase();
         if (rawExt !== 'png' && rawExt !== 'jpeg' && rawExt !== 'jpg' && rawExt !== 'gif' && rawExt !== 'bmp') {
           return await rasterizeImageViaDom(src, targetW, targetH);
         }
+        const cleanB64 = mimeMatch[2].replace(/\s+/g, '');
+        const binary = atob(cleanB64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        // Inspect actual magic bytes (some providers return JPEG/WebP bytes inside data:image/png;base64,...)
+        const detected = detectImageFormatFromBytes(bytes);
+        if (detected === 'webp' || detected === 'unknown') {
+          const fallbackSrc =
+            detected === 'webp' ? `data:image/webp;base64,${cleanB64}` : src;
+          const rasterized = await rasterizeImageViaDom(fallbackSrc, targetW, targetH);
+          if (rasterized) return rasterized;
+        }
         const type: 'png' | 'jpg' | 'gif' | 'bmp' =
-          rawExt === 'jpeg' || rawExt === 'jpg'
+          detected === 'jpg' || detected === 'png' || detected === 'gif' || detected === 'bmp'
+            ? detected
+            : rawExt === 'jpeg' || rawExt === 'jpg'
             ? 'jpg'
             : rawExt === 'gif'
             ? 'gif'
             : rawExt === 'bmp'
             ? 'bmp'
             : 'png';
-        const binary = atob(mimeMatch[2]);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
+
         let resolvedW = targetW;
         let resolvedH = targetH || 0;
         if (!resolvedH && typeof window !== 'undefined') {
@@ -323,14 +366,22 @@ async function resolveImageBytes(
     if (contentType.includes('svg') || contentType.includes('webp') || contentType.includes('avif')) {
       return await rasterizeImageViaDom(src, targetW, targetH);
     }
-    const buf = await resp.arrayBuffer();
-    const type: 'png' | 'jpg' | 'gif' | 'bmp' = contentType.includes('jpeg') || contentType.includes('jpg')
-      ? 'jpg'
-      : contentType.includes('gif')
-      ? 'gif'
-      : contentType.includes('bmp')
-      ? 'bmp'
-      : 'png';
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    const detected = detectImageFormatFromBytes(buf);
+    if (detected === 'webp' || detected === 'unknown') {
+      const rasterized = await rasterizeImageViaDom(src, targetW, targetH);
+      if (rasterized) return rasterized;
+    }
+    const type: 'png' | 'jpg' | 'gif' | 'bmp' =
+      detected === 'jpg' || detected === 'png' || detected === 'gif' || detected === 'bmp'
+        ? detected
+        : contentType.includes('jpeg') || contentType.includes('jpg')
+        ? 'jpg'
+        : contentType.includes('gif')
+        ? 'gif'
+        : contentType.includes('bmp')
+        ? 'bmp'
+        : 'png';
     let resolvedH = targetH || 0;
     if (!resolvedH && typeof window !== 'undefined') {
       const measured = await new Promise<{ w: number; h: number } | null>((resolve) => {
@@ -344,7 +395,7 @@ async function resolveImageBytes(
           ? Math.max(24, Math.round(targetW * (measured.h / measured.w)))
           : Math.round(targetW * 0.62);
     }
-    return { data: new Uint8Array(buf), type, width: targetW, height: resolvedH || Math.round(targetW * 0.62) };
+    return { data: buf, type, width: targetW, height: resolvedH || Math.round(targetW * 0.62) };
   } catch {
     return null;
   }
@@ -1053,9 +1104,30 @@ function buildInlineRuns(
 function mapLineHeightToCssMultiplier(rawLh: number): number {
   if (Math.abs(rawLh - 1.0) < 0.03) return 1.18;
   if (Math.abs(rawLh - 1.15) < 0.03) return 1.38;
+  if (Math.abs(rawLh - 1.38) < 0.02) return 1.38;
   if (Math.abs(rawLh - 1.5) < 0.03) return 1.65;
   if (Math.abs(rawLh - 2.0) < 0.03) return 2.15;
   return Math.round(rawLh * 1.15 * 100) / 100;
+}
+
+function paragraphNeedsAtLeastLineRule(
+  contentNodes: any[] | undefined,
+  paragraphFont: string,
+  effLh: number
+): boolean {
+  if (effLh < 1.24) return true;
+  const tallScriptPattern = /\b(vivaldi|gabriola|kunstler|edwardian|palace|vladimir|parchment|chiller|mistra|harlow|curlz|pacifico|sacramento|great vibes|alex brush|allura|dancing script|satisfy)\b/i;
+  if (tallScriptPattern.test(paragraphFont)) return true;
+  for (const item of contentNodes || []) {
+    if (!item) continue;
+    if (item.type === 'inlineEquation' || item.type === 'image' || item.type === 'equation') return true;
+    for (const m of item.marks || []) {
+      if (m?.type === 'subscript' || m?.type === 'superscript') return true;
+      const f = m?.attrs?.font || m?.attrs?.fontFamily || '';
+      if (f && tallScriptPattern.test(String(f))) return true;
+    }
+  }
+  return false;
 }
 
 function getMaxRunFontPt(contentNodes: any[] | undefined, fallbackPt: number): number {
@@ -1078,7 +1150,8 @@ function parseSpacingTwips(
   defaultAfterPt: number,
   defaultBeforePt = 0,
   fontSizePt = 11,
-  defaultLineHeight = 1.38
+  defaultLineHeight = 1.38,
+  useAtLeastLineRule = false
 ) {
   let beforeTwips = Math.round(defaultBeforePt * PT_TO_TWIPS);
   let afterTwips = Math.round(defaultAfterPt * PT_TO_TWIPS);
@@ -1110,7 +1183,9 @@ function parseSpacingTwips(
     before: beforeTwips,
     after: afterTwips,
     line: Math.max(200, Math.round(fontSizePt * effLh * PT_TO_TWIPS)),
-    lineRule: LineRuleType.AT_LEAST,
+    // Using EXACTLY aligns baseline-to-baseline height in Word with CSS line-height regardless of
+    // OS/2 WinAscent/WinDescent variations across Google/system fonts (falls back to AT_LEAST for math/sub/sup/scripts).
+    lineRule: useAtLeastLineRule || effLh < 1.24 ? LineRuleType.AT_LEAST : LineRuleType.EXACT,
   };
 }
 
@@ -1133,6 +1208,7 @@ async function convertNodesToDocxBlocks(
     cellParagraphSpacing?: boolean;
     blockquoteBorderColor?: string;
     extraLeftIndentTwips?: number;
+    printableHeightPx?: number;
   }
 ): Promise<(Paragraph | DocxTable)[]> {
   const nodes = options?.isTopLevel ? mergeContinuationNodes(annotateNodesFromWorkspaceDom(rawNodes || [])) : rawNodes || [];
@@ -1140,6 +1216,7 @@ async function convertNodesToDocxBlocks(
   const baseColor = options?.defaultColorHex || '171C19';
   const baseFont = options?.defaultFontFamily || 'Calibri';
   const numberingRegistry = options?.numberingRegistry || [];
+  const maxPageHeightPx = options?.printableHeightPx || 940;
   const bqBorder = options?.blockquoteBorderColor
     ? { left: { color: options.blockquoteBorderColor, space: 10, style: BorderStyle.SINGLE, size: 24 } }
     : undefined;
@@ -1229,7 +1306,8 @@ async function convertNodesToDocxBlocks(
       const effectiveBeforePt = collapseBeforePt(spec.beforePt);
       const effectiveAfterPt = withNextBoxCollapse(spec.afterPt, attrs.marginBottom);
       const lineBasePt = getMaxRunFontPt(node.content, spec.pt);
-      const spacingCfg = parseSpacingTwips(attrs, effectiveAfterPt, effectiveBeforePt, lineBasePt, spec.lh);
+      const useAtLeast = paragraphNeedsAtLeastLineRule(node.content, baseFont, spec.lh);
+      const spacingCfg = parseSpacingTwips(attrs, effectiveAfterPt, effectiveBeforePt, lineBasePt, spec.lh, useAtLeast);
 
       blocks.push(
         new Paragraph({
@@ -1266,14 +1344,16 @@ async function convertNodesToDocxBlocks(
       const defaultPt = options?.insideCell ? 10.5 : 11;
       const defaultLh = options?.insideCell ? 1.35 : 1.38;
       const lineBasePt = getMaxRunFontPt(node.content, defaultPt);
+      const useAtLeast = paragraphNeedsAtLeastLineRule(node.content, baseFont, defaultLh);
 
       blocks.push(
         new Paragraph({
           pageBreakBefore,
+          keepNext: Boolean(node._keepNext) || undefined,
           alignment: mapAlignment(attrs.textAlign),
           indent: indentLvl > 0 || extraIndent > 0 ? { left: indentLvl * 480 + extraIndent } : undefined,
           border: bqBorder,
-          spacing: parseSpacingTwips(attrs, cellAfterPt, cellBeforePt, lineBasePt, defaultLh),
+          spacing: parseSpacingTwips(attrs, cellAfterPt, cellBeforePt, lineBasePt, defaultLh, useAtLeast),
           children: buildInlineRuns(node.content, {
             fontSizePt: defaultPt,
             colorHex: baseColor,
@@ -1313,11 +1393,12 @@ async function convertNodesToDocxBlocks(
             } else if (child.type === 'paragraph') {
               const isFirst = pendingBreak;
               pendingBreak = false;
-              const listBeforePt = isVeryFirstListParagraph ? collapseBeforePt(4) : 0;
+              const listBeforePt = isVeryFirstListParagraph ? collapseBeforePt(0) : 0;
               isVeryFirstListParagraph = false;
               const afterPt = isLastRootLi && cIdx === liChildren.length - 1 ? listEndAfterPt : 2;
               const baseItemPt = options?.insideCell ? 10.5 : 11;
               const lineItemPt = getMaxRunFontPt(child.content, baseItemPt);
+              const useAtLeastItem = paragraphNeedsAtLeastLineRule(child.content, baseFont, 1.38);
               const runs = buildInlineRuns(child.content, {
                 fontSizePt: baseItemPt,
                 colorHex: lType === 'taskList' && checked ? '6B7280' : baseColor,
@@ -1336,7 +1417,7 @@ async function convertNodesToDocxBlocks(
                     pageBreakBefore: isFirst || undefined,
                     indent: { left: (depth + 1) * 320 + extraIndent, hanging: 220 },
                     border: bqBorder,
-                    spacing: parseSpacingTwips(child.attrs, afterPt, listBeforePt, lineItemPt, 1.38),
+                    spacing: parseSpacingTwips(child.attrs, afterPt, listBeforePt, lineItemPt, 1.38, useAtLeastItem),
                     children: [boxPrefix, ...runs],
                   })
                 );
@@ -1356,7 +1437,7 @@ async function convertNodesToDocxBlocks(
                         ? { left: (depth + 1) * 360 + extraIndent, hanging: 240 }
                         : undefined,
                     border: bqBorder,
-                    spacing: parseSpacingTwips(child.attrs, afterPt, listBeforePt, lineItemPt, 1.38),
+                    spacing: parseSpacingTwips(child.attrs, afterPt, listBeforePt, lineItemPt, 1.38, useAtLeastItem),
                     children: runs,
                   })
                 );
@@ -1535,7 +1616,7 @@ async function convertNodesToDocxBlocks(
         (ln: string, lineIdx: number) =>
           new Paragraph({
             pageBreakBefore: lineIdx === 0 ? pageBreakBefore : undefined,
-            spacing: { before: 0, after: 20, line: Math.round(customCodePt * 1.45 * PT_TO_TWIPS), lineRule: LineRuleType.AT_LEAST },
+            spacing: { before: 0, after: 0, line: Math.round(customCodePt * 1.45 * PT_TO_TWIPS), lineRule: LineRuleType.EXACT },
             children: [
               new TextRun({
                 text: ln || ' ',
@@ -1600,9 +1681,14 @@ async function convertNodesToDocxBlocks(
     if (type === 'shape') {
       const sType = String(attrs.shapeType || 'rectangle');
       const preset = mapDociumShapeToPreset(sType);
-      const wPx = Math.max(24, Number(attrs.width || 180));
+      let wPx = Math.max(24, Math.min(printableWidthPx, Number(attrs.width || 180)));
       const isPureLine = sType === 'line' || sType === 'arrow' || sType === 'left-arrow' || sType === 'double-arrow';
-      const hPx = isPureLine ? 2 : Math.max(20, Number(attrs.height || 110));
+      let hPx = isPureLine ? 2 : Math.max(20, Number(attrs.height || 110));
+      if (!isPureLine && hPx > maxPageHeightPx - 16) {
+        const sScale = (maxPageHeightPx - 16) / hPx;
+        hPx = Math.max(20, Math.round(maxPageHeightPx - 16));
+        wPx = Math.max(24, Math.round(wPx * sScale));
+      }
       const fillRaw = String(attrs.fill || '#EAF2ED');
       const strokeRaw = String(attrs.stroke || '#245C45');
       const strokeWidthPt = Math.max(0.75, (Number(attrs.strokeWidth ?? 2) * 72) / 96);
@@ -1736,7 +1822,7 @@ async function convertNodesToDocxBlocks(
               : alignMode === 'center'
               ? AlignmentType.CENTER
               : AlignmentType.LEFT,
-          spacing: { before: 100, after: 100 },
+          spacing: { before: 100, after: 100, line: 240, lineRule: LineRuleType.AUTO },
           children: [textBoxShape],
         })
       );
@@ -1746,13 +1832,24 @@ async function convertNodesToDocxBlocks(
     // ==================== NATIVE RESIZABLE WORD IMAGE / CHART / DRAWING ====================
     if (type === 'image') {
       const src = String(attrs.src || '');
-      const wPx = Math.min(printableWidthPx, Math.max(60, Number(attrs.width || 420)));
-      const hPx = attrs.height ? Math.max(24, Number(attrs.height)) : undefined;
+      const rawW = attrs.width ? Math.max(60, Number(attrs.width)) : 420;
+      const wPx = Math.min(printableWidthPx, rawW);
+      const rawH = attrs.height ? Math.max(24, Number(attrs.height)) : undefined;
+      // Preserve aspect ratio when clamping width to printable page width
+      const hPx = rawH && rawW > printableWidthPx ? Math.max(24, Math.round(rawH * (wPx / rawW))) : rawH;
       const alignMode = String(attrs.alignment || 'center');
       const caption = String(attrs.caption || '').trim();
 
       const resolved = await resolveImageBytes(src, wPx, hPx);
       if (resolved) {
+        // Microsoft Word does NOT split a single image across pages; an image taller than printable page
+        // height clips/overflows at the bottom margin unless proportionally scaled to fit one page.
+        const maxImageHeightPx = Math.max(120, maxPageHeightPx - (caption ? 30 : 8));
+        if (resolved.height > maxImageHeightPx) {
+          const fitScale = maxImageHeightPx / resolved.height;
+          resolved.height = Math.round(maxImageHeightPx);
+          resolved.width = Math.max(40, Math.round(resolved.width * fitScale));
+        }
         const floating =
           alignMode === 'float-left' || alignMode === 'float-right'
             ? {
@@ -1782,7 +1879,8 @@ async function convertNodesToDocxBlocks(
                 : alignMode === 'right'
                 ? AlignmentType.RIGHT
                 : AlignmentType.CENTER,
-            spacing: { before: 100, after: caption ? 40 : 100 },
+            // Override default document exact line-height (304 twips) with AUTO so Word never clips images to 1 line tall
+            spacing: { before: 100, after: caption ? 40 : 100, line: 240, lineRule: LineRuleType.AUTO },
             children: [
               new ImageRun({
                 type: resolved.type,
@@ -1921,11 +2019,13 @@ async function convertNodesToDocxBlocks(
               ? VerticalAlign.BOTTOM
               : VerticalAlign.TOP;
 
+          const keepTableTogether = attrs.breakAcrossPages === false && rIdx < pmRows.length - 1;
           const rawCellNodes = cellNode.content || [];
-          const cellBlocksInput =
-            rowPageBreak && cIdx === 0 && rawCellNodes.length > 0
-              ? [{ ...rawCellNodes[0], _pageBreakBefore: true }, ...rawCellNodes.slice(1)]
-              : rawCellNodes;
+          const cellBlocksInput = rawCellNodes.map((blk: any, bi: number) => ({
+            ...blk,
+            ...(rowPageBreak && cIdx === 0 && bi === 0 ? { _pageBreakBefore: true } : {}),
+            ...(keepTableTogether && cIdx === 0 ? { _keepNext: true } : {}),
+          }));
 
           const cellChildren = await convertNodesToDocxBlocks(
             cellBlocksInput,
@@ -1965,10 +2065,17 @@ async function convertNodesToDocxBlocks(
           );
         }
 
+        const approxRowChars = cells.reduce(
+          (acc: number, c: any) => acc + JSON.stringify(c?.content || '').length,
+          0
+        );
         docxRows.push(
           new DocxTableRow({
             tableHeader: isHeaderRow,
-            cantSplit: false,
+            // Keep individual normal rows intact across page boundaries while splitting multi-row tables
+            // cleanly row-by-row (matching Word's native table pagination). Allow mega single-row cells > 1 page to split
+            // unless user explicitly disabled breaking across pages.
+            cantSplit: attrs.breakAcrossPages === false ? true : approxRowChars < 2400,
             children: docxCells,
           })
         );
@@ -2197,6 +2304,7 @@ export async function exportToDocx(
 
   const printableWidthTwips = Math.max(2880, pageWidthTwips - marginLeftTwips - marginRightTwips);
   const printableWidthPx = Math.max(240, Math.round((pageWidthMm - resolvedMargins.left - resolvedMargins.right) * 3.779527559));
+  const printableHeightPx = Math.max(300, Math.round((pageHeightMm - resolvedMargins.top - resolvedMargins.bottom) * 3.779527559));
 
   const docJson = options?.jsonContent || parseHtmlFallbackToJson(htmlContent || '<p></p>');
   const { allFonts } = collectDocumentFonts(docJson.content || []);
@@ -2220,6 +2328,7 @@ export async function exportToDocx(
       isTopLevel: true,
       defaultFontFamily: baseFont,
       numberingRegistry,
+      printableHeightPx,
     }
   );
 
@@ -2348,7 +2457,7 @@ export async function exportToDocx(
             color: '171C19',
           },
           paragraph: {
-            spacing: { line: 304, lineRule: LineRuleType.AT_LEAST, after: 120 },
+            spacing: { line: 304, lineRule: LineRuleType.EXACT, after: 120 },
           },
         },
       },
@@ -2357,6 +2466,10 @@ export async function exportToDocx(
           id: 'Normal',
           name: 'Normal',
           run: { font: baseFont, size: 22, color: '171C19' },
+          // Match CSS: .tiptap p { line-height: 1.38; margin-top: 0; margin-bottom: 6pt; }
+          paragraph: {
+            spacing: { line: 304, lineRule: LineRuleType.EXACT, before: 0, after: 120 },
+          },
         },
         {
           id: 'Heading1',
@@ -2364,6 +2477,10 @@ export async function exportToDocx(
           basedOn: 'Normal',
           next: 'Normal',
           run: { font: baseFont, size: 40, bold: true, color: '245C45' },
+          // Match CSS: .tiptap h1 { font-size: 20pt; line-height: 1.25; margin-top: 14pt; margin-bottom: 6pt; }
+          paragraph: {
+            spacing: { line: 500, lineRule: LineRuleType.EXACT, before: 280, after: 120 },
+          },
         },
         {
           id: 'Heading2',
@@ -2371,6 +2488,10 @@ export async function exportToDocx(
           basedOn: 'Normal',
           next: 'Normal',
           run: { font: baseFont, size: 30, bold: true, color: '398568' },
+          // Match CSS: .tiptap h2 { font-size: 15pt; line-height: 1.3; margin-top: 12pt; margin-bottom: 4pt; }
+          paragraph: {
+            spacing: { line: 390, lineRule: LineRuleType.EXACT, before: 240, after: 80 },
+          },
         },
         {
           id: 'Heading3',
@@ -2378,6 +2499,10 @@ export async function exportToDocx(
           basedOn: 'Normal',
           next: 'Normal',
           run: { font: baseFont, size: 25, bold: true, color: '171C19' },
+          // Match CSS: .tiptap h3 { font-size: 12.5pt; line-height: 1.35; margin-top: 10pt; margin-bottom: 3pt; }
+          paragraph: {
+            spacing: { line: 338, lineRule: LineRuleType.EXACT, before: 200, after: 60 },
+          },
         },
         {
           id: 'Heading4',
@@ -2385,6 +2510,10 @@ export async function exportToDocx(
           basedOn: 'Normal',
           next: 'Normal',
           run: { font: baseFont, size: 22, bold: true, italics: true, color: '245C45' },
+          // Match CSS: .tiptap h4 { font-size: 11pt; line-height: 1.35; margin-top: 8pt; margin-bottom: 2pt; }
+          paragraph: {
+            spacing: { line: 297, lineRule: LineRuleType.EXACT, before: 160, after: 40 },
+          },
         },
         {
           id: 'Heading5',
@@ -2392,13 +2521,21 @@ export async function exportToDocx(
           basedOn: 'Normal',
           next: 'Normal',
           run: { font: baseFont, size: 21, bold: true, color: '374151' },
+          // Match CSS: .tiptap h5 { font-size: 10.5pt; line-height: 1.35; margin-top: 6pt; margin-bottom: 2pt; }
+          paragraph: {
+            spacing: { line: 284, lineRule: LineRuleType.EXACT, before: 120, after: 40 },
+          },
         },
         {
           id: 'Heading6',
           name: 'Heading 6',
           basedOn: 'Normal',
           next: 'Normal',
-          run: { font: baseFont, size: 20, bold: true, color: '6B7280' },
+          run: { font: baseFont, size: 20, bold: true, color: '6B7280', characterSpacing: 8 },
+          // Match CSS: .tiptap h6 { font-size: 10pt; line-height: 1.35; margin-top: 6pt; margin-bottom: 2pt; }
+          paragraph: {
+            spacing: { line: 270, lineRule: LineRuleType.EXACT, before: 120, after: 40 },
+          },
         },
       ],
     },

@@ -226,14 +226,126 @@ export interface DocumentItem extends BaseItem {
   footnotes?: DocumentFootnote[];
 }
 
+export type NumberFormat =
+  | 'general'
+  | 'number'
+  | 'number2'
+  | 'currency'
+  | 'currency2'
+  | 'accounting'
+  | 'percent'
+  | 'percent2'
+  | 'scientific'
+  | 'fraction'
+  | 'short_date'
+  | 'long_date'
+  | 'time'
+  | 'datetime'
+  | 'text'
+  | 'custom';
+
+export interface CellBorder {
+  style?: 'thin' | 'medium' | 'thick' | 'dashed' | 'dotted' | 'double' | 'none';
+  color?: string;
+}
+
 export interface CellData {
-  value: string;
-  computed?: string;
-  format?: 'text' | 'number' | 'currency' | 'percent';
+  value: string;          // Raw stored value (formula string or plain)
+  computed?: string;      // Cached computed display value
+  // --- Typography ---
   bold?: boolean;
   italic?: boolean;
-  align?: 'left' | 'center' | 'right';
-  bg?: string;
+  underline?: boolean;
+  strikethrough?: boolean;
+  fontFamily?: string;
+  fontSize?: number;      // in pt
+  color?: string;         // text color hex
+  // --- Alignment ---
+  align?: 'left' | 'center' | 'right' | 'justify';
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  wrapText?: boolean;
+  indent?: number;        // indent level (0-15)
+  // --- Background / Fill ---
+  bg?: string;            // fill color hex
+  // --- Number Format ---
+  format?: NumberFormat;
+  decimalPlaces?: number; // explicit decimals count (0-10)
+  currencySymbol?: string;// e.g. '$', '€', '£', '₹', '¥'
+  customFormat?: string;  // custom format string like "#,##0.00"
+  textRotation?: number;  // degrees (-90 to 90)
+  // --- Borders ---
+  borderTop?: CellBorder;
+  borderBottom?: CellBorder;
+  borderLeft?: CellBorder;
+  borderRight?: CellBorder;
+  // --- Merge ---
+  merged?: boolean;       // is part of a merged region
+  mergeAnchor?: string;   // anchor cell coord like "A1"
+  colSpan?: number;
+  rowSpan?: number;
+  // --- Other ---
+  locked?: boolean;       // cell protection
+  comment?: string;       // cell comment/note
+  hyperlink?: string;
+  image?: {
+    src: string;
+    alt?: string;
+    fit?: 'contain' | 'cover';
+  };
+  sparkline?: {
+    range: string;
+    type: 'line' | 'bar' | 'winloss';
+    color?: string;
+  };
+  dataValidation?: {
+    type: 'list' | 'number' | 'date' | 'text';
+    values?: string[];
+    min?: number; max?: number;
+    message?: string;
+  };
+}
+
+export interface ColProps {
+  width?: number;         // in pixels
+  hidden?: boolean;
+}
+
+export interface RowProps {
+  height?: number;        // in pixels
+  hidden?: boolean;
+}
+
+export interface ConditionalFormat {
+  id: string;
+  range: string;          // e.g. "A1:F20"
+  type: 'cell_value' | 'data_bar' | 'color_scale' | 'icon_set' | 'formula';
+  operator?: 'gt' | 'lt' | 'gte' | 'lte' | 'eq' | 'neq' | 'between' | 'contains';
+  value?: string;
+  value2?: string;        // for 'between'
+  style?: Partial<CellData>;
+  dataBarColor?: string;
+  colorScaleMin?: string;
+  colorScaleMid?: string;
+  colorScaleMax?: string;
+}
+
+export interface FrozenPanes {
+  row?: number;           // number of frozen rows
+  col?: number;           // number of frozen columns
+}
+
+export interface SheetChart {
+  id: string;
+  type: 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
+  title: string;
+  dataRange: string;      // e.g. "A1:E5"
+  x?: number;             // px offset on grid
+  y?: number;             // px offset on grid
+  width?: number;         // px width
+  height?: number;        // px height
+  showLegend?: boolean;
+  showDataLabels?: boolean;
+  palette?: string;
 }
 
 export interface SheetData {
@@ -242,12 +354,41 @@ export interface SheetData {
   cells: Record<string, CellData>; // e.g. "A1": { value: "100" }
   rowCount: number;
   colCount: number;
+  // Extended properties
+  colProps?: Record<string, ColProps>;    // "A", "B", etc.
+  rowProps?: Record<number, RowProps>;    // 1, 2, 3, etc.
+  frozenPanes?: FrozenPanes;
+  conditionalFormats?: ConditionalFormat[];
+  mergedRanges?: string[];               // e.g. ["A1:C1", "D2:E3"]
+  charts?: SheetChart[];
+  namedRanges?: Record<string, string>;  // e.g. { "Revenue": "B2:E2" }
+  autoFilterRange?: string;              // e.g. "A1:F1"
+  activeFilters?: Record<string, string[]>; // col letter -> allowed display values
+  gridlinesVisible?: boolean;
+  headingsVisible?: boolean;
+  protected?: boolean;
+  tabColor?: string;
+  hidden?: boolean;
+  pageOrientation?: 'portrait' | 'landscape';
+  pageSize?: 'A4' | 'Letter' | 'Legal';
+  pageMargins?: 'normal' | 'wide' | 'narrow';
+  printArea?: string;
+}
+
+export interface SheetVersionSnapshot {
+  id: string;
+  timestamp: string;
+  label: string;
+  sheets: SheetData[];
+  activeSheetId: string;
 }
 
 export interface SpreadsheetItem extends BaseItem {
   type: 'sheet';
   sheets: SheetData[];
   activeSheetId: string;
+  namedRanges?: Record<string, string>;  // Workbook-level named ranges
+  versionHistory?: SheetVersionSnapshot[];
 }
 
 export interface SlideElement {
@@ -417,7 +558,7 @@ export interface ResearchSource {
   fileSize?: string;
   mimeType?: string;
   extractedText?: string;
-  extractedImages?: { id: string; url: string; caption?: string; page?: number }[];
+  extractedImages?: { id: string; url: string; caption?: string; page?: number; slide?: number }[];
   chunkCount?: number;
   contentHash?: string;
   indexedAt?: string;
@@ -491,6 +632,21 @@ export interface AiChatMessage {
   status?: 'sending' | 'streaming' | 'completed' | 'failed';
   runStatus?: AgentRunStatus;
   error?: string;
+  /** Document/layout snapshots captured before & after this AI turn for safe undo */
+  documentUndo?: {
+    documentId: string;
+    preHtml: string;
+    postHtml: string;
+    preLayout?: Record<string, unknown>;
+    postLayout?: Record<string, unknown>;
+  };
+  /** Spreadsheet workbook snapshots captured before & after this AI turn for safe undo */
+  sheetUndo?: {
+    sheetDocId: string;
+    preSheets: SheetData[];
+    postSheets: SheetData[];
+    activeSheetId?: string;
+  };
   /** Unix ms timestamp when generation began — used for elapsed-time display */
   generationStartTime?: number;
   /** Unix ms timestamp when generation finished — used for elapsed-time display */
@@ -634,6 +790,7 @@ export interface ActiveDocumentContext {
   pageBorderOffset?: 'edge' | 'margin' | 'wide';
   wordCount?: number;
   characterCount?: number;
+  estimatedPages?: number;
   lastModified?: string;
   readingTime?: number;
   saveStatus?: 'saved' | 'saving' | 'error';
@@ -692,6 +849,7 @@ export interface EditorActionResult {
   insertedCharacters?: number;
   persisted?: boolean;
   summary?: string;
+  data?: Record<string, unknown>;
   verification?: {
     pageExists?: boolean;
     bodyContentEmpty?: boolean;

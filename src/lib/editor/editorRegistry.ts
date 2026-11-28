@@ -23,6 +23,7 @@ import {
   findSectionByHeading,
   findRangeByAnchors,
   findBlockNodes,
+  groupLogicalTablesInDoc,
   expandRangeToEnclosingBlocks,
   replaceTextInRange,
   replaceAllMatches,
@@ -257,6 +258,37 @@ class DocumentEditorRegistry {
       if (!doc) return null;
 
       const targetPage = typeof payload.page === 'number' ? Math.max(1, payload.page) : 1;
+
+      if (action === 'restore_document_snapshot') {
+        const html = typeof payload.html === 'string' ? payload.html : doc.content || '<p></p>';
+        const layoutUpdates =
+          payload.layoutUpdates && typeof payload.layoutUpdates === 'object'
+            ? (payload.layoutUpdates as Record<string, unknown>)
+            : {};
+        const plainText = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        const wordCount = plainText ? plainText.split(/\s+/).length : 0;
+
+        store.updateDocument(documentId, {
+          content: html,
+          contentJson: undefined,
+          wordCount,
+          characterCount: plainText.length,
+          updatedAt: new Date().toISOString(),
+          ...(layoutUpdates as Record<string, unknown>),
+        });
+
+        return {
+          success: true,
+          status: 'restored',
+          statusCode: 'SUCCESS',
+          changed: true,
+          contentChanged: true,
+          documentId,
+          action,
+          summary: 'Restored document snapshot',
+          persisted: true,
+        };
+      }
 
       if (action === 'clear_current_page') {
         const contentStr = (doc.content || '').trim();
@@ -880,6 +912,14 @@ export function executeEditorTransaction(
     typeof window !== 'undefined' && editor.view?.dom
       ? new WeakSet<Element>(Array.from(editor.view.dom.children))
       : null;
+  const prevEmptyChildrenSet =
+    typeof window !== 'undefined' && editor.view?.dom
+      ? new WeakSet<Element>(
+          Array.from(editor.view.dom.children).filter(
+            (el) => !(el.textContent || '').trim() && !el.querySelector('img, table, hr')
+          )
+        )
+      : null;
 
   console.log(`[DOCIUM Editor Bridge] Executing "${action}" on doc "${documentId}"`, payload);
 
@@ -1318,7 +1358,9 @@ export function executeEditorTransaction(
       const rows = Array.isArray(payload.rows) ? (payload.rows as string[][]) : undefined;
       const rowCount = typeof payload.rowCount === 'number' ? payload.rowCount : rows?.length || 3;
       const colCount = typeof payload.colCount === 'number' ? payload.colCount : headers?.length || 3;
-      let tableHtml = '<table>';
+      const breakAttr = payload.breakAcrossPages === false ? ' data-break-across-pages="false"' : '';
+      const newTableId = `tbl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      let tableHtml = `<table data-table-id="${newTableId}"${breakAttr}>`;
       if (headers && headers.length > 0) {
         tableHtml += `<thead><tr>${headers.map((h) => `<th><p>${h}</p></th>`).join('')}</tr></thead>`;
       }
@@ -1353,15 +1395,12 @@ export function executeEditorTransaction(
     }
 
     case 'style_table': {
-      const tableMatches = findBlockNodes(editor.state.doc, {
-        blockType: 'table',
+      const applyToAll = Boolean(payload.applyToAll);
+      const logicalTables = groupLogicalTablesInDoc(editor.state.doc, {
         containsText: payload.containsText ? String(payload.containsText) : undefined,
         afterHeading: payload.afterHeading ? String(payload.afterHeading) : undefined,
-        maxResults: 50,
       });
-      const reqIdx = typeof payload.tableIndex === 'number' ? payload.tableIndex : 0;
-      const targetMatch = tableMatches[reqIdx] || tableMatches[0];
-      if (!targetMatch) {
+      if (logicalTables.length === 0) {
         return {
           success: false,
           error: payload.containsText
@@ -1372,10 +1411,13 @@ export function executeEditorTransaction(
         };
       }
 
-      const tableNode = editor.state.doc.nodeAt(targetMatch.from);
-      if (!tableNode || tableNode.type.name !== 'table') {
-        return { success: false, error: 'Target node is not a table.', documentId, action };
-      }
+      const targets = applyToAll
+        ? logicalTables
+        : (() => {
+            const reqIdx = typeof payload.tableIndex === 'number' ? payload.tableIndex : 0;
+            const picked = logicalTables[reqIdx] || logicalTables[0];
+            return picked ? [picked] : [];
+          })();
 
       const preset = String(payload.preset || 'grid').toLowerCase();
       const presetDefaults: Record<string, { headerBg: string; headerText: string; evenBg: string | null; oddBg: string | null; borderColor: string; borderStyle: 'solid' | 'dashed' | 'none' }> = {
@@ -1399,36 +1441,130 @@ export function executeEditorTransaction(
       const boldMark = editor.state.schema.marks.bold;
 
       const { tr } = editor.state;
-      let rowIdx = 0;
-      tableNode.forEach((rowNode, rowOffset) => {
-        const isFirstRow = rowIdx === 0;
-        let colIdx = 0;
-        rowNode.forEach((cellNode, cellOffset) => {
-          const cellPos = targetMatch.from + 1 + rowOffset + 1 + cellOffset;
-          const cellBg = isFirstRow ? headerBg : rowIdx % 2 === 1 ? oddBg : evenBg;
-          const cellText = isFirstRow ? headerText : payload.textColor ? String(payload.textColor) : '#171C19';
-
-          tr.setNodeMarkup(cellPos, undefined, {
-            ...cellNode.attrs,
-            backgroundColor: cellBg,
-            textColor: cellText,
-            borderColor,
-            borderStyle,
-            ...(payload.verticalAlign ? { verticalAlign: String(payload.verticalAlign) } : {}),
-          });
-
-          if (boldFirstCol && colIdx === 0 && !isFirstRow && boldMark) {
-            const cFrom = cellPos + 1;
-            const cTo = cellPos + cellNode.nodeSize - 1;
-            if (cTo > cFrom) {
-              tr.addMark(cFrom, cTo, boldMark.create());
-            }
+      for (const tblGroup of targets) {
+        for (const slice of tblGroup.slices) {
+          if (payload.breakAcrossPages !== undefined) {
+            tr.setNodeMarkup(slice.from, undefined, {
+              ...slice.node.attrs,
+              breakAcrossPages: Boolean(payload.breakAcrossPages),
+            });
           }
-          colIdx++;
-        });
-        rowIdx++;
-      });
+          let localRowIdx = 0;
+          slice.node.forEach((rowNode, rowOffset) => {
+            // Preserve true logical row index across pagination-split continuation slices so row 0 of a
+            // continuation page continues zebra striping instead of being mis-styled as a table header!
+            const logicalRowIdx = slice.rowStartIndex + localRowIdx;
+            const isFirstRow = logicalRowIdx === 0;
+            let colIdx = 0;
+            rowNode.forEach((cellNode, cellOffset) => {
+              const cellPos = slice.from + 1 + rowOffset + 1 + cellOffset;
+              const cellBg = isFirstRow ? headerBg : logicalRowIdx % 2 === 1 ? oddBg : evenBg;
+              const cellText = isFirstRow ? headerText : payload.textColor ? String(payload.textColor) : '#171C19';
 
+              tr.setNodeMarkup(cellPos, undefined, {
+                ...cellNode.attrs,
+                backgroundColor: cellBg,
+                textColor: cellText,
+                borderColor,
+                borderStyle,
+                ...(payload.verticalAlign ? { verticalAlign: String(payload.verticalAlign) } : {}),
+              });
+
+              if (boldFirstCol && colIdx === 0 && !isFirstRow && boldMark) {
+                const cFrom = cellPos + 1;
+                const cTo = cellPos + cellNode.nodeSize - 1;
+                if (cTo > cFrom) {
+                  tr.addMark(cFrom, cTo, boldMark.create());
+                }
+              }
+              colIdx++;
+            });
+            localRowIdx++;
+          });
+        }
+      }
+
+      editor.view.dispatch(tr);
+      break;
+    }
+
+    case 'set_table_page_break': {
+      const allowBreak = payload.applyToAll !== undefined && payload.allowBreak === undefined
+        ? true
+        : payload.allowBreak !== false;
+      const applyToAll = Boolean(payload.applyToAll);
+
+      if (applyToAll) {
+        const { tr, doc } = editor.state;
+        let updated = false;
+        doc.forEach((node, pos) => {
+          if (node.type?.name === 'table') {
+            tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              breakAcrossPages: allowBreak,
+            });
+            updated = true;
+          }
+        });
+        if (!updated) {
+          return { success: false, error: 'No tables found in document.', documentId, action };
+        }
+        editor.view.dispatch(tr);
+        break;
+      }
+
+      const tableMatches = findBlockNodes(editor.state.doc, {
+        blockType: 'table',
+        containsText: payload.containsText ? String(payload.containsText) : undefined,
+        afterHeading: payload.afterHeading ? String(payload.afterHeading) : undefined,
+        maxResults: 50,
+      });
+      const reqIdx = typeof payload.tableIndex === 'number' ? payload.tableIndex : 0;
+      const targetMatch = tableMatches[reqIdx] || tableMatches[0];
+      if (!targetMatch) {
+        return {
+          success: false,
+          error: payload.containsText
+            ? `No table containing "${String(payload.containsText)}" found.`
+            : 'No table found in document.',
+          documentId,
+          action,
+        };
+      }
+
+      const topNodes: Array<{ node: any; pos: number }> = [];
+      editor.state.doc.forEach((n, off) => topNodes.push({ node: n, pos: off }));
+      const targetTopIdx = topNodes.findIndex((item) => item.pos === targetMatch.from);
+      if (targetTopIdx < 0) {
+        return { success: false, error: 'Target table could not be located.', documentId, action };
+      }
+
+      // Update the full table chain (including any split continuation slices)
+      let chainStart = targetTopIdx;
+      while (
+        chainStart > 0 &&
+        topNodes[chainStart].node.attrs?.isContinuation &&
+        topNodes[chainStart - 1].node.type?.name === 'table'
+      ) {
+        chainStart--;
+      }
+      let chainEnd = targetTopIdx;
+      while (
+        chainEnd + 1 < topNodes.length &&
+        topNodes[chainEnd + 1].node.type?.name === 'table' &&
+        topNodes[chainEnd + 1].node.attrs?.isContinuation
+      ) {
+        chainEnd++;
+      }
+
+      const tr = editor.state.tr;
+      for (let k = chainStart; k <= chainEnd; k++) {
+        const item = topNodes[k];
+        tr.setNodeMarkup(item.pos, undefined, {
+          ...item.node.attrs,
+          breakAcrossPages: allowBreak,
+        });
+      }
       editor.view.dispatch(tr);
       break;
     }
@@ -2245,20 +2381,11 @@ export function executeEditorTransaction(
     }
 
     case 'delete_table': {
-      let targetTable: { from: number; to: number } | null = null;
-      let curTIdx = 0;
+      const logicalTables = groupLogicalTablesInDoc(editor.state.doc);
       const reqTableIdx = typeof payload.tableIndex === 'number' ? payload.tableIndex : 0;
-      editor.state.doc.descendants((node, pos) => {
-        if (targetTable) return;
-        if (node.type?.name === 'table') {
-          if (curTIdx === reqTableIdx) {
-            targetTable = { from: pos, to: pos + node.nodeSize };
-          }
-          curTIdx++;
-        }
-      });
-      if (targetTable) {
-        editor.chain().focus().deleteRange(targetTable).run();
+      const targetGroup = logicalTables[reqTableIdx];
+      if (targetGroup) {
+        editor.chain().focus().deleteRange({ from: targetGroup.from, to: targetGroup.to }).run();
       } else {
         editor.chain().focus().deleteTable().run();
       }
@@ -2363,18 +2490,11 @@ export function executeEditorTransaction(
       const tableIdx = typeof payload.tableIndex === 'number' ? payload.tableIndex : 0;
       const headers = Array.isArray(payload.headers) ? (payload.headers as string[]) : undefined;
       const rows = Array.isArray(payload.rows) ? (payload.rows as string[][]) : [];
-      let targetTableRange: { from: number; to: number } | null = null;
-      let cTIdx = 0;
-      editor.state.doc.descendants((node, pos) => {
-        if (targetTableRange) return;
-        if (node.type?.name === 'table') {
-          if (cTIdx === tableIdx) {
-            targetTableRange = { from: pos, to: pos + node.nodeSize };
-          }
-          cTIdx++;
-        }
-      });
-      let tableHtml = '<table style="border-collapse: collapse; width: 100%; border: 1px solid #D1D5DB;">';
+      const logicalTables = groupLogicalTablesInDoc(editor.state.doc);
+      const targetGroup = logicalTables[tableIdx];
+      const targetTableRange = targetGroup ? { from: targetGroup.from, to: targetGroup.to } : null;
+      const preservedId = targetGroup?.tableId || `tbl-${Date.now().toString(36)}`;
+      let tableHtml = `<table data-table-id="${preservedId}" style="border-collapse: collapse; width: 100%; border: 1px solid #D1D5DB;">`;
       if (headers && headers.length > 0) {
         tableHtml += '<thead><tr>';
         for (const h of headers) {
@@ -2429,6 +2549,198 @@ export function executeEditorTransaction(
         };
         editor.chain().focus().deleteRange({ from: imgInfo.from, to: imgInfo.to }).setImage(mergedAttrs).run();
       }
+      break;
+    }
+
+    case 'resize_image':
+    case 'resize_shape':
+    case 'resize_text_box':
+    case 'resize_element': {
+      const requestedType =
+        action === 'resize_image'
+          ? 'image'
+          : action === 'resize_shape'
+          ? 'shape'
+          : action === 'resize_text_box'
+          ? 'textBox'
+          : String(payload.elementType || 'any').toLowerCase();
+
+      const matchesRequestedType = (node: any): boolean => {
+        const t = node.type?.name;
+        if (requestedType === 'any' || requestedType === 'all') {
+          return t === 'image' || t === 'shape' || t === 'textBox';
+        }
+        if (requestedType === 'chart') {
+          return t === 'image' && Boolean(node.attrs?.['data-chart'] || /chart/i.test(String(node.attrs?.alt || node.attrs?.title || '')));
+        }
+        if (requestedType === 'diagram') {
+          return t === 'image' && Boolean(node.attrs?.['data-diagram'] || /diagram|flow|architecture|mermaid/i.test(String(node.attrs?.alt || node.attrs?.title || '')));
+        }
+        if (requestedType === 'textbox' || requestedType === 'text_box') {
+          return t === 'textBox';
+        }
+        return t === requestedType;
+      };
+
+      const targetIndex =
+        typeof payload.elementIndex === 'number'
+          ? payload.elementIndex
+          : typeof payload.imageIndex === 'number'
+          ? payload.imageIndex
+          : typeof payload.shapeIndex === 'number'
+          ? payload.shapeIndex
+          : typeof payload.textBoxIndex === 'number'
+          ? payload.textBoxIndex
+          : undefined;
+      const query = String(payload.query || payload.alt || payload.title || payload.text || payload.label || '')
+        .trim()
+        .toLowerCase();
+      const resizeAll = Boolean(payload.resizeAll || payload.scope === 'all');
+
+      const candidates: Array<{ pos: number; node: any; typeIdx: number }> = [];
+      let typeCounter = 0;
+      editor.state.doc.descendants((node, pos) => {
+        if (!matchesRequestedType(node)) return;
+        candidates.push({ pos, node, typeIdx: typeCounter++ });
+      });
+
+      if (candidates.length === 0) {
+        return {
+          success: false,
+          error: `No matching ${requestedType === 'any' ? 'image, shape, or text box' : requestedType} found in document.`,
+          documentId,
+          action,
+        };
+      }
+
+      const selectedTargets = resizeAll
+        ? candidates
+        : query
+        ? candidates.filter((c) => {
+            const label = [
+              c.node.attrs?.alt,
+              c.node.attrs?.title,
+              c.node.attrs?.caption,
+              c.node.attrs?.text,
+              c.node.attrs?.shapeType,
+              c.node.textContent,
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase();
+            return label.includes(query);
+          })
+        : targetIndex !== undefined
+        ? candidates.filter((c) => c.typeIdx === targetIndex)
+        : [candidates[0]];
+
+      if (selectedTargets.length === 0) {
+        return {
+          success: false,
+          error: `Target element not found (count=${candidates.length}${targetIndex !== undefined ? `, requested index=${targetIndex}` : ''}${query ? `, query="${query}"` : ''}).`,
+          documentId,
+          action,
+        };
+      }
+
+      const PAGE_BASE_WIDTH_PX = 640;
+      const MAX_ELEMENT_HEIGHT_PX = 940;
+      const rawWidth = payload.width !== undefined ? Number(payload.width) : undefined;
+      const rawHeight =
+        payload.height !== undefined
+          ? Number(payload.height)
+          : payload.minHeight !== undefined
+          ? Number(payload.minHeight)
+          : undefined;
+      const widthPercent = payload.widthPercent !== undefined ? Number(payload.widthPercent) : undefined;
+      const scale = payload.scale !== undefined ? Number(payload.scale) : undefined;
+      const preserveAspectRatio = payload.preserveAspectRatio !== false;
+      const alignment = payload.alignment ? String(payload.alignment) : undefined;
+
+      const tr = editor.state.tr;
+      for (const target of selectedTargets) {
+        const { pos, node } = target;
+        const attrs = { ...(node.attrs || {}) };
+        const nodeType = node.type?.name;
+
+        // Read DOM natural/rendered ratio for images when stored height/width is missing
+        let domW = Number(attrs.width) || (nodeType === 'shape' ? 180 : 400);
+        let domH = Number(nodeType === 'textBox' ? attrs.minHeight || 64 : attrs.height) || (nodeType === 'shape' ? 110 : 0);
+        if (nodeType === 'image' && typeof document !== 'undefined') {
+          try {
+            const domNode = editor.view.nodeDOM(pos) as HTMLElement | null;
+            const imgEl = domNode?.tagName === 'IMG' ? (domNode as HTMLImageElement) : domNode?.querySelector('img');
+            if (imgEl) {
+              const natW = imgEl.naturalWidth || imgEl.clientWidth;
+              const natH = imgEl.naturalHeight || imgEl.clientHeight;
+              if (natW > 0 && natH > 0) {
+                if (!attrs.width) domW = Math.min(PAGE_BASE_WIDTH_PX, natW);
+                if (!domH) domH = Math.round(domW * (natH / natW));
+              }
+            }
+          } catch {
+            // ignore DOM measurement fallback
+          }
+        }
+
+        let nextW = domW;
+        let nextH = domH;
+
+        if (widthPercent !== undefined && Number.isFinite(widthPercent) && widthPercent > 0) {
+          nextW = Math.round((PAGE_BASE_WIDTH_PX * Math.min(100, Math.max(10, widthPercent))) / 100);
+          if (preserveAspectRatio && domW > 0 && domH > 0 && rawHeight === undefined) {
+            nextH = Math.round(nextW * (domH / domW));
+          }
+        } else if (scale !== undefined && Number.isFinite(scale) && scale > 0) {
+          const safeScale = Math.min(4, Math.max(0.15, scale));
+          nextW = Math.round(domW * safeScale);
+          if (domH > 0) nextH = Math.round(domH * safeScale);
+        } else {
+          if (rawWidth !== undefined && Number.isFinite(rawWidth) && rawWidth > 0) {
+            nextW = Math.round(rawWidth);
+            if (preserveAspectRatio && rawHeight === undefined && domW > 0 && domH > 0) {
+              nextH = Math.round(nextW * (domH / domW));
+            }
+          }
+          if (rawHeight !== undefined && Number.isFinite(rawHeight) && rawHeight > 0) {
+            nextH = Math.round(rawHeight);
+            if (preserveAspectRatio && rawWidth === undefined && domW > 0 && domH > 0) {
+              nextW = Math.round(nextH * (domW / domH));
+            }
+          }
+        }
+
+        nextW = Math.max(40, Math.min(720, nextW));
+        if (nextH > 0) {
+          nextH = Math.max(24, nextH);
+          if (nextH > MAX_ELEMENT_HEIGHT_PX && nodeType !== 'textBox') {
+            const ratio = MAX_ELEMENT_HEIGHT_PX / nextH;
+            nextH = MAX_ELEMENT_HEIGHT_PX;
+            if (preserveAspectRatio) {
+              nextW = Math.max(40, Math.round(nextW * ratio));
+            }
+          }
+        }
+
+        if (nodeType === 'textBox') {
+          attrs.width = widthPercent !== undefined || rawWidth !== undefined || scale !== undefined ? nextW : attrs.width;
+          if (nextH > 0) attrs.minHeight = nextH;
+        } else {
+          attrs.width = nextW;
+          if (nextH > 0) {
+            attrs.height = nextH;
+          } else if (rawHeight === undefined && widthPercent !== undefined && nodeType === 'image') {
+            attrs.height = null;
+          }
+        }
+
+        if (alignment && ['left', 'center', 'right', 'full'].includes(alignment)) {
+          attrs.alignment = alignment === 'full' && nodeType !== 'textBox' ? 'center' : alignment;
+        }
+
+        tr.setNodeMarkup(pos, undefined, attrs);
+      }
+      editor.view.dispatch(tr);
       break;
     }
 
@@ -2491,18 +2803,11 @@ export function executeEditorTransaction(
 
     case 'clear_table_contents': {
       const tIdx = typeof payload.tableIndex === 'number' ? payload.tableIndex : 0;
-      let targetT: { from: number; to: number } | null = null;
-      let cT = 0;
-      editor.state.doc.descendants((node, pos) => {
-        if (targetT) return;
-        if (node.type?.name === 'table') {
-          if (cT === tIdx) targetT = { from: pos, to: pos + node.nodeSize };
-          cT++;
-        }
-      });
-      if (targetT) {
+      const logicalTables = groupLogicalTablesInDoc(editor.state.doc);
+      const targetGroup = logicalTables[tIdx];
+      if (targetGroup) {
         const cellRanges: { from: number; to: number }[] = [];
-        editor.state.doc.nodesBetween((targetT as any).from, (targetT as any).to, (node, pos) => {
+        editor.state.doc.nodesBetween(targetGroup.from, targetGroup.to, (node, pos) => {
           if (node.type?.name === 'tableCell' || node.type?.name === 'tableHeader') {
             cellRanges.push({ from: pos + 1, to: pos + node.nodeSize - 1 });
           }
@@ -2710,6 +3015,20 @@ export function executeEditorTransaction(
       break;
     }
 
+    case 'restore_document_snapshot': {
+      if (typeof payload.html === 'string') {
+        editor.commands.setContent(payload.html || '<p></p>');
+      }
+      if (payload.layoutUpdates && typeof payload.layoutUpdates === 'object') {
+        const lu = payload.layoutUpdates as Record<string, unknown>;
+        layoutUpdates = { ...(layoutUpdates || {}), ...lu };
+        if (typeof lu.title === 'string') {
+          newTitle = lu.title;
+        }
+      }
+      break;
+    }
+
     case 'save_document_changes': {
       break;
     }
@@ -2748,14 +3067,91 @@ export function executeEditorTransaction(
         }
 
         if (prevChildrenSet) {
-          const newEls = Array.from(editor.view.dom.children).filter((el) => !prevChildrenSet.has(el));
-          if (newEls.length > 0) {
-            newEls.slice(0, 18).forEach((el) => {
-              el.classList.remove('docium-animate-insert');
-              void (el as HTMLElement).offsetWidth;
-              el.classList.add('docium-animate-insert');
-              setTimeout(() => el.classList.remove('docium-animate-insert'), 680);
+          const domRoot = editor.view.dom as HTMLElement;
+          const enteredRoots = Array.from(domRoot.children).filter((el) => {
+            if (!prevChildrenSet.has(el)) return true;
+            if (prevEmptyChildrenSet?.has(el)) {
+              return Boolean((el.textContent || '').trim() || el.querySelector('img, table, hr'));
+            }
+            return false;
+          });
+
+          if (enteredRoots.length > 0) {
+            // Expand lists and tables into individual rows/items so content reveals smoothly item-by-item
+            const revealUnits: HTMLElement[] = [];
+            for (const rootEl of enteredRoots) {
+              const tag = rootEl.tagName;
+              if (tag === 'UL' || tag === 'OL') {
+                const items = Array.from(rootEl.querySelectorAll(':scope > li')) as HTMLElement[];
+                if (items.length > 0) {
+                  revealUnits.push(...items);
+                  continue;
+                }
+              }
+              if (tag === 'TABLE' || rootEl.classList.contains('tableWrapper')) {
+                const rows = Array.from(rootEl.querySelectorAll('tr')) as HTMLElement[];
+                if (rows.length > 0) {
+                  revealUnits.push(...rows);
+                  continue;
+                }
+              }
+              revealUnits.push(rootEl as HTMLElement);
+            }
+
+            const maxUnits = Math.min(revealUnits.length, 48);
+            const activeUnits = revealUnits.slice(0, maxUnits);
+            // Adaptive pacing: crisp sequential reveal for short/medium inserts, capped total reveal for large docs
+            const stepDelayMs =
+              maxUnits <= 6 ? 95 : maxUnits <= 14 ? 72 : Math.max(32, Math.round(1450 / maxUnits));
+
+            const clearUnit = (target: HTMLElement) => {
+              target.classList.remove('docium-animate-ai-enter');
+              target.style.removeProperty('--docium-delay');
+              target.style.removeProperty('--docium-dur');
+            };
+
+            const cancelAllPendingReveals = () => {
+              activeUnits.forEach(clearUnit);
+              domRoot.removeEventListener('pointerdown', cancelAllPendingReveals);
+              domRoot.removeEventListener('keydown', cancelAllPendingReveals);
+            };
+            domRoot.addEventListener('pointerdown', cancelAllPendingReveals, { once: true, passive: true });
+            domRoot.addEventListener('keydown', cancelAllPendingReveals, { once: true, passive: true });
+
+            // Gently scroll first new block into view if outside viewport
+            const firstUnit = activeUnits[0];
+            if (firstUnit && typeof firstUnit.getBoundingClientRect === 'function') {
+              const rect = firstUnit.getBoundingClientRect();
+              if (rect.top < 72 || rect.bottom > window.innerHeight - 40) {
+                firstUnit.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              }
+            }
+
+            let maxEndMs = 0;
+            activeUnits.forEach((unit, idx) => {
+              const delayMs = idx * stepDelayMs;
+              const charLen = (unit.textContent || '').trim().length;
+              const durMs = Math.max(300, Math.min(620, Math.round(260 + Math.min(charLen, 190) * 1.8)));
+              maxEndMs = Math.max(maxEndMs, delayMs + durMs + 80);
+
+              clearUnit(unit);
+              void unit.offsetWidth;
+              unit.style.setProperty('--docium-delay', `${delayMs}ms`);
+              unit.style.setProperty('--docium-dur', `${durMs}ms`);
+              unit.classList.add('docium-animate-ai-enter');
+
+              const onEnd = () => {
+                clearUnit(unit);
+                unit.removeEventListener('animationend', onEnd);
+              };
+              unit.addEventListener('animationend', onEnd, { once: true });
+              setTimeout(onEnd, delayMs + durMs + 140);
             });
+
+            setTimeout(() => {
+              domRoot.removeEventListener('pointerdown', cancelAllPendingReveals);
+              domRoot.removeEventListener('keydown', cancelAllPendingReveals);
+            }, maxEndMs + 160);
             return;
           }
         }
@@ -2814,6 +3210,7 @@ export function executeEditorTransaction(
     'set_font_style',
     'change_document_alignment',
     'format_document_text',
+    'restore_document_snapshot',
   ]);
 
   if (!contentChanged && !nonContentActions.has(action)) {

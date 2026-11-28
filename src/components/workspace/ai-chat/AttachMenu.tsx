@@ -178,7 +178,7 @@ export function AttachMenu({
             <UploadCloud className="h-4 w-4 text-[var(--primary)]" />
             <div className="text-left">
               <span className="block font-medium">Upload files</span>
-              <span className="block text-[10px] text-[var(--text-muted)]">PDF, DOCX, CSV, TXT, Images</span>
+              <span className="block text-[10px] text-[var(--text-muted)]">PDF, Word, Excel, PPT, CSV, TXT, Images &amp; more</span>
             </div>
           </button>
 

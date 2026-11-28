@@ -132,8 +132,18 @@ export class RotatingProviderAdapter implements BaseProviderAdapter {
         // Check if qualifying credential error that allows rotation
         const isCred = isCredentialError(undefined, streamError);
         if (isCred && i < orderedPairs.length - 1) {
-          const isAccountQuota = streamError.toLowerCase().includes('quota') || streamError.toLowerCase().includes('limit');
-          setCloudflarePairCooldown(pair, 60, isAccountQuota);
+          const lowerErr = streamError.toLowerCase();
+          const isAccountQuota =
+            lowerErr.includes('quota') ||
+            lowerErr.includes('limit') ||
+            lowerErr.includes('neuron') ||
+            lowerErr.includes('daily free allocation') ||
+            lowerErr.includes('free allocation') ||
+            lowerErr.includes('4006') ||
+            lowerErr.includes('insufficient') ||
+            lowerErr.includes('billing') ||
+            lowerErr.includes('credit');
+          setCloudflarePairCooldown(pair, isAccountQuota ? 3600 : 120, isAccountQuota);
 
           if (process.env.NODE_ENV !== 'production') {
             console.warn(
@@ -228,7 +238,15 @@ export class RotatingProviderAdapter implements BaseProviderAdapter {
       // Check if qualifying credential error that allows rotation
       const isCred = isCredentialError(undefined, streamError);
       if (isCred && i < orderedKeys.length - 1) {
-        setKeyCooldown(providerId, activeKey, 60);
+        const lowerErr = streamError.toLowerCase();
+        const isHardQuota =
+          lowerErr.includes('quota') ||
+          lowerErr.includes('daily') ||
+          lowerErr.includes('credit') ||
+          lowerErr.includes('billing') ||
+          lowerErr.includes('insufficient') ||
+          lowerErr.includes('exhaust');
+        setKeyCooldown(providerId, activeKey, isHardQuota ? 1800 : 60);
         if (process.env.NODE_ENV !== 'production') {
           console.warn(
             `[${providerId}] Key ${i + 1}/${orderedKeys.length} (${maskSecret(activeKey)}) failed with auth/quota error. Rotating silently to key ${i + 2}...`

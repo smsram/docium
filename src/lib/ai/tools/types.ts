@@ -33,7 +33,18 @@ export interface ToolExecutionContext {
   onLoadTools?: (toolIds: string[]) => void;
   apiKeys?: Record<string, string>;
   searchProvider?: string;
+  searchFallbacks?: Array<{ provider: string; apiKey: string; baseUrl?: string }>;
   imageGenProvider?: string;
+  imageGenAccountId?: string;
+  imageGenModel?: string;
+  imageGenBaseUrl?: string;
+  imageGenFallbacks?: Array<{
+    provider: string;
+    apiKey: string;
+    accountId?: string;
+    model?: string;
+    baseUrl?: string;
+  }>;
   providerId?: ProviderId;
   modelId?: string;
   apiKey?: string;

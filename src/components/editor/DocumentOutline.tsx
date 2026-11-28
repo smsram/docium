@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState, useEffect } from 'react';
 import { type Editor } from '@tiptap/react';
-import { AlignLeft, Hash, X, Search } from 'lucide-react';
+import { AlignLeft, X, Search } from 'lucide-react';
 
 interface DocumentOutlineProps {
   editor: Editor | null;
@@ -142,24 +142,39 @@ export function DocumentOutline({ editor, isOpen, onClose }: DocumentOutlineProp
             filteredHeadings.map((h) => {
               const isActive = activePos === h.pos;
               const indentClass = {
-                1: 'pl-2 font-semibold text-[var(--text)]',
-                2: 'pl-4 text-[var(--text)] font-medium',
-                3: 'pl-6 text-[var(--text-muted)]',
-                4: 'pl-8 text-[var(--text-muted)]',
-              }[h.level] || 'pl-2';
+                1: 'pl-2.5 text-[12px] font-semibold text-[var(--text)]',
+                2: 'pl-5 text-[11.5px] font-medium text-[var(--text)]',
+                3: 'pl-7 text-[11px] font-normal text-[var(--text-muted)]',
+                4: 'pl-9 text-[11px] font-normal text-[var(--text-muted)] opacity-90',
+              }[h.level] || 'pl-2.5 text-xs';
 
               return (
                 <button
                   key={h.id}
                   onClick={() => scrollToHeading(h.pos)}
-                  className={`w-full flex items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-xs transition-colors cursor-pointer ${indentClass} ${
+                  className={`relative w-full flex items-center gap-2 rounded-md py-1.5 pr-2.5 text-left transition-colors cursor-pointer ${indentClass} ${
                     isActive
                       ? 'bg-[var(--primary-light)] text-[var(--primary)] font-semibold'
                       : 'hover:bg-[var(--accent)] hover:text-[var(--text)]'
                   }`}
                 >
-                  <Hash className="h-3 w-3 shrink-0 opacity-40" />
-                  <span className="truncate">{h.text}</span>
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0.5 top-1.5 bottom-1.5 w-0.5 rounded-full bg-[var(--primary)]"
+                    />
+                  )}
+                  <span
+                    aria-hidden="true"
+                    className={`shrink-0 rounded-full transition-colors ${
+                      h.level === 1
+                        ? `h-1.5 w-1.5 ${isActive ? 'bg-[var(--primary)]' : 'bg-[var(--text)]/55'}`
+                        : h.level === 2
+                          ? `h-1 w-1 ${isActive ? 'bg-[var(--primary)]' : 'bg-[var(--text-muted)]/60'}`
+                          : `h-0.5 w-2 rounded-sm ${isActive ? 'bg-[var(--primary)]' : 'bg-[var(--text-muted)]/45'}`
+                    }`}
+                  />
+                  <span className="truncate leading-snug">{h.text}</span>
                 </button>
               );
             })

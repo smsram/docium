@@ -1,8 +1,6 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import Image from 'next/image';
-import { AiAvatar } from './AiAvatar';
 import {
   ChevronDown,
   Plus,
@@ -13,6 +11,7 @@ import {
   FileText,
   Minus,
   Paperclip,
+  Layers,
 } from 'lucide-react';
 import { WorkspaceConversation } from '@/lib/types';
 
@@ -26,6 +25,9 @@ interface ChatHeaderProps {
   attachedSourcesCount: number;
   sourcesOpen: boolean;
   onToggleSources: () => void;
+  artifactsCount?: number;
+  artifactsOpen?: boolean;
+  onToggleArtifacts?: () => void;
   onMinimize: () => void;
 }
 
@@ -39,6 +41,9 @@ export function ChatHeader({
   attachedSourcesCount,
   sourcesOpen,
   onToggleSources,
+  artifactsCount = 0,
+  artifactsOpen = false,
+  onToggleArtifacts,
   onMinimize,
 }: ChatHeaderProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -85,10 +90,8 @@ export function ChatHeader({
 
   return (
     <div className="flex h-12 items-center justify-between border-b border-[var(--border)] px-3.5 bg-[var(--surface)] shrink-0 select-none">
-      {/* Left: Brand & Conversation Selector */}
-      <div className="relative flex items-center gap-2 min-w-0" ref={dropdownRef}>
-        <AiAvatar size="sm" />
-
+      {/* Left: Conversation Selector */}
+      <div className="relative flex items-center gap-1.5 min-w-0" ref={dropdownRef}>
         <button
           type="button"
           onClick={() => setDropdownOpen(!dropdownOpen)}
@@ -205,12 +208,12 @@ export function ChatHeader({
         )}
       </div>
 
-      {/* Right: Sources button immediately beside Minimize */}
+      {/* Right: Sources & Artifacts buttons immediately beside Minimize */}
       <div className="flex items-center gap-1">
         <button
           type="button"
           onClick={onToggleSources}
-          className={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+          className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
             sourcesOpen
               ? 'bg-[var(--primary)] text-white shadow-2xs'
               : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
@@ -218,7 +221,7 @@ export function ChatHeader({
           title="View conversation sources"
         >
           <Paperclip className="h-3.5 w-3.5" />
-          <span>Sources</span>
+          <span className="hidden sm:inline">Sources</span>
           {attachedSourcesCount > 0 && (
             <span
               className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
@@ -229,6 +232,31 @@ export function ChatHeader({
             </span>
           )}
         </button>
+
+        {onToggleArtifacts && (
+          <button
+            type="button"
+            onClick={onToggleArtifacts}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              artifactsOpen
+                ? 'bg-[var(--primary)] text-white shadow-2xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
+            }`}
+            title="View AI generated artifacts & media"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Artifacts</span>
+            {artifactsCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                  artifactsOpen ? 'bg-white text-[var(--primary)] font-bold' : 'bg-[var(--primary-light)] text-[var(--primary)] font-semibold'
+                }`}
+              >
+                {artifactsCount}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

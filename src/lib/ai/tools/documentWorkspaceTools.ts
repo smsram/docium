@@ -26,6 +26,7 @@ import {
   replaceAllMatches,
 } from '@/lib/editor/documentSearch';
 import { useWorkspaceStore } from '@/lib/store';
+import { extractLogicalHtmlTables } from '@/lib/editor/shadowDocEngine';
 import {
   exportToDocx,
   exportToHtml,
@@ -458,11 +459,91 @@ export const insertTableTool: ToolCatalogEntry = {
   },
 };
 
+import { resolveGeneratedImageAsset } from './imageGenTools';
+import { getOriginalFile } from '@/lib/storage/sourceStorage';
+
+function resolveImageForDocumentInsertion(
+  rawUrl: string,
+  rawSourceId: string,
+  context: ToolExecutionContext
+): string | null {
+  const candidates = [rawUrl, rawSourceId].map((s) => s.trim()).filter(Boolean);
+  for (const cand of candidates) {
+    const fromGenerated = resolveGeneratedImageAsset(cand);
+    if (/^(?:data:image\/|https?:\/\/|blob:|\/)/i.test(fromGenerated)) {
+      return fromGenerated;
+    }
+
+    const stripped = cand
+      .replace(/^source-storage:\/\/[^/]+\//i, '')
+      .replace(/^(?:source|attachment):\/\//i, '')
+      .trim();
+
+    // 1. Check current turn attachments
+    for (const att of context.attachments || []) {
+      const attId = ((att as any).id || '').trim();
+      if (
+        att.name?.toLowerCase() === stripped.toLowerCase() ||
+        (attId && attId.toLowerCase() === stripped.toLowerCase()) ||
+        att.url === cand
+      ) {
+        if (att.dataUrl && /^data:image\//i.test(att.dataUrl)) return att.dataUrl;
+        if (att.url && /^(?:data:image\/|https?:\/\/|blob:|\/)/i.test(att.url)) return att.url;
+      }
+    }
+
+    // 2. Check attached workspace sources + embedded images + original binary storage
+    const matchedSrc = (context.attachedSources || []).find(
+      (s) =>
+        s.id === cand ||
+        s.id === stripped ||
+        s.title.toLowerCase() === stripped.toLowerCase() ||
+        s.sourceUrl === cand
+    );
+    if (matchedSrc) {
+      if (matchedSrc.sourceUrl && /^(?:data:image\/|https?:\/\/|blob:|\/)/i.test(matchedSrc.sourceUrl)) {
+        return matchedSrc.sourceUrl;
+      }
+      const embUrl = matchedSrc.extractedImages?.find((img) =>
+        /^(?:data:image\/|https?:\/\/|blob:|\/)/i.test(img.url || '')
+      )?.url;
+      if (embUrl) return embUrl;
+
+      const stored =
+        getOriginalFile(context.workspaceId, matchedSrc.id) ||
+        getOriginalFile(context.workspaceId, matchedSrc.title);
+      if (stored && stored.buffer && stored.buffer.length > 0) {
+        const mime =
+          stored.mimeType && stored.mimeType.startsWith('image/')
+            ? stored.mimeType
+            : matchedSrc.mimeType && matchedSrc.mimeType.startsWith('image/')
+              ? matchedSrc.mimeType
+              : 'image/png';
+        return `data:${mime};base64,${stored.buffer.toString('base64')}`;
+      }
+    }
+
+    // 3. Direct lookup in workspace original file storage by key or filename
+    const directStored =
+      getOriginalFile(context.workspaceId, stripped) ||
+      getOriginalFile(context.workspaceId, cand);
+    if (directStored && directStored.buffer && directStored.buffer.length > 0) {
+      const mime =
+        directStored.mimeType && directStored.mimeType.startsWith('image/')
+          ? directStored.mimeType
+          : 'image/png';
+      return `data:${mime};base64,${directStored.buffer.toString('base64')}`;
+    }
+  }
+  return null;
+}
+
 export const insertImageTool: ToolCatalogEntry = {
   id: 'insert_image',
   name: 'insert_image',
   label: 'Insert Image',
-  description: 'Insert an image into the document with specified URL, alt text, and title.',
+  description:
+    'Insert an image into the document from a generated assetRef (`generated:...`), an attached source image ID/filename, or a valid image URL.',
   category: 'content_creation',
   workspace: ['doc'],
   risk: 'modifying',
@@ -477,7 +558,15 @@ export const insertImageTool: ToolCatalogEntry = {
   parameters: {
     type: 'object',
     properties: {
-      url: { type: 'string', description: 'Image asset URL or data URL.' },
+      url: {
+        type: 'string',
+        description:
+          'Generated assetRef (`generated:...`), valid image URL / data URI, or attached image source ID / filename.',
+      },
+      sourceId: {
+        type: 'string',
+        description: 'Optional attached source ID or filename when inserting a user-uploaded image.',
+      },
       alt: { type: 'string', description: 'Accessible alternative text.' },
       title: { type: 'string', description: 'Image title / caption tooltip.' },
       width: { type: 'number', description: 'Optional display width in px.' },
@@ -489,8 +578,16 @@ export const insertImageTool: ToolCatalogEntry = {
   execute: async (args, context) => {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
-    const url = String(args.url || '').trim();
-    if (!url) return { success: false, error: 'Image URL is required.' };
+    const rawUrl = String(args.url || '').trim();
+    const rawSourceId = String(args.sourceId || '').trim();
+    const url = resolveImageForDocumentInsertion(rawUrl, rawSourceId, context);
+    if (!url) {
+      return {
+        success: false,
+        error:
+          'Could not resolve a valid image URL or attached image binary. Pass a valid data URL, HTTP URL, generated assetRef, or attached image source ID/filename.',
+      };
+    }
 
     const res = await editorRegistry.executeAction(
       'insert_document_image',
@@ -500,7 +597,7 @@ export const insertImageTool: ToolCatalogEntry = {
     if (!res.success) return { success: false, error: res.error || 'Failed to insert image.' };
     return {
       success: true,
-      data: { url, alt: args.alt, title: args.title },
+      data: { url: rawUrl.startsWith('generated:') ? rawUrl : 'embedded-image', alt: args.alt, title: args.title },
       activitySummary: `Inserted image "${args.title || args.alt || 'image'}"`,
     };
   },
@@ -1775,6 +1872,14 @@ export const styleTableTool: ToolCatalogEntry = {
       borderColor: { type: 'string', description: 'Cell border hex color (e.g. "#CBD5E1").' },
       borderStyle: { type: 'string', enum: ['solid', 'dashed', 'none'], description: 'Cell border style.' },
       boldFirstColumn: { type: 'boolean', description: 'Whether to bold the first column labels in body rows.' },
+      breakAcrossPages: {
+        type: 'boolean',
+        description: 'Allow table rows to split across page boundaries (default true). Set false to keep the table together on one page.',
+      },
+      applyToAll: {
+        type: 'boolean',
+        description: 'Set true to apply this exact styling consistently across every table in the document (treats split pages of a table as one continuous table).',
+      },
     },
   },
   execute: async (args, context) => {
@@ -1795,6 +1900,8 @@ export const styleTableTool: ToolCatalogEntry = {
         borderColor: args.borderColor,
         borderStyle: args.borderStyle,
         boldFirstColumn: args.boldFirstColumn,
+        breakAcrossPages: args.breakAcrossPages,
+        applyToAll: args.applyToAll,
       },
       val.docId
     );
@@ -1869,6 +1976,161 @@ export const replaceImageTool: ToolCatalogEntry = {
     }, val.docId);
     if (!res.success) return { success: false, error: res.error || 'Failed to replace image.' };
     return { success: true, data: { newSrc: args.newSrc }, activitySummary: 'Replaced embedded image' };
+  },
+};
+
+export const resizeImageTool: ToolCatalogEntry = {
+  id: 'resize_image',
+  name: 'resize_image',
+  label: 'Resize Image / Chart / Diagram',
+  description:
+    'Resize an embedded image, chart, or diagram in the active document using exact width/height pixels, percentage of printable page width (widthPercent), or scale multiplier, while optionally updating alignment.',
+  category: 'media_management',
+  workspace: ['doc'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      imageIndex: { type: 'number', description: '0-based index of the image/chart/diagram (default 0).' },
+      query: { type: 'string', description: 'Optional alt/title/caption text to match the target image/chart/diagram.' },
+      width: { type: 'number', description: 'Target width in pixels (e.g., 320, 480, 600).' },
+      height: { type: 'number', description: 'Target height in pixels (clamped safely to printable page height).' },
+      widthPercent: { type: 'number', description: 'Target width as percentage of printable page width (10-100, e.g. 50 for half page width).' },
+      scale: { type: 'number', description: 'Relative multiplier applied to current size (e.g. 0.75 to shrink 25%, 1.5 to enlarge).' },
+      preserveAspectRatio: { type: 'boolean', description: 'Keep original aspect ratio when only one dimension is given (default true).' },
+      alignment: { type: 'string', enum: ['left', 'center', 'right'], description: 'Optional updated horizontal alignment.' },
+      resizeAll: { type: 'boolean', description: 'Set true to resize all images/charts/diagrams uniformly.' },
+    },
+  },
+  execute: async (args, context) => {
+    const val = validateActiveDoc(context);
+    if (!val.ok) return { success: false, error: val.error };
+
+    const res = await editorRegistry.executeAction('resize_image', args as Record<string, unknown>, val.docId);
+    if (!res.success) return { success: false, error: res.error || 'Failed to resize image.' };
+    return {
+      success: true,
+      data: { resized: true, width: args.width, height: args.height, widthPercent: args.widthPercent, scale: args.scale },
+      activitySummary: 'Resized image in document',
+    };
+  },
+};
+
+export const resizeShapeTool: ToolCatalogEntry = {
+  id: 'resize_shape',
+  name: 'resize_shape',
+  label: 'Resize Shape',
+  description: 'Resize a vector shape in the active document by index or label.',
+  category: 'media_management',
+  workspace: ['doc'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      shapeIndex: { type: 'number', description: '0-based index of the shape (default 0).' },
+      query: { type: 'string', description: 'Optional label/text or shapeType substring to match the target shape.' },
+      width: { type: 'number', description: 'Target width in pixels.' },
+      height: { type: 'number', description: 'Target height in pixels.' },
+      widthPercent: { type: 'number', description: 'Target width as % of page width (10-100).' },
+      scale: { type: 'number', description: 'Scale factor applied to current size.' },
+      preserveAspectRatio: { type: 'boolean', description: 'Preserve aspect ratio when scaling single dimension (default true).' },
+      alignment: { type: 'string', enum: ['left', 'center', 'right'], description: 'Optional updated alignment.' },
+      resizeAll: { type: 'boolean', description: 'Resize all shapes uniformly.' },
+    },
+  },
+  execute: async (args, context) => {
+    const val = validateActiveDoc(context);
+    if (!val.ok) return { success: false, error: val.error };
+
+    const res = await editorRegistry.executeAction('resize_shape', args as Record<string, unknown>, val.docId);
+    if (!res.success) return { success: false, error: res.error || 'Failed to resize shape.' };
+    return {
+      success: true,
+      data: { resized: true, width: args.width, height: args.height, scale: args.scale },
+      activitySummary: 'Resized shape in document',
+    };
+  },
+};
+
+export const resizeTextBoxTool: ToolCatalogEntry = {
+  id: 'resize_text_box',
+  name: 'resize_text_box',
+  label: 'Resize Text Box',
+  description: 'Resize a text box width, minimum height, or alignment in the active document.',
+  category: 'media_management',
+  workspace: ['doc'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      textBoxIndex: { type: 'number', description: '0-based index of the text box (default 0).' },
+      query: { type: 'string', description: 'Optional text snippet inside the text box to target it.' },
+      width: { type: 'number', description: 'Target width in pixels.' },
+      minHeight: { type: 'number', description: 'Target minimum height in pixels.' },
+      height: { type: 'number', description: 'Alias for minHeight in pixels.' },
+      widthPercent: { type: 'number', description: 'Target width as % of page width (10-100).' },
+      scale: { type: 'number', description: 'Scale factor applied to current dimensions.' },
+      alignment: { type: 'string', enum: ['left', 'center', 'right', 'full'], description: 'Updated text box alignment.' },
+      resizeAll: { type: 'boolean', description: 'Resize all text boxes uniformly.' },
+    },
+  },
+  execute: async (args, context) => {
+    const val = validateActiveDoc(context);
+    if (!val.ok) return { success: false, error: val.error };
+
+    const res = await editorRegistry.executeAction('resize_text_box', args as Record<string, unknown>, val.docId);
+    if (!res.success) return { success: false, error: res.error || 'Failed to resize text box.' };
+    return {
+      success: true,
+      data: { resized: true, width: args.width, minHeight: args.minHeight ?? args.height },
+      activitySummary: 'Resized text box in document',
+    };
+  },
+};
+
+export const resizeElementTool: ToolCatalogEntry = {
+  id: 'resize_element',
+  name: 'resize_element',
+  label: 'Resize Document Element',
+  description:
+    'Unified tool to resize any visual element in the active document (image, chart, diagram, shape, or textBox) by elementType, elementIndex, or text/alt query.',
+  category: 'media_management',
+  workspace: ['doc'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      elementType: {
+        type: 'string',
+        enum: ['any', 'image', 'chart', 'diagram', 'shape', 'textBox'],
+        description: 'Type of element to resize (default "any").',
+      },
+      elementIndex: { type: 'number', description: '0-based index among matching elements (default 0).' },
+      query: { type: 'string', description: 'Optional label, alt text, title, caption, or text content to match.' },
+      width: { type: 'number', description: 'Target width in pixels.' },
+      height: { type: 'number', description: 'Target height (or minHeight for textBox) in pixels.' },
+      widthPercent: { type: 'number', description: 'Target width as % of page printable width (10-100).' },
+      scale: { type: 'number', description: 'Scale multiplier applied to current size (e.g. 0.5, 1.25).' },
+      preserveAspectRatio: { type: 'boolean', description: 'Preserve aspect ratio (default true).' },
+      alignment: { type: 'string', enum: ['left', 'center', 'right', 'full'], description: 'Optional updated alignment.' },
+      resizeAll: { type: 'boolean', description: 'Set true to resize all matching elements.' },
+    },
+  },
+  execute: async (args, context) => {
+    const val = validateActiveDoc(context);
+    if (!val.ok) return { success: false, error: val.error };
+
+    const res = await editorRegistry.executeAction('resize_element', args as Record<string, unknown>, val.docId);
+    if (!res.success) return { success: false, error: res.error || 'Failed to resize element.' };
+    return {
+      success: true,
+      data: { resized: true, elementType: args.elementType || 'any', width: args.width, height: args.height },
+      activitySummary: `Resized ${args.elementType || 'document element'}`,
+    };
   },
 };
 
@@ -2777,26 +3039,25 @@ export const getTableDetailsTool: ToolCatalogEntry = {
     const doc = context.activeDocument;
     if (!doc) return { success: false, error: 'No active document loaded.' };
     const content = doc.content || '';
-    const tableMatches = content.match(/<table[\s\S]*?<\/table>/gi) || [];
+    const logicalTables = extractLogicalHtmlTables(content);
     const tIdx = Number(args.tableIndex || 0);
-    const tableHtml = tableMatches[tIdx];
+    const tbl = logicalTables[tIdx];
 
-    if (!tableHtml) {
-      return { success: false, error: `No table found at index ${tIdx}.` };
+    if (!tbl) {
+      return { success: false, error: `No table found at index ${tIdx} (total logical tables: ${logicalTables.length}).` };
     }
-
-    const rowCount = (tableHtml.match(/<tr/gi) || []).length;
-    const colCount = Math.max((tableHtml.match(/<th/gi) || []).length, (tableHtml.match(/<td/gi) || []).length / Math.max(1, rowCount));
 
     return {
       success: true,
       data: {
-        tableIndex: tIdx,
-        rowCount,
-        colCount: Math.round(colCount),
-        hasHeaderRow: tableHtml.includes('<th'),
+        tableIndex: tbl.logicalIndex,
+        tableId: tbl.tableId,
+        rowCount: tbl.rowCount,
+        colCount: tbl.colCount,
+        hasHeaderRow: tbl.hasHeaderRow,
+        totalTablesInDocument: logicalTables.length,
       },
-      activitySummary: `Inspected table #${tIdx + 1} (${rowCount} rows)`,
+      activitySummary: `Inspected table #${tIdx + 1} (${tbl.rowCount} rows, ID ${tbl.tableId})`,
     };
   },
 };
@@ -2856,7 +3117,7 @@ export const getDocumentStatisticsTool: ToolCatalogEntry = {
     const chars = plain.length;
     const paras = (content.match(/<p[\s>]/gi) || []).length || 1;
     const headings = doc.headings?.length || (content.match(/<h[1-6][\s>]/gi) || []).length;
-    const tables = (content.match(/<table[\s>]/gi) || []).length;
+    const tables = extractLogicalHtmlTables(content).length;
     const images = (content.match(/<img[\s>]/gi) || []).length;
 
     return {
@@ -2985,6 +3246,10 @@ export const createTableTool: ToolCatalogEntry = {
       colCount: { type: 'number', description: 'Column count (default 3).' },
       headers: { type: 'array', items: { type: 'string' }, description: 'Headers array.' },
       rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'Rows data.' },
+      breakAcrossPages: {
+        type: 'boolean',
+        description: 'Allow table rows to split across page breaks (default true). Set false to keep table on one page.',
+      },
     },
   },
   execute: async (args, context) => {
@@ -2993,9 +3258,72 @@ export const createTableTool: ToolCatalogEntry = {
     const rowCount = typeof args.rowCount === 'number' ? args.rowCount : 3;
     const colCount = typeof args.colCount === 'number' ? args.colCount : 3;
 
-    const res = await editorRegistry.executeAction('insert_document_table', { rowCount, colCount, headers: args.headers, rows: args.rows }, val.docId);
+    const res = await editorRegistry.executeAction(
+      'insert_document_table',
+      {
+        rowCount,
+        colCount,
+        headers: args.headers,
+        rows: args.rows,
+        breakAcrossPages: args.breakAcrossPages,
+      },
+      val.docId
+    );
     if (!res.success) return { success: false, error: res.error || 'Failed to create table.' };
     return { success: true, data: { rowCount, colCount }, activitySummary: `Created ${rowCount}×${colCount} table` };
+  },
+};
+
+export const setTablePageBreakTool: ToolCatalogEntry = {
+  id: 'set_table_page_break',
+  name: 'set_table_page_break',
+  label: 'Configure Table Page Breaking',
+  description:
+    'Enable or disable splitting a table row-by-row across page breaks (allowBreak=true allows rows to break across pages like Word; allowBreak=false keeps the entire table together on a single page).',
+  category: 'table_management',
+  workspace: ['doc'],
+  risk: 'modifying',
+  availability: 'implemented',
+  aliases: ['split_table_across_pages', 'keep_table_together', 'table_break_across_pages', 'allow_table_split'],
+  keywords: ['table', 'break', 'split', 'page', 'pages', 'keep together', 'overflow', 'rows'],
+  parameters: {
+    type: 'object',
+    properties: {
+      allowBreak: {
+        type: 'boolean',
+        description: 'True to allow table rows to split across pages (default behavior); false to keep the table together on one page.',
+      },
+      tableIndex: { type: 'number', description: '0-based index of the table in document (default 0).' },
+      containsText: { type: 'string', description: 'Optional text snippet inside the target table.' },
+      afterHeading: { type: 'string', description: 'Optional heading title before the target table.' },
+      applyToAll: { type: 'boolean', description: 'Set true to apply this setting to every table in the document.' },
+    },
+    required: ['allowBreak'],
+  },
+  execute: async (args, context) => {
+    const val = validateActiveDoc(context);
+    if (!val.ok) return { success: false, error: val.error };
+
+    const allowBreak = Boolean(args.allowBreak);
+    const res = await editorRegistry.executeAction(
+      'set_table_page_break',
+      {
+        allowBreak,
+        tableIndex: args.tableIndex,
+        containsText: args.containsText,
+        afterHeading: args.afterHeading,
+        applyToAll: args.applyToAll,
+      },
+      val.docId
+    );
+    if (!res.success) return { success: false, error: res.error || 'Failed to update table pagination behavior.' };
+    return {
+      success: true,
+      data: { allowBreak, updated: true },
+      activitySummary: allowBreak
+        ? 'Enabled table row breaking across pages'
+        : 'Disabled table page breaking (keep table together)',
+    };
   },
 };
 
@@ -3228,11 +3556,12 @@ export const extractTableDataTool: ToolCatalogEntry = {
     const doc = context.activeDocument;
     if (!doc) return { success: false, error: 'No active document loaded.' };
     const content = doc.content || '';
-    const tables = content.match(/<table[\s\S]*?<\/table>/gi) || [];
+    const tables = extractLogicalHtmlTables(content);
     const tIdx = Number(args.tableIndex || 0);
-    const tableHtml = tables[tIdx];
+    const targetTbl = tables[tIdx];
 
-    if (!tableHtml) return { success: false, error: `Table #${tIdx + 1} not found.` };
+    if (!targetTbl) return { success: false, error: `Table #${tIdx + 1} not found (total logical tables: ${tables.length}).` };
+    const tableHtml = targetTbl.mergedHtml;
 
     const headers: string[] = [];
     const rows: string[][] = [];
@@ -3257,12 +3586,13 @@ export const extractTableDataTool: ToolCatalogEntry = {
     return {
       success: true,
       data: {
-        tableIndex: tIdx,
+        tableIndex: targetTbl.logicalIndex,
+        tableId: targetTbl.tableId,
         headers,
         rows,
         rowCount: rows.length,
       },
-      activitySummary: `Extracted table data (${rows.length} rows, ${headers.length} columns)`,
+      activitySummary: `Extracted table #${tIdx + 1} data (${rows.length} rows, ${headers.length} columns)`,
     };
   },
 };
@@ -5437,6 +5767,10 @@ const RAW_DOCUMENT_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   replaceSectionTool,
   replaceTableTool,
   replaceImageTool,
+  resizeImageTool,
+  resizeShapeTool,
+  resizeTextBoxTool,
+  resizeElementTool,
   replacePlaceholderTool,
   moveContentTool,
   duplicateContentTool,
@@ -5478,6 +5812,7 @@ const RAW_DOCUMENT_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   // Table Management
   createTableTool,
   styleTableTool,
+  setTablePageBreakTool,
   clearTableContentsTool,
   addTableRowTool,
   deleteTableRowTool,

@@ -26,6 +26,7 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
   const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
   const [cropBox, setCropBox] = useState({ top: 5, right: 5, bottom: 5, left: 5 });
   const [cropError, setCropError] = useState<string | null>(null);
+  const [naturalAspect, setNaturalAspect] = useState<number | null>(null);
 
   const src = String(node.attrs.src || '');
   const alt = String(node.attrs.alt || '');
@@ -34,6 +35,27 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
   const height = node.attrs.height ? Number(node.attrs.height) : undefined;
   const alignment = (node.attrs.alignment || 'center') as ImageAlignMode;
   const caption = String(node.attrs.caption || '');
+
+  const getMaxPageHeightPx = (): number => {
+    const paperContent = imgRef.current?.closest('.docium-paper-content') as HTMLElement | null;
+    if (paperContent) {
+      const raw = getComputedStyle(paperContent).getPropertyValue('--docium-max-page-height').trim();
+      if (raw === 'none') return Number.POSITIVE_INFINITY;
+      const parsed = parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 100) return Math.max(120, parsed - (caption ? 28 : 4));
+    }
+    return 940;
+  };
+
+  const clampDimensionsToPage = (w: number, h: number, aspect: number) => {
+    const maxH = getMaxPageHeightPx();
+    if (Number.isFinite(maxH) && h > maxH) {
+      const clampedH = Math.max(40, Math.round(maxH));
+      const clampedW = Math.max(60, Math.round(clampedH * aspect));
+      return { width: clampedW, height: clampedH };
+    }
+    return { width: w, height: h };
+  };
 
   const startResize = (dir: 'se' | 'sw' | 'ne' | 'nw') => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -49,8 +71,9 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
     const onMove = (ev: MouseEvent) => {
       const dx = dir.includes('e') ? ev.clientX - startX : startX - ev.clientX;
       const nextW = Math.max(60, Math.min(640, Math.round(origW + dx)));
-      const nextH = Math.max(40, Math.round(nextW / aspect));
-      updateAttributes({ width: nextW, height: nextH });
+      const rawH = Math.max(40, Math.round(nextW / aspect));
+      const clamped = clampDimensionsToPage(nextW, rawH, aspect);
+      updateAttributes(clamped);
     };
 
     const onUp = () => {
@@ -69,7 +92,9 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
     const natH = imgEl?.naturalHeight || 280;
     const aspect = natH > 0 ? natW / natH : 1.5;
     const nextW = Math.round((parentW * pct) / 100);
-    updateAttributes({ width: nextW, height: Math.round(nextW / aspect) });
+    const rawH = Math.round(nextW / aspect);
+    const clamped = clampDimensionsToPage(nextW, rawH, aspect);
+    updateAttributes(clamped);
   };
 
   // Interactive free-crop dragging from all 4 corners, 4 sides, or dragging the box itself
@@ -329,10 +354,40 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
           src={src}
           alt={alt}
           title={title}
+          onLoad={(e) => {
+            const imgEl = e.currentTarget;
+            if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+              setNaturalAspect(imgEl.naturalWidth / imgEl.naturalHeight);
+            }
+          }}
           style={{
-            width: width ? `${width}px` : undefined,
-            height: height ? `${height}px` : 'auto',
+            width: (() => {
+              const maxH = getMaxPageHeightPx();
+              if (Number.isFinite(maxH) && width && height && height > maxH) {
+                const ratio = width / height;
+                return `${Math.max(60, Math.round(maxH * ratio))}px`;
+              }
+              if (Number.isFinite(maxH) && !height && width && naturalAspect && width / naturalAspect > maxH) {
+                return `${Math.max(60, Math.round(maxH * naturalAspect))}px`;
+              }
+              if (Number.isFinite(maxH) && !width && height && height > maxH) {
+                return 'auto';
+              }
+              return width ? `${width}px` : undefined;
+            })(),
+            height: (() => {
+              const maxH = getMaxPageHeightPx();
+              if (Number.isFinite(maxH) && height && height > maxH) {
+                return `${Math.round(maxH)}px`;
+              }
+              if (!height && width && naturalAspect && Number.isFinite(maxH) && width / naturalAspect > maxH) {
+                return `${Math.round(maxH)}px`;
+              }
+              return height ? `${height}px` : 'auto';
+            })(),
             maxWidth: '100%',
+            maxHeight: 'var(--docium-max-page-height, none)',
+            objectFit: 'contain',
             display: 'block',
             margin: 0,
           }}

@@ -1,4 +1,9 @@
 import { extractPdfDocument, optimizeImageBufferForVision } from '../pdf/pdfService';
+import {
+  parseSpreadsheetBuffer,
+  parsePresentationBuffer,
+  parseAdditionalDocumentFormat,
+} from './officeParser';
 
 /**
  * Multimodal Document Parser
@@ -225,19 +230,32 @@ export async function parseUploadedFile(
   const sizeKb = (file.size / 1024).toFixed(1);
   const fileSize = `${sizeKb} KB`;
 
-  // 1. PLAIN TEXT AND MARKDOWN
-  if (ext === 'txt' || ext === 'md' || ext === 'markdown') {
+  // 1. PLAIN TEXT, MARKDOWN, DATA & CODE FORMATS
+  const PLAIN_TEXT_EXTS = new Set([
+    'txt', 'md', 'markdown', 'log', 'ini', 'conf', 'cfg', 'env',
+    'json', 'jsonl', 'xml', 'yaml', 'yml', 'toml', 'tex', 'latex',
+    'sql', 'py', 'js', 'jsx', 'ts', 'tsx', 'java', 'c', 'cpp', 'h',
+    'hpp', 'cs', 'go', 'rs', 'rb', 'php', 'sh', 'bat', 'ps1', 'css', 'scss',
+  ]);
+  if (PLAIN_TEXT_EXTS.has(ext) || file.type.startsWith('text/')) {
     const buffer = await file.arrayBuffer();
-    const text = new TextDecoder('utf-8').decode(buffer);
+    let text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+    if (ext === 'json') {
+      try {
+        text = JSON.stringify(JSON.parse(text), null, 2);
+      } catch {
+        // Keep raw JSON text
+      }
+    }
     const snippet = text.slice(0, 300).replace(/\s+/g, ' ').trim();
     const hash = computeContentHash(text);
 
     return {
       title: filename,
-      type: ext === 'md' ? 'md' : 'txt',
+      type: ext === 'md' || ext === 'markdown' ? 'md' : 'txt',
       extractedText: text,
-      snippet: snippet || `Text document (${fileSize})`,
-      mimeType: file.type || 'text/plain',
+      snippet: snippet || `${ext.toUpperCase() || 'Text'} document (${fileSize})`,
+      mimeType: file.type || (ext === 'json' ? 'application/json' : 'text/plain'),
       fileSize,
       contentHash: hash,
     };
@@ -262,244 +280,105 @@ export async function parseUploadedFile(
     };
   }
 
-  // 3. CSV AND TSV
-  if (ext === 'csv' || ext === 'tsv') {
-    const buffer = await file.arrayBuffer();
-    const text = new TextDecoder('utf-8').decode(buffer);
-    const { markdownTable, rowCount, colCount } = parseCsvText(text, filename);
-    const hash = computeContentHash(text);
+  // 3. SPREADSHEETS (XLSX, XLSM, XLS, ODS, CSV, TSV)
+  if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xls' || ext === 'ods' || ext === 'csv' || ext === 'tsv') {
+    const arrayBuf = await file.arrayBuffer();
+    const nodeBuf = Buffer.from(arrayBuf);
+    const wb = await parseSpreadsheetBuffer(nodeBuf, filename);
+    const hash = computeContentHash(nodeBuf.subarray(0, 1024 * 512).toString('base64') + wb.extractedText);
+    const firstSheet = wb.sheets[0];
 
     return {
       title: filename,
       type: 'xlsx',
-      extractedText: markdownTable,
-      snippet: `Structured table: ${rowCount} rows, ${colCount} columns.`,
-      mimeType: 'text/csv',
+      extractedText: wb.extractedText,
+      snippet: `Spreadsheet (${wb.sheetNames.length} sheet${wb.sheetNames.length === 1 ? '' : 's'}: ${wb.sheetNames.join(', ')}; ${firstSheet?.totalRows || 0} rows in "${firstSheet?.name || 'Sheet1'}") (${fileSize})`,
+      sheetNames: wb.sheetNames,
+      outline: wb.sheets.map((s) => `${s.name} (${s.totalRows}×${s.totalCols})`),
+      mimeType:
+        file.type ||
+        (ext === 'csv'
+          ? 'text/csv'
+          : ext === 'tsv'
+          ? 'text/tab-separated-values'
+          : ext === 'ods'
+          ? 'application/vnd.oasis.opendocument.spreadsheet'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
       fileSize,
       contentHash: hash,
     };
   }
 
-  // 4. SPREADSHEETS (XLSX, XLS) — Real OOXML extraction via JSZip
-  if (ext === 'xlsx' || ext === 'xls') {
+  // 4. PRESENTATIONS (PPTX, PPTM, PPSX, ODP, PPT)
+  if (ext === 'pptx' || ext === 'pptm' || ext === 'ppsx' || ext === 'odp' || ext === 'ppt') {
     const arrayBuf = await file.arrayBuffer();
     const nodeBuf = Buffer.from(arrayBuf);
-    const activeSheets: string[] = [];
-    let spreadsheetText = `# Spreadsheet: ${filename}\n`;
-
-    if (isZipSignature(nodeBuf)) {
-      try {
-        const JSZip = (await import('jszip')).default;
-        const zip = await JSZip.loadAsync(nodeBuf);
-
-        // Shared strings lookup
-        const sharedStrings: string[] = [];
-        const ssFile = zip.file('xl/sharedStrings.xml');
-        if (ssFile) {
-          const ssXml = await ssFile.async('string');
-          const siMatches = ssXml.match(/<si\b[^>]*>[\s\S]*?<\/si>/gi) || [];
-          for (const si of siMatches) {
-            const tParts = Array.from(si.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)).map((m) =>
-              decodeXmlAndHtmlEntities(m[1])
-            );
-            sharedStrings.push(tParts.join(''));
-          }
-        }
-
-        // Workbook sheet names
-        const wbFile = zip.file('xl/workbook.xml');
-        if (wbFile) {
-          const wbXml = await wbFile.async('string');
-          for (const m of wbXml.matchAll(/<sheet\b[^>]*name="([^"]+)"/gi)) {
-            activeSheets.push(decodeXmlAndHtmlEntities(m[1]));
-          }
-        }
-
-        const sheetPaths = Object.keys(zip.files)
-          .filter((p) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(p))
-          .sort((a, b) => {
-            const na = parseInt(a.match(/(\d+)\.xml$/)?.[1] || '0', 10);
-            const nb = parseInt(b.match(/(\d+)\.xml$/)?.[1] || '0', 10);
-            return na - nb;
-          });
-
-        if (activeSheets.length === 0) {
-          sheetPaths.forEach((_, idx) => activeSheets.push(`Sheet${idx + 1}`));
-        }
-        spreadsheetText += `Sheets: ${activeSheets.join(', ')}\n\n`;
-
-        for (let sIdx = 0; sIdx < sheetPaths.length; sIdx++) {
-          const sheetTitle = activeSheets[sIdx] || `Sheet${sIdx + 1}`;
-          const sheetXml = await zip.file(sheetPaths[sIdx])!.async('string');
-          const rowMatches = sheetXml.match(/<row\b[^>]*>[\s\S]*?<\/row>/gi) || [];
-          const grid: string[][] = [];
-
-          for (let r = 0; r < Math.min(rowMatches.length, 80); r++) {
-            const rowXml = rowMatches[r];
-            const rowCells: string[] = [];
-            for (const cMatch of rowXml.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi)) {
-              const attrs = cMatch[1];
-              const body = cMatch[2];
-              const ref = attrs.match(/\br="([A-Z]+\d+)"/i)?.[1] || '';
-              const colIdx = ref ? colRefToIndex(ref) : rowCells.length;
-              const type = attrs.match(/\bt="([^"]+)"/i)?.[1] || '';
-              let val = '';
-              if (type === 'inlineStr') {
-                val = Array.from(body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi))
-                  .map((t) => decodeXmlAndHtmlEntities(t[1]))
-                  .join('');
-              } else {
-                const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
-                const rawV = vMatch ? decodeXmlAndHtmlEntities(vMatch[1]) : '';
-                if (type === 's') {
-                  const strIdx = parseInt(rawV, 10);
-                  val = Number.isFinite(strIdx) && sharedStrings[strIdx] !== undefined ? sharedStrings[strIdx] : rawV;
-                } else {
-                  val = rawV;
-                }
-              }
-              rowCells[colIdx] = val.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
-            }
-            if (rowCells.some((c) => c && c.length > 0)) {
-              grid.push(rowCells.map((c) => c || ''));
-            }
-          }
-
-          spreadsheetText += `## Sheet: ${sheetTitle}\n`;
-          if (grid.length > 0) {
-            const maxCols = Math.min(24, Math.max(...grid.map((g) => g.length)));
-            const header = Array.from({ length: maxCols }, (_, i) => grid[0][i] || `Col ${i + 1}`);
-            spreadsheetText += '| ' + header.join(' | ') + ' |\n';
-            spreadsheetText += '| ' + header.map(() => '---').join(' | ') + ' |\n';
-            for (let r = 1; r < grid.length; r++) {
-              const padded = Array.from({ length: maxCols }, (_, i) => grid[r][i] || '');
-              spreadsheetText += '| ' + padded.join(' | ') + ' |\n';
-            }
-            if (rowMatches.length > 80) {
-              spreadsheetText += `\n*... and ${rowMatches.length - 80} more rows in "${sheetTitle}".*\n`;
-            }
-            spreadsheetText += '\n';
-          } else {
-            spreadsheetText += `*(Empty worksheet)*\n\n`;
-          }
-        }
-      } catch (xlsxErr) {
-        console.warn(`[DOCIUM Parser] XLSX ZIP parsing fallback for ${filename}:`, xlsxErr);
-      }
-    }
-
-    if (activeSheets.length === 0) {
-      activeSheets.push('Sheet1');
-      const rawPrintable = new TextDecoder('utf-8', { fatal: false })
-        .decode(nodeBuf)
-        .replace(/[^\x20-\x7E\n\r\t]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 3000);
-      spreadsheetText += rawPrintable
-        ? `Extracted Legacy Spreadsheet Text:\n${rawPrintable}\n`
-        : `[Legacy binary spreadsheet "${filename}" (${fileSize}) — upload .xlsx or .csv for full cell extraction]\n`;
-    }
-
-    const hash = computeContentHash(nodeBuf.subarray(0, 1024 * 512).toString('base64') + spreadsheetText);
-
-    return {
-      title: filename,
-      type: 'xlsx',
-      extractedText: spreadsheetText.trim(),
-      snippet: `Spreadsheet with ${activeSheets.length} sheet(s): ${activeSheets.join(', ')} (${fileSize})`,
-      sheetNames: activeSheets,
-      mimeType: file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      fileSize,
-      contentHash: hash,
-    };
-  }
-
-  // 5. PRESENTATIONS (PPTX, PPT) — Real OOXML slide & media extraction via JSZip
-  if (ext === 'pptx' || ext === 'ppt') {
-    const arrayBuf = await file.arrayBuffer();
-    const nodeBuf = Buffer.from(arrayBuf);
+    const pres = await parsePresentationBuffer(nodeBuf, filename);
     const embeddedImages: DocumentImageAsset[] = [];
-    let presentationText = `# Presentation: ${filename}\n`;
-    let slideCount = 0;
 
-    if (isZipSignature(nodeBuf)) {
-      try {
-        const JSZip = (await import('jszip')).default;
-        const zip = await JSZip.loadAsync(nodeBuf);
-
-        const slidePaths = Object.keys(zip.files)
-          .filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p))
-          .sort((a, b) => {
-            const na = parseInt(a.match(/slide(\d+)\.xml$/i)?.[1] || '0', 10);
-            const nb = parseInt(b.match(/slide(\d+)\.xml$/i)?.[1] || '0', 10);
-            return na - nb;
-          });
-
-        slideCount = slidePaths.length;
-        for (let i = 0; i < slidePaths.length; i++) {
-          const slideNum = i + 1;
-          const slideXml = await zip.file(slidePaths[i])!.async('string');
-          const paragraphs: string[] = [];
-          for (const pMatch of slideXml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
-            const runs = Array.from(pMatch[1].matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)).map((t) =>
-              decodeXmlAndHtmlEntities(t[1])
-            );
-            const line = runs.join('').replace(/\s+/g, ' ').trim();
-            if (line) paragraphs.push(line);
-          }
-
-          presentationText += `--- Slide ${slideNum} ---\n`;
-          presentationText += paragraphs.length > 0 ? paragraphs.map((p, idx) => (idx === 0 ? `## ${p}` : `- ${p}`)).join('\n') : '*(Visual slide / no text runs)*';
-          presentationText += '\n\n';
-        }
-
-        // Extract real embedded media assets from ppt/media/
-        const mediaPaths = Object.keys(zip.files).filter((p) =>
-          /^ppt\/media\/.+\.(png|jpe?g|webp|gif)$/i.test(p)
-        );
-        for (let idx = 0; idx < Math.min(mediaPaths.length, 15); idx++) {
-          const mp = mediaPaths[idx];
-          const mediaBuf = await zip.file(mp)!.async('nodebuffer');
-          if (!mediaBuf || mediaBuf.length === 0) continue;
-          const mExt = mp.split('.').pop()?.toLowerCase() || 'png';
-          const origMime = mExt === 'png' ? 'image/png' : mExt === 'webp' ? 'image/webp' : mExt === 'gif' ? 'image/gif' : 'image/jpeg';
-          const opt = await optimizeImageBufferForVision(mediaBuf, origMime, { maxDimension: 1280, maxBytes: 700 * 1024 });
-          const imgId = `${sourceIdPrefix}-img-media-${idx + 1}`;
-          embeddedImages.push({
-            id: imgId,
-            sourceId: sourceIdPrefix,
-            position: idx + 1,
-            dimensions: opt.width && opt.height ? { width: opt.width, height: opt.height } : undefined,
-            mimeType: opt.mimeType,
-            url: `data:${opt.mimeType};base64,${opt.buffer.toString('base64')}`,
-            caption: `${filename} — ${mp.split('/').pop()}`,
-          });
-          presentationText += `[Image: ${imgId} (${mp.split('/').pop()})]\n`;
-        }
-      } catch (pptxErr) {
-        console.warn(`[DOCIUM Parser] PPTX parsing fallback for ${filename}:`, pptxErr);
+    for (const sl of pres.slides) {
+      for (let mIdx = 0; mIdx < sl.media.length && embeddedImages.length < 25; mIdx++) {
+        const m = sl.media[mIdx];
+        const opt = await optimizeImageBufferForVision(m.buffer, m.mimeType, {
+          maxDimension: 1280,
+          maxBytes: 700 * 1024,
+        });
+        const imgId = `${sourceIdPrefix}-slide${sl.slideNumber}-img-${mIdx + 1}`;
+        embeddedImages.push({
+          id: imgId,
+          sourceId: sourceIdPrefix,
+          slide: sl.slideNumber,
+          page: sl.slideNumber,
+          position: embeddedImages.length + 1,
+          dimensions: opt.width && opt.height ? { width: opt.width, height: opt.height } : undefined,
+          mimeType: opt.mimeType,
+          url: `data:${opt.mimeType};base64,${opt.buffer.toString('base64')}`,
+          caption: `${filename} — Slide ${sl.slideNumber} (${m.filename})`,
+        });
       }
     }
 
-    if (slideCount === 0) {
-      slideCount = 1;
-      presentationText += `--- Slide 1 ---\n[Unable to extract XML slides from "${filename}" (${fileSize})]\n`;
-    }
-
-    const hash = computeContentHash(presentationText);
+    const hash = computeContentHash(nodeBuf.subarray(0, 1024 * 512).toString('base64') + pres.extractedText);
 
     return {
       title: filename,
       type: 'pptx',
-      extractedText: presentationText.trim(),
-      snippet: `Presentation: ${slideCount} slide(s)${embeddedImages.length > 0 ? `, ${embeddedImages.length} embedded image(s)` : ''} (${fileSize})`,
-      slideCount,
-      mimeType: file.type || 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      extractedText: pres.extractedText,
+      snippet: `Presentation: ${pres.slides.length} slide(s)${embeddedImages.length > 0 ? `, ${embeddedImages.length} embedded image(s)` : ''}${pres.visualSlides.length > 0 ? `, visual slides: [${pres.visualSlides.slice(0, 6).join(', ')}]` : ''} (${fileSize})`,
+      slideCount: pres.slides.length,
+      visualPages: pres.visualSlides,
+      outline: pres.slides.slice(0, 30).map((s) => `Slide ${s.slideNumber}: ${s.title}`),
+      mimeType:
+        file.type ||
+        (ext === 'odp'
+          ? 'application/vnd.oasis.opendocument.presentation'
+          : ext === 'ppt'
+          ? 'application/vnd.ms-powerpoint'
+          : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'),
       fileSize,
       contentHash: hash,
       embeddedImages,
     };
+  }
+
+  // 5. ADDITIONAL DOCUMENT FORMATS (ODT, RTF, IPYNB, EPUB, EML)
+  if (ext === 'odt' || ext === 'rtf' || ext === 'ipynb' || ext === 'epub' || ext === 'eml') {
+    const arrayBuf = await file.arrayBuffer();
+    const nodeBuf = Buffer.from(arrayBuf);
+    const parsedExtra = await parseAdditionalDocumentFormat(nodeBuf, filename);
+    if (parsedExtra) {
+      const hash = computeContentHash(parsedExtra.text);
+      return {
+        title: filename,
+        type: ext === 'odt' || ext === 'rtf' ? 'docx' : 'txt',
+        extractedText: parsedExtra.text,
+        snippet: parsedExtra.text.replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 280) || `${parsedExtra.summaryLabel} (${fileSize})`,
+        outline: parsedExtra.outline.slice(0, 30),
+        mimeType: file.type || parsedExtra.mimeType,
+        fileSize,
+        contentHash: hash,
+      };
+    }
   }
 
   // 6. PDF DOCUMENTS

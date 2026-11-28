@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Image from 'next/image';
 import { useWorkspaceStore } from '@/lib/store';
 import {
@@ -12,14 +12,30 @@ import {
   WorkspaceFileRecord,
   ActiveDocumentContext,
   EditorActionResult,
+  GeneratedImageMetadata,
+  DocumentItem,
 } from '@/lib/types';
+import {
+  isSearchConfiguredInSettings,
+  isImageGenConfiguredInSettings,
+  resolveConfiguredSearchProvider,
+  resolveConfiguredImageGenProvider,
+} from '@/lib/ai/capabilityAvailability';
 import { AgentSSEEvent } from '@/lib/ai/agent/orchestrator';
 import { editorRegistry } from '@/lib/editor/editorRegistry';
+import { sheetRegistry } from '@/lib/sheets/sheetRegistry';
+import {
+  computeSafeAiUndoHtml,
+  computeSafeLayoutRevert,
+  normalizeHtmlForUndoComparison,
+  type UndoableDocumentLayout,
+} from '@/lib/editor/safeAiUndo';
 import { ChatHeader } from './ai-chat/ChatHeader';
 import { ChatEmptyState } from './ai-chat/ChatEmptyState';
 import { ChatMessageList } from './ai-chat/ChatMessageList';
 import { ChatComposer, ComposerAttachmentItem } from './ai-chat/ChatComposer';
 import { SourcesPanel } from './ai-chat/SourcesPanel';
+import { ArtifactsPanel, type WorkspaceArtifactItem } from './ai-chat/ArtifactsPanel';
 import { ingestSource } from '@/lib/ai/ingestion';
 import { streamingSessionManager, useStreamingStatus } from '@/lib/ai/streamingSession';
 import { AiAvatar } from './ai-chat/AiAvatar';
@@ -30,6 +46,35 @@ function createMessageId(prefix: string): string {
 }
 
 export type { EditorActionResult };
+
+function extractDocLayout(doc?: Partial<DocumentItem> | null): UndoableDocumentLayout {
+  if (!doc) return {};
+  return {
+    title: doc.title,
+    pageSize: doc.pageSize,
+    orientation: doc.orientation,
+    margins: doc.margins,
+    marginPreset: doc.marginPreset,
+    columns: doc.columns,
+    headerText: doc.headerText,
+    footerText: doc.footerText,
+    headerAlign: doc.headerAlign,
+    footerAlign: doc.footerAlign,
+    firstPageHeaderText: doc.firstPageHeaderText,
+    firstPageFooterText: doc.firstPageFooterText,
+    showHeaderLine: doc.showHeaderLine,
+    showFooterLine: doc.showFooterLine,
+    showPageNumbers: doc.showPageNumbers,
+    pageNumberPosition: doc.pageNumberPosition,
+    differentFirstPage: doc.differentFirstPage,
+    watermarkText: doc.watermarkText,
+    pageColor: doc.pageColor,
+    pageBorder: doc.pageBorder,
+    pageBorderColor: doc.pageBorderColor,
+    pageBorderWidth: doc.pageBorderWidth,
+    pageBorderOffset: doc.pageBorderOffset,
+  };
+}
 
 interface WorkspaceAiProps {
   workspaceId: string;
@@ -59,6 +104,7 @@ export function WorkspaceAI({
     updateMessageInConversation,
     replaceAndTruncateFromMessage,
     truncateConversationFromMessage,
+    removeMessageFromConversation,
     setConversationRunStatus,
     setConversationModel,
     getDocumentSources,
@@ -85,8 +131,13 @@ export function WorkspaceAI({
   } = useWorkspaceStore();
 
   const [input, setInput] = useState('');
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [savedDraftBeforeEdit, setSavedDraftBeforeEdit] = useState('');
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [isResizing, setIsResizing] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
 
@@ -94,6 +145,10 @@ export function WorkspaceAI({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const triggeredInitialPromptRef = useRef<string | null>(null);
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const editingMessageIdRef = useRef(editingMessageId);
+  editingMessageIdRef.current = editingMessageId;
 
   // Idempotent initialization of workspace conversation
   useEffect(() => {
@@ -176,13 +231,8 @@ export function WorkspaceAI({
     return merged;
   }, [activeConversation?.sources, wsDocSources, wsItemSources, workspaceSources, workspaceId]);
 
-  const isSearchConfigured = Boolean(
-    providers.brave?.apiKey ||
-    providers.tavily?.apiKey ||
-    providers.serper?.apiKey ||
-    providers.searxng?.baseUrl ||
-    providers.serpapi?.apiKey
-  );
+  const isSearchConfigured = isSearchConfiguredInSettings(providers);
+  const isImageGenConfigured = isImageGenConfiguredInSettings(providers, cloudflareConfig);
 
   const sessionToolsKey = `docium:session-tools:${workspaceId || 'global'}`;
 
@@ -193,8 +243,8 @@ export function WorkspaceAI({
         if (raw) {
           const parsed = JSON.parse(raw);
           return {
-            internetSearch: Boolean(parsed.internetSearch),
-            imageGeneration: Boolean(parsed.imageGeneration),
+            internetSearch: isSearchConfigured && Boolean(parsed.internetSearch),
+            imageGeneration: isImageGenConfigured && Boolean(parsed.imageGeneration),
             chartsAndData: parsed.chartsAndData !== undefined ? Boolean(parsed.chartsAndData) : true,
           };
         }
@@ -203,14 +253,20 @@ export function WorkspaceAI({
       }
     }
     return {
-      internetSearch: activeConversation?.selectedTools?.internetSearch ?? isSearchConfigured,
-      imageGeneration: activeConversation?.selectedTools?.imageGeneration ?? false,
+      internetSearch: isSearchConfigured && (activeConversation?.selectedTools?.internetSearch ?? true),
+      imageGeneration: isImageGenConfigured && (activeConversation?.selectedTools?.imageGeneration ?? false),
       chartsAndData: activeConversation?.selectedTools?.chartsAndData ?? true,
     };
-  }, [sessionToolsKey, activeConversation?.selectedTools, isSearchConfigured]);
+  }, [sessionToolsKey, activeConversation?.selectedTools, isSearchConfigured, isImageGenConfigured]);
 
   // Enabled tools state (persisted in sessionStorage and conversation store across page refreshes)
   const [enabledTools, setEnabledTools] = useState(readSessionTools);
+
+  const effectiveEnabledTools = {
+    internetSearch: isSearchConfigured && enabledTools.internetSearch,
+    imageGeneration: isImageGenConfigured && enabledTools.imageGeneration,
+    chartsAndData: enabledTools.chartsAndData,
+  };
 
   // Sync tools when active conversation or workspace changes
   const [prevConversationId, setPrevConversationId] = useState(activeConversation?.id);
@@ -220,7 +276,10 @@ export function WorkspaceAI({
   }
 
   const handleToggleTool = (toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData', val: boolean) => {
-    const next = { ...enabledTools, [toolKey]: val };
+    if (toolKey === 'internetSearch' && val && !isSearchConfigured) return;
+    if (toolKey === 'imageGeneration' && val && !isImageGenConfigured) return;
+
+    const next = { ...effectiveEnabledTools, [toolKey]: val };
     setEnabledTools(next);
     if (typeof window !== 'undefined') {
       try {
@@ -238,7 +297,14 @@ export function WorkspaceAI({
             ...state.documentConversations,
             [workspaceId]: list.map((c) =>
               c.id === activeConversation.id
-                ? { ...c, selectedTools: { ...c.selectedTools, [toolKey]: val } }
+                ? {
+                    ...c,
+                    selectedTools: {
+                      ...c.selectedTools,
+                      [toolKey]: val,
+                      ...(toolKey === 'internetSearch' ? { imageSearch: val } : {}),
+                    },
+                  }
                 : c
             ),
           },
@@ -247,15 +313,16 @@ export function WorkspaceAI({
     }
   };
 
-  // Automatically trigger live AI generation when workspace was created with an initialPrompt from the main page
+  // Automatically trigger live AI generation when workspace was created with an initialPrompt from home
   useEffect(() => {
-    if (!workspaceId || !activeConversation) return;
+    if (!workspaceId || !activeConversation?.id) return;
     if (triggeredInitialPromptRef.current === workspaceId) return;
 
+    const storeState = useWorkspaceStore.getState();
     const currentItem =
-      documents.find((d) => d.id === workspaceId) ||
-      sheets.find((s) => s.id === workspaceId) ||
-      slides.find((sl) => sl.id === workspaceId);
+      storeState.documents.find((d) => d.id === workspaceId) ||
+      storeState.sheets.find((s) => s.id === workspaceId) ||
+      storeState.slides.find((sl) => sl.id === workspaceId);
 
     const pendingPrompt = currentItem?.initialPrompt?.trim();
     if (!pendingPrompt) return;
@@ -263,13 +330,17 @@ export function WorkspaceAI({
 
     triggeredInitialPromptRef.current = workspaceId;
 
-    // Clear initialPrompt from store so refreshing the page does not re-run it
+    // Clear initialPrompt from store across all formats so refreshing does not re-run it
     if (documentFormat === 'doc') {
-      updateDocument(workspaceId, { initialPrompt: undefined });
+      storeState.updateDocument(workspaceId, { initialPrompt: undefined });
+    } else if (documentFormat === 'sheet') {
+      storeState.updateSpreadsheet(workspaceId, { initialPrompt: undefined });
+    } else if (documentFormat === 'slide') {
+      storeState.updateSlide(workspaceId, { initialPrompt: undefined });
     }
 
     // Ensure AI panel is docked and visible while it works
-    updateAiPanelState(workspaceId, { mode: 'docked' });
+    storeState.updateAiPanelState(workspaceId, { mode: 'docked' });
 
     let cancelled = false;
     const startLiveWork = async () => {
@@ -277,26 +348,19 @@ export function WorkspaceAI({
         await editorRegistry.waitForEditor(workspaceId, 2000);
       }
       if (!cancelled) {
-        handleSendMessage(pendingPrompt);
+        void handleSendMessage(pendingPrompt);
       }
     };
 
-    const timer = setTimeout(startLiveWork, 120);
+    const timer = setTimeout(startLiveWork, 90);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [
-    workspaceId,
-    activeConversation?.id,
-    activeConversation?.messages?.length,
-    documents,
-    sheets,
-    slides,
-    documentFormat,
-    updateDocument,
-    updateAiPanelState,
-  ]);
+    // Intentionally scoped to workspaceId + activeConversation.id so clearing initialPrompt
+    // inside the effect never triggers cleanup to cancel the pending prompt dispatch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceId, activeConversation?.id]);
 
   // ==========================================
   // SEND MESSAGE & ORCHESTRATION STREAMING
@@ -459,16 +523,75 @@ export function WorkspaceAI({
       }
     }
 
-    const configuredSearchProvider = (['tavily', 'brave', 'serper', 'searxng', 'serpapi'] as const).find(
-      (pId) => Boolean(providers[pId]?.apiKey) || (providers[pId]?.isAdded && providers[pId]?.status === 'connected')
-    );
-    const searchConfig = configuredSearchProvider
-      ? {
-          provider: configuredSearchProvider,
-          apiKey: providers[configuredSearchProvider]?.apiKey,
-          baseUrl: providers[configuredSearchProvider]?.baseUrl,
-        }
+    const baseSearchConfig = effectiveEnabledTools.internetSearch
+      ? resolveConfiguredSearchProvider(providers)
       : undefined;
+    const searchFallbacks =
+      effectiveEnabledTools.internetSearch && baseSearchConfig
+        ? (['brave', 'tavily', 'serper', 'searxng'] as const)
+            .filter((pid) => pid !== baseSearchConfig.provider)
+            .map((pid) => {
+              const cfg = providers[pid];
+              if (!cfg || cfg.isAdded === false) return null;
+              const key = (cfg.apiKey || '').trim();
+              const base = (cfg.baseUrl || '').trim();
+              if (pid === 'searxng' ? !base : !key) return null;
+              return { provider: pid, apiKey: key, ...(base ? { baseUrl: base } : {}) };
+            })
+            .filter((x): x is { provider: 'brave' | 'tavily' | 'serper' | 'searxng'; apiKey: string; baseUrl?: string } => Boolean(x))
+        : [];
+    const searchConfig = baseSearchConfig
+      ? { ...baseSearchConfig, ...(searchFallbacks.length > 0 ? { fallbacks: searchFallbacks } : {}) }
+      : undefined;
+
+    const baseImageGenConfig = effectiveEnabledTools.imageGeneration
+      ? resolveConfiguredImageGenProvider(providers, cloudflareConfig)
+      : undefined;
+    const imageGenFallbacks =
+      effectiveEnabledTools.imageGeneration && baseImageGenConfig
+        ? (['cloudflare-flux', 'google-imagen', 'openai', 'stability', 'fal', 'replicate', 'together'] as const)
+            .filter((pid) => pid !== baseImageGenConfig.provider)
+            .map((pid) => {
+              const cfg = providers[pid];
+              if (!cfg || cfg.isAdded === false || !cfg.apiKey?.trim()) return null;
+              const accountId =
+                pid === 'cloudflare-flux'
+                  ? (cfg.accountId || cloudflareConfig?.accountId || '').trim()
+                  : undefined;
+              if (pid === 'cloudflare-flux' && !accountId) return null;
+              return {
+                provider: pid,
+                apiKey: cfg.apiKey.trim(),
+                ...(accountId ? { accountId } : {}),
+                ...(cfg.selectedModel ? { model: cfg.selectedModel } : {}),
+                ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        : [];
+    const imageGenConfig = baseImageGenConfig
+      ? { ...baseImageGenConfig, ...(imageGenFallbacks.length > 0 ? { fallbacks: imageGenFallbacks } : {}) }
+      : undefined;
+
+    // Capture full pre-AI document or spreadsheet snapshot for safe single-unit Undo
+    const livePreStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
+    const livePreStoreSheet =
+      documentFormat === 'sheet' ? useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId) : undefined;
+    const preUndoSheets = livePreStoreSheet
+      ? (JSON.parse(JSON.stringify(livePreStoreSheet.sheets)) as import('@/lib/types').SheetData[])
+      : undefined;
+    if (documentFormat === 'sheet') {
+      sheetRegistry.beginAiBatch(workspaceId);
+    }
+    const livePreEditor = documentFormat === 'doc' ? editorRegistry.getEditor(workspaceId) : null;
+    const preUndoHtml =
+      documentFormat === 'doc'
+        ? livePreEditor && !livePreEditor.isDestroyed
+          ? livePreEditor.getHTML()
+          : livePreStoreDoc?.content || '<p></p>'
+        : undefined;
+    const preUndoLayout =
+      documentFormat === 'doc' && livePreStoreDoc ? extractDocLayout(livePreStoreDoc) : undefined;
 
     const currentActiveDoc =
       documents.find((d) => d.id === workspaceId) ||
@@ -476,13 +599,26 @@ export function WorkspaceAI({
       slides.find((sl) => sl.id === workspaceId) ||
       pdfs.find((p) => p.id === workspaceId);
 
+    const stripLargeDataUris = (html?: string): string | undefined => {
+      if (!html) return html;
+      let idx = 0;
+      return html.replace(/\bsrc=(["'])data:[^"']{256,}\1/gi, () => `src="docium-embedded://image-${idx++}"`);
+    };
+
     const workspaceFiles: WorkspaceFileRecord[] = currentActiveDoc
       ? [
           {
             id: currentActiveDoc.id,
             title: currentActiveDoc.title,
             type: ((currentActiveDoc as any).type || documentFormat || 'doc') as 'doc' | 'sheet' | 'slide' | 'pdf',
-            content: 'content' in currentActiveDoc ? (currentActiveDoc as { content?: string }).content : undefined,
+            // Avoid duplicating activeDocument.content in workspaceFiles when editing a document;
+            // non-doc workspaces keep lightweight sanitized metadata/content.
+            content:
+              documentFormat === 'doc'
+                ? undefined
+                : 'content' in currentActiveDoc
+                ? stripLargeDataUris((currentActiveDoc as { content?: string }).content)
+                : undefined,
             updatedAt: currentActiveDoc.updatedAt ? String(currentActiveDoc.updatedAt) : undefined,
             wordCount: (currentActiveDoc as any).wordCount,
           },
@@ -498,7 +634,12 @@ export function WorkspaceAI({
         id: currentActiveDoc?.id || workspaceId,
         title: currentActiveDoc?.title || 'Untitled',
         format: documentFormat,
-        content: 'content' in (currentActiveDoc || {}) ? (currentActiveDoc as { content?: string }).content : undefined,
+        content:
+          dynamicCtx?.content !== undefined
+            ? stripLargeDataUris(dynamicCtx.content)
+            : 'content' in (currentActiveDoc || {})
+            ? stripLargeDataUris((currentActiveDoc as { content?: string }).content)
+            : undefined,
         editorMounted: dynamicCtx?.editorMounted !== undefined ? dynamicCtx.editorMounted : isEditorRegistered,
         isEditable: dynamicCtx?.isEditable !== undefined ? dynamicCtx.isEditable : true,
         ...dynamicCtx,
@@ -508,7 +649,10 @@ export function WorkspaceAI({
         id: currentActiveDoc.id,
         title: currentActiveDoc.title,
         format: documentFormat,
-        content: 'content' in currentActiveDoc ? (currentActiveDoc as { content?: string }).content : undefined,
+        content:
+          'content' in currentActiveDoc
+            ? stripLargeDataUris((currentActiveDoc as { content?: string }).content)
+            : undefined,
         editorMounted: isEditorRegistered,
         isEditable: true,
       };
@@ -546,7 +690,8 @@ export function WorkspaceAI({
           baseUrl: resolvedBaseUrl,
           accountId: resolvedAccountId,
           searchConfig,
-          enabledTools,
+          imageGenConfig,
+          enabledTools: effectiveEnabledTools,
           workspaceFiles,
           activeDocument,
           timeZone: userTimeZone,
@@ -788,6 +933,45 @@ export function WorkspaceAI({
               e.status === 'running' ? { ...e, status: 'completed' as const, safeSummary: e.safeSummary || 'Completed' } : e
             );
 
+            let documentUndoPayload: AiChatMessage['documentUndo'] | undefined = undefined;
+            if (documentFormat === 'doc' && preUndoHtml !== undefined) {
+              const livePostStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
+              const livePostEditor = editorRegistry.getEditor(workspaceId);
+              const postUndoHtml =
+                livePostEditor && !livePostEditor.isDestroyed
+                  ? livePostEditor.getHTML()
+                  : livePostStoreDoc?.content || preUndoHtml;
+              const postUndoLayout = livePostStoreDoc ? extractDocLayout(livePostStoreDoc) : undefined;
+              const htmlChanged =
+                normalizeHtmlForUndoComparison(postUndoHtml) !==
+                normalizeHtmlForUndoComparison(preUndoHtml);
+              const layoutChanged =
+                Boolean(preUndoLayout && postUndoLayout) &&
+                JSON.stringify(preUndoLayout) !== JSON.stringify(postUndoLayout);
+              if (htmlChanged || layoutChanged) {
+                documentUndoPayload = {
+                  documentId: workspaceId,
+                  preHtml: preUndoHtml,
+                  postHtml: postUndoHtml,
+                  preLayout: preUndoLayout as Record<string, unknown> | undefined,
+                  postLayout: postUndoLayout as Record<string, unknown> | undefined,
+                };
+              }
+            }
+
+            let sheetUndoPayload: AiChatMessage['sheetUndo'] | undefined = undefined;
+            if (documentFormat === 'sheet' && preUndoSheets) {
+              const livePostSheet = useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId);
+              if (livePostSheet && JSON.stringify(livePostSheet.sheets) !== JSON.stringify(preUndoSheets)) {
+                sheetUndoPayload = {
+                  sheetDocId: workspaceId,
+                  preSheets: preUndoSheets,
+                  postSheets: JSON.parse(JSON.stringify(livePostSheet.sheets)) as import('@/lib/types').SheetData[],
+                  activeSheetId: livePostSheet.activeSheetId,
+                };
+              }
+            }
+
             setConversationRunStatus(workspaceId, targetConversationId, 'completed');
             updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
               content: contentToCommit,
@@ -796,6 +980,8 @@ export function WorkspaceAI({
               activityEvents: finalEvents,
               contentBlocks: accumulatedBlocks,
               citations: accumulatedCitations,
+              ...(documentUndoPayload ? { documentUndo: documentUndoPayload } : {}),
+              ...(sheetUndoPayload ? { sheetUndo: sheetUndoPayload } : {}),
               generationStartTime,
               generationEndTime: Date.now(),
             });
@@ -840,15 +1026,27 @@ export function WorkspaceAI({
         generationEndTime: Date.now(),
       });
     } finally {
+      if (documentFormat === 'sheet') {
+        sheetRegistry.endAiBatch(workspaceId);
+      }
       abortControllerRef.current = null;
       setStreamingMessageId(null);
     }
   };
 
   const handleSendMessage = async (textToSend?: string) => {
-    const promptText = (textToSend || input).trim();
+    const promptText = (textToSend ?? input).trim();
     if (!promptText && composerAttachments.length === 0) return;
     if (isGenerating) return;
+
+    if (!textToSend && editingMessageId) {
+      const targetMsgId = editingMessageId;
+      setEditingMessageId(null);
+      setInput(savedDraftBeforeEdit);
+      setSavedDraftBeforeEdit('');
+      await handleEditMessage(targetMsgId, promptText);
+      return;
+    }
 
     setInput('');
     const currentAttachments = [...composerAttachments];
@@ -918,6 +1116,29 @@ export function WorkspaceAI({
     setStreamingMessageId(null);
   }, [activeConversation, workspaceId, setConversationRunStatus, updateMessageInConversation]);
 
+  const handleStartEditMessage = useCallback(
+    (msg: AiChatMessage) => {
+      if (isGenerating) return;
+      if (!editingMessageIdRef.current) {
+        setSavedDraftBeforeEdit(inputRef.current);
+      }
+      setEditingMessageId(msg.id);
+      setInput(msg.content || '');
+    },
+    [isGenerating]
+  );
+
+  const handleCancelEditMessage = useCallback(() => {
+    if (!editingMessageId) return;
+    setEditingMessageId(null);
+    setInput(savedDraftBeforeEdit);
+    setSavedDraftBeforeEdit('');
+  }, [editingMessageId, savedDraftBeforeEdit]);
+
+  useEffect(() => {
+    setEditingMessageId(null);
+  }, [activeConversation?.id]);
+
   const handleEditMessage = async (messageId: string, newContent: string) => {
     const trimmed = newContent.trim();
     if (!trimmed || !activeConversation || isGenerating) return;
@@ -982,6 +1203,88 @@ export function WorkspaceAI({
     void handleRegenerate();
   };
 
+  const handleUndoLatestResponse = async (messageId: string) => {
+    if (!activeConversation || isGenerating) return;
+    const targetConversationId = activeConversation.id;
+    const convMessages = activeConversation.messages || [];
+    const targetIdx = convMessages.findIndex((m) => m.id === messageId);
+    if (targetIdx === -1) return;
+    const targetMsg = convMessages[targetIdx];
+    if (!targetMsg || targetMsg.role !== 'assistant') return;
+
+    // Locate the preceding user prompt so we can restore it + attachments back into the composer
+    let precedingUserMsg: AiChatMessage | undefined;
+    for (let i = targetIdx - 1; i >= 0; i--) {
+      if (convMessages[i].role === 'user') {
+        precedingUserMsg = convMessages[i];
+        break;
+      }
+    }
+
+    if (targetMsg.documentUndo && targetMsg.documentUndo.documentId === workspaceId && documentFormat === 'doc') {
+      const curEditor = editorRegistry.getEditor(workspaceId);
+      const curStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
+      const currentHtml =
+        curEditor && !curEditor.isDestroyed ? curEditor.getHTML() : curStoreDoc?.content || '<p></p>';
+      const undoHtmlRes = computeSafeAiUndoHtml(
+        targetMsg.documentUndo.preHtml,
+        targetMsg.documentUndo.postHtml,
+        currentHtml
+      );
+      const currentLayout = curStoreDoc ? extractDocLayout(curStoreDoc) : {};
+      const layoutUpdates = computeSafeLayoutRevert(
+        targetMsg.documentUndo.preLayout as UndoableDocumentLayout | undefined,
+        targetMsg.documentUndo.postLayout as UndoableDocumentLayout | undefined,
+        currentLayout
+      );
+
+      const needsHtmlRestore = undoHtmlRes.changed;
+      const needsLayoutRestore = Object.keys(layoutUpdates).length > 0;
+
+      if (needsHtmlRestore || needsLayoutRestore) {
+        const restorePayload = {
+          ...(needsHtmlRestore ? { html: undoHtmlRes.revertedHtml } : {}),
+          ...(needsLayoutRestore ? { layoutUpdates } : {}),
+        };
+        if (onApplyEditorAction) {
+          await onApplyEditorAction('restore_document_snapshot', restorePayload);
+        } else {
+          await editorRegistry.executeAction(
+            'restore_document_snapshot',
+            restorePayload,
+            workspaceId,
+            (id, updates) => updateDocument(id, updates)
+          );
+        }
+      }
+    }
+
+    if (targetMsg.sheetUndo && targetMsg.sheetUndo.sheetDocId === workspaceId && documentFormat === 'sheet') {
+      const store = useWorkspaceStore.getState();
+      const restored = targetMsg.sheetUndo.preSheets;
+      const hook = sheetRegistry.getHooks(workspaceId);
+      hook?.onBeforeMutation?.();
+      store.replaceWorkbookSheets(workspaceId, JSON.parse(JSON.stringify(restored)), targetMsg.sheetUndo.activeSheetId);
+      hook?.onAfterMutation?.();
+    }
+
+    if (precedingUserMsg) {
+      setInput(precedingUserMsg.content || '');
+      setComposerAttachments(
+        (precedingUserMsg.attachments || []).map((att, idx) => ({
+          id: (att as any).id || `restored-${precedingUserMsg!.id}-${idx}`,
+          name: att.name,
+          size: att.size,
+          type: att.type,
+          url: att.url,
+        }))
+      );
+      truncateConversationFromMessage(workspaceId, targetConversationId, precedingUserMsg.id);
+    } else {
+      removeMessageFromConversation(workspaceId, targetConversationId, messageId);
+    }
+  };
+
   // Safe cleanup of streams and operations on unmount
   useEffect(() => {
     return () => {
@@ -996,9 +1299,26 @@ export function WorkspaceAI({
     fileInputRef.current?.click();
   };
 
-  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+  const uploadAttachmentFiles = useCallback(async (rawFileList: FileList | File[]) => {
+    const selected = Array.from(rawFileList || []);
+    if (selected.length === 0) return;
+
+    const maxSizeBytes = 25 * 1024 * 1024;
+    const validFiles = selected.filter((f) => {
+      if (f.size > maxSizeBytes) {
+        setUploadError(`"${f.name}" exceeds the 25MB limit.`);
+        return false;
+      }
+      if (f.size === 0) {
+        setUploadError(`"${f.name}" is empty.`);
+        return false;
+      }
+      return true;
+    });
+    if (validFiles.length === 0) return;
+
+    setUploadError(null);
+    setIsUploadingFiles(true);
 
     const targetConvId = activeConversation?.id || `conv-${workspaceId}-init`;
     const formData = new FormData();
@@ -1008,7 +1328,6 @@ export function WorkspaceAI({
       formData.append('embeddingConfig', JSON.stringify(embeddingConfig));
     }
 
-    // Pass configured vision captioning provider/credentials when available so uploaded images can be summarized once upfront
     const visProviderId = (specializedModels?.vision?.providerId || convProviderId) as ProviderId;
     const visModelId = specializedModels?.vision?.modelId || convModelId;
     const visProviderCfg = providers[visProviderId];
@@ -1033,7 +1352,7 @@ export function WorkspaceAI({
       );
     }
 
-    Array.from(files).forEach((f) => formData.append('files', f));
+    validFiles.forEach((f) => formData.append('files', f));
 
     try {
       const res = await fetch('/api/ai/sources/upload', {
@@ -1057,29 +1376,33 @@ export function WorkspaceAI({
                 id: src.id,
                 name: src.title,
                 size: src.fileSize || 'File',
-                type: src.mimeType || 'document',
+                type: src.mimeType || src.type || 'document',
                 url: (src as any).extractedImages?.[0]?.url,
               },
             ];
           });
-          // Ingest into semantic vector index safely without breaking upload
           try {
-            ingestSource(src, workspaceId, embeddingConfig);
+            await ingestSource(src, workspaceId, embeddingConfig);
           } catch (ingestErr) {
             console.warn('[DOCIUM] Semantic vector indexing warning (original source preserved):', ingestErr);
           }
         }
       } else {
         const errJson = await res.json().catch(() => ({}));
-        const errorMsg = errJson.error || `Upload failed with status ${res.status}`;
-        alert(`Upload error: ${errorMsg}`);
+        setUploadError(errJson.error || `Upload failed with status ${res.status}`);
       }
     } catch (uploadErr: any) {
-      const message = uploadErr?.message || 'Failed to upload and index file.';
-      alert(`Upload error: ${message}`);
+      setUploadError(uploadErr?.message || 'Failed to upload and index file.');
     } finally {
+      setIsUploadingFiles(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  }, [activeConversation?.id, addDocumentSource, apiKeys, cloudflareConfig, convModelId, convProviderId, embeddingConfig, providers, specializedModels?.vision, workspaceId]);
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    await uploadAttachmentFiles(files);
   };
 
   const handleAddUrlSource = async (url: string) => {
@@ -1206,6 +1529,47 @@ export function WorkspaceAI({
     window.addEventListener('mouseup', handleMouseUp);
   };
 
+  const handleInsertGeneratedImageIntoDoc = useCallback(
+    async (image: GeneratedImageMetadata) => {
+      if (documentFormat !== 'doc' || !image?.url) return;
+      await editorRegistry.executeAction(
+        'insert_document_image',
+        {
+          url: image.url,
+          alt: image.prompt,
+          title: image.prompt.slice(0, 80),
+          alignment: 'center',
+        },
+        workspaceId
+      );
+    },
+    [documentFormat, workspaceId]
+  );
+
+  // Artifacts are strictly AI-generated media/charts (never user-uploaded source images)
+  const activeMessages = activeConversation?.messages || [];
+  const workspaceArtifacts = useMemo<WorkspaceArtifactItem[]>(() => {
+    const items: WorkspaceArtifactItem[] = [];
+    const seen = new Set<string>();
+    for (const msg of activeMessages) {
+      if (msg.role !== 'assistant' || !msg.contentBlocks) continue;
+      msg.contentBlocks.forEach((block, bIdx) => {
+        if (block.type === 'image' && block.image) {
+          const key = `img:${block.image.id || block.image.url}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          items.push({ kind: 'image', id: `${msg.id}-img-${bIdx}`, messageId: msg.id, image: block.image });
+        } else if (block.type === 'chart' && block.chart) {
+          const key = `chart:${block.chart.title}:${block.chart.type}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          items.push({ kind: 'chart', id: `${msg.id}-chart-${bIdx}`, messageId: msg.id, chart: block.chart });
+        }
+      });
+    }
+    return items;
+  }, [activeMessages]);
+
   // ==========================================
   // 0. HIDDEN MODE
   // ==========================================
@@ -1297,7 +1661,7 @@ export function WorkspaceAI({
   // ==========================================
   // 3. DOCKED / FULL-WIDTH MODE
   // ==========================================
-  const messages = activeConversation?.messages || [];
+  const messages = activeMessages;
   const hasMessages = messages.length > 0;
 
   return (
@@ -1325,6 +1689,7 @@ export function WorkspaceAI({
         ref={fileInputRef}
         type="file"
         multiple
+        accept=".pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.xlsm,.ods,.csv,.tsv,.ppt,.pptx,.ppsx,.odp,.txt,.md,.markdown,.html,.htm,.json,.jsonl,.xml,.yaml,.yml,.toml,.ipynb,.epub,.eml,.tex,.log,.sql,.py,.js,.jsx,.ts,.tsx,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.css,.scss,image/*"
         onChange={handleFileInputChange}
         className="hidden"
       />
@@ -1339,11 +1704,20 @@ export function WorkspaceAI({
         onDeleteConversation={handleDeleteConversation}
         attachedSourcesCount={activeSources.length}
         sourcesOpen={sourcesOpen}
-        onToggleSources={() => setSourcesOpen(!sourcesOpen)}
+        onToggleSources={() => {
+          setSourcesOpen((v) => !v);
+          setArtifactsOpen(false);
+        }}
+        artifactsCount={workspaceArtifacts.length}
+        artifactsOpen={artifactsOpen}
+        onToggleArtifacts={() => {
+          setArtifactsOpen((v) => !v);
+          setSourcesOpen(false);
+        }}
         onMinimize={() => updateAiPanelState(workspaceId, { mode: 'minimized' })}
       />
 
-      {/* Sources Side Panel (Direct child of root container, flush below ChatHeader) */}
+      {/* Sources Side Panel (Floating right drawer, flush below ChatHeader) */}
       <SourcesPanel
         isOpen={sourcesOpen}
         onClose={() => setSourcesOpen(false)}
@@ -1351,8 +1725,39 @@ export function WorkspaceAI({
         onRemoveSource={(id) => removeDocumentSource(workspaceId, id)}
       />
 
+      {/* Artifacts & Media Side Panel (AI-generated images & charts only) */}
+      <ArtifactsPanel
+        isOpen={artifactsOpen}
+        onClose={() => setArtifactsOpen(false)}
+        artifacts={workspaceArtifacts}
+        onInsertImageIntoDoc={documentFormat === 'doc' ? handleInsertGeneratedImageIntoDoc : undefined}
+      />
+
       {/* Main Conversation Body */}
       <div className="flex-1 flex flex-col overflow-hidden relative">
+        {/* Smooth Gemini-inspired ambient radial blue glow for new empty conversations */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 overflow-hidden transition-all duration-700 ease-out will-change-[opacity,transform] ${
+            hasMessages ? 'opacity-0 scale-95' : 'opacity-100 scale-100'
+          }`}
+        >
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(ellipse 78% 58% at 50% 42%, rgba(37, 99, 235, 0.22) 0%, rgba(29, 78, 216, 0.10) 44%, rgba(15, 23, 42, 0) 76%)',
+            }}
+          />
+          <div
+            className="absolute -bottom-16 left-1/2 -translate-x-1/2 h-56 w-[88%] rounded-full blur-3xl opacity-45"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(59, 130, 246, 0.22) 0%, rgba(30, 58, 138, 0.08) 55%, transparent 80%)',
+            }}
+          />
+        </div>
+
         {!hasMessages ? (
           <ChatEmptyState onSelectPrompt={(prompt) => handleSendMessage(prompt)} />
         ) : (
@@ -1361,9 +1766,13 @@ export function WorkspaceAI({
             conversationId={activeConversation?.id}
             isGenerating={isGenerating}
             streamingMessageId={streamingMessageId}
+            editingMessageId={editingMessageId}
+            onStartEditMessage={handleStartEditMessage}
             onRegenerate={handleRegenerate}
+            onUndoResponse={handleUndoLatestResponse}
             onEditMessage={handleEditMessage}
             onRetry={handleRetry}
+            onInsertImageIntoDoc={documentFormat === 'doc' ? handleInsertGeneratedImageIntoDoc : undefined}
             messagesEndRef={messagesEndRef}
           />
         )}
@@ -1376,11 +1785,22 @@ export function WorkspaceAI({
         onSend={() => handleSendMessage()}
         onStop={handleStopGeneration}
         isGenerating={isGenerating}
+        isEditingMessage={Boolean(editingMessageId)}
+        onCancelEditMessage={handleCancelEditMessage}
         attachments={composerAttachments}
         onRemoveAttachment={handleRemoveAttachment}
         onTriggerFileUpload={handleTriggerFileUpload}
         onAddUrlSource={handleAddUrlSource}
-        enabledTools={enabledTools}
+        isUploadingFiles={isUploadingFiles}
+        uploadError={uploadError}
+        onDismissUploadError={() => setUploadError(null)}
+        onDropFiles={uploadAttachmentFiles}
+        enabledTools={effectiveEnabledTools}
+        toolAvailability={{
+          internetSearch: isSearchConfigured,
+          imageGeneration: isImageGenConfigured,
+          chartsAndData: true,
+        }}
         onToggleTool={handleToggleTool}
         currentProviderId={convProviderId}
         currentModelId={convModelId}

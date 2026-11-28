@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { type Editor, EditorContent } from '@tiptap/react';
-import { canJoin, canSplit } from '@tiptap/pm/transform';
+import { canJoin } from '@tiptap/pm/transform';
 import { PageDimensions } from '../utils/pageMetrics';
 import {
   AlignLeft,
@@ -332,10 +332,13 @@ export function PaginatedCanvas({
         for (let idx = 0; idx < topNodes.length - 1; idx++) {
           const cur = topNodes[idx];
           const next = topNodes[idx + 1];
+          const sameSharedId =
+            Boolean(cur.node.attrs?.tableId) &&
+            cur.node.attrs.tableId === next.node.attrs?.tableId;
           if (
             cur.node.type === tblType &&
             next.node.type === tblType &&
-            next.node.attrs?.isContinuation
+            (next.node.attrs?.isContinuation || sameSharedId)
           ) {
             joinPositions.push(next.pos);
           }
@@ -424,15 +427,53 @@ export function PaginatedCanvas({
           const isHeading = /^H[1-6]$/.test(el.tagName);
           const isHr = el.tagName === 'HR';
 
-          // Word "Keep with next" for Headings and Horizontal Rules: if heading/hr + minimal 48px of next block doesn't fit, push to next page
+          // Word "Keep with next" for Headings and Horizontal Rules: if heading/hr + minimal room for next block doesn't fit, push to next page.
+          // Also covers the case where the heading fits but the next block is so tall that it will independently be pushed to the next page,
+          // which would orphan the heading on the current page (like a chapter heading left on the previous page from its first image/paragraph).
           let headingKeepWithNextOverflow = false;
           if ((isHeading || isHr) && i + 1 < units.length && elTop > pagePrintableStart + 24) {
             const nextEl = units[i + 1];
             const isNextBreak =
               nextEl.classList.contains('docium-page-break') ||
               nextEl.getAttribute('data-type') === 'page-break';
-            if (!isNextBreak && elBottom + 48 > pagePrintableEnd) {
-              headingKeepWithNextOverflow = true;
+            const pmNext = domToPmNode.get(nextEl);
+            const nextIsTable = pmNext?.node?.type?.name === 'table';
+            const nextTableFirstRowHasTh = nextIsTable && Boolean(nextEl.querySelector('tr th'));
+            const minFollowingRoom = nextIsTable
+              ? pmNext?.node?.attrs?.breakAcrossPages === false
+                ? 48
+                : nextTableFirstRowHasTh
+                ? 72
+                : 44
+              : 48;
+            if (!isNextBreak) {
+              if (elBottom + minFollowingRoom > pagePrintableEnd) {
+                // Heading + minimum gap doesn't fit on the current page — push heading forward.
+                headingKeepWithNextOverflow = true;
+              } else {
+                // Heading fits on this page but check if the next element will be independently pushed
+                // to the next page (i.e., it overflows pagePrintableEnd on its own). If so, pulling the
+                // heading with it avoids an orphaned heading at the bottom of the page.
+                const { top: nextElTop, bottom: nextElBottom } = measureRelativeBox(nextEl);
+                // The next element would be pushed if it starts on the current page but overflows
+                const nextIsOnCurrentPage = nextElTop < pagePrintableEnd;
+                const nextIsImage = nextEl.tagName === 'IMG' || Boolean(nextEl.querySelector('img'));
+                // For images and blocks that overflow, check if they exceed the page bottom enough that
+                // they'll be pushed. But only push the heading if the heading is the DIRECT predecessor
+                // (there's no other content between them that could act as a natural separator).
+                if (nextIsOnCurrentPage && nextElBottom > pagePrintableEnd + 4) {
+                  // The next block will overflow and be pushed. Push the heading with it.
+                  // Exception: if next block is a table that can split across pages, don't push heading
+                  // (the table will split and the heading naturally stays near the first rows).
+                  const nextCanSplit =
+                    nextIsTable &&
+                    pmNext?.node?.attrs?.breakAcrossPages !== false &&
+                    pmNext?.node?.childCount >= 2;
+                  if (!nextCanSplit) {
+                    headingKeepWithNextOverflow = true;
+                  }
+                }
+              }
             }
           }
 
@@ -442,9 +483,21 @@ export function PaginatedCanvas({
             const pmInfo = domToPmNode.get(el);
 
             // A. TABLE ROW BOUNDARY SPLIT (Word / Google Docs multi-page table flow; reversibly rejoined at pass start)
-            if (allowSplit && pmInfo && pmInfo.node.type.name === 'table' && tableType && pmInfo.node.childCount >= 2) {
-              const trElements = Array.from(el.querySelectorAll('tr')) as HTMLElement[];
+            const tableBreakAllowed = pmInfo?.node?.attrs?.breakAcrossPages !== false;
+            if (
+              allowSplit &&
+              tableBreakAllowed &&
+              pmInfo &&
+              pmInfo.node.type.name === 'table' &&
+              tableType &&
+              pmInfo.node.childCount >= 2
+            ) {
+              const tblEl = el.tagName === 'TABLE' ? el : (el.querySelector('table') as HTMLElement | null);
+              const trElements = tblEl
+                ? (Array.from(tblEl.querySelectorAll(':scope > tbody > tr, :scope > thead > tr, :scope > tr')) as HTMLElement[])
+                : [];
               if (trElements.length === pmInfo.node.childCount && elTop < pagePrintableEnd - 44) {
+                const firstRowHasHeader = Boolean(trElements[0]?.querySelector('th'));
                 let splitRowIndex = -1;
                 for (let rIdx = 0; rIdx < trElements.length; rIdx++) {
                   const { bottom: rowBottom } = measureRelativeBox(trElements[rIdx]);
@@ -454,7 +507,32 @@ export function PaginatedCanvas({
                   }
                 }
 
-                if (splitRowIndex >= 1 && splitRowIndex < trElements.length) {
+                // Prevent orphan header-only row alone at the bottom of a page (match Word behavior)
+                const minKeepRows = firstRowHasHeader ? 2 : 1;
+
+                // Never split across a vertical rowspan cell boundary
+                const rowBoundaryCrossesSpan = (candidateRowIdx: number): boolean => {
+                  let rCursor = 0;
+                  let crosses = false;
+                  pmInfo.node.forEach((rowNode: any) => {
+                    if (rCursor < candidateRowIdx) {
+                      rowNode.forEach((cellNode: any) => {
+                        const rs = Math.max(1, Number(cellNode.attrs?.rowspan || 1));
+                        if (rCursor + rs > candidateRowIdx) {
+                          crosses = true;
+                        }
+                      });
+                    }
+                    rCursor++;
+                  });
+                  return crosses;
+                };
+
+                while (splitRowIndex >= minKeepRows && rowBoundaryCrossesSpan(splitRowIndex)) {
+                  splitRowIndex--;
+                }
+
+                if (splitRowIndex >= minKeepRows && splitRowIndex < trElements.length) {
                   let rowBoundaryOffset = 1;
                   let rCursor = 0;
                   pmInfo.node.forEach((r: any) => {
@@ -464,25 +542,41 @@ export function PaginatedCanvas({
                     rCursor++;
                   });
                   const rowBoundaryPos = pmInfo.offset + rowBoundaryOffset;
+                  const sharedTableId =
+                    pmInfo.node.attrs?.tableId ||
+                    `tbl-${pmInfo.offset}-${pmInfo.node.childCount}`;
                   const t2Attrs = {
                     ...pmInfo.node.attrs,
+                    tableId: sharedTableId,
                     ...(tableType.spec.attrs?.isContinuation ? { isContinuation: true } : {}),
                   };
                   const splitTypes = [{ type: tableType, attrs: t2Attrs }];
-                  if (canSplit(editor.state.doc, rowBoundaryPos, 1, splitTypes)) {
+                  // CustomTable extends ProseMirror Table (isolating: true), which causes canSplit(..., 1)
+                  // to return false even though Transform.split(pos, 1, splitTypes) splits cleanly between rows.
+                  if (
+                    rowBoundaryPos > pmInfo.offset + 1 &&
+                    rowBoundaryPos < pmInfo.offset + pmInfo.node.nodeSize - 1
+                  ) {
                     isSplittingRef.current = true;
                     try {
                       pmDomObserver?.start?.();
-                      const tr = editor.state.tr
-                        .split(rowBoundaryPos, 1, splitTypes)
-                        .setMeta('addToHistory', false);
+                      const tr = editor.state.tr;
+                      if (!pmInfo.node.attrs?.tableId) {
+                        tr.setNodeMarkup(pmInfo.offset, undefined, {
+                          ...pmInfo.node.attrs,
+                          tableId: sharedTableId,
+                        });
+                      }
+                      tr.split(rowBoundaryPos, 1, splitTypes).setMeta('addToHistory', false);
                       editor.view.dispatch(tr);
+                      splitDispatchedInPass = true;
+                    } catch {
+                      // Fall back safely to pushing the table if schema rejects split
                     } finally {
                       pmDomObserver?.stop?.();
                       isSplittingRef.current = false;
                     }
-                    splitDispatchedInPass = true;
-                    break;
+                    if (splitDispatchedInPass) break;
                   }
                 }
               }
@@ -557,9 +651,14 @@ export function PaginatedCanvas({
 
     schedulePagination();
 
+    const onDocTransaction = ({ transaction }: { transaction: any }) => {
+      if (transaction?.docChanged) {
+        schedulePagination();
+      }
+    };
+
     editor.on('update', schedulePagination);
-    editor.on('transaction', schedulePagination);
-    editor.on('selectionUpdate', schedulePagination);
+    editor.on('transaction', onDocTransaction);
 
     const resizeObserver = new ResizeObserver(() => {
       schedulePagination();
@@ -585,11 +684,17 @@ export function PaginatedCanvas({
       attributeFilter: ['style', 'class'],
     });
 
+    const wrapperEl = contentWrapperRef.current;
+    const handleImageLoad = () => {
+      schedulePagination();
+    };
+    wrapperEl?.addEventListener('load', handleImageLoad, true);
+
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      wrapperEl?.removeEventListener('load', handleImageLoad, true);
       editor.off('update', schedulePagination);
-      editor.off('transaction', schedulePagination);
-      editor.off('selectionUpdate', schedulePagination);
+      editor.off('transaction', onDocTransaction);
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       mutationObserverRef.current = null;
@@ -1459,12 +1564,18 @@ export function PaginatedCanvas({
               <div
                 ref={contentWrapperRef}
                 style={{
+                  width: `${widthPx}px`,
+                  maxWidth: '100%',
+                  boxSizing: 'border-box',
                   paddingTop: `${headerHeightPx}px`,
                   paddingBottom: `${footerHeightPx}px`,
                   paddingLeft: `${marginsPx.left}px`,
                   paddingRight: `${marginsPx.right}px`,
                   minHeight: `${totalPaginatedHeightPx}px`,
                   color: '#171c19',
+                  ['--docium-max-page-height' as string]: isPaginatedView
+                    ? `${Math.max(200, Math.round(pageContentHeightPx - 16))}px`
+                    : 'none',
                   ...columnStyle,
                 }}
                 className="relative docium-paper-content"
@@ -1553,44 +1664,47 @@ export function PaginatedCanvas({
               </div>
             </div>
           ) : (
-            <div
-              id="docium-page-1"
-              style={{
-                width: `${widthPx}px`,
-                minHeight: '1000px',
-                backgroundColor: effectivePaperBg,
-              }}
-              className="page-sheet docium-paper-sheet border border-[#d4d8d2] rounded-[2px] shadow-md flex flex-col justify-between overflow-hidden relative"
-            >
-              {watermarkText && watermarkText.trim() && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none overflow-hidden">
-                  <span
-                    style={{
-                      transform: 'rotate(-38deg)',
-                      fontSize: '64pt',
-                      fontWeight: 800,
-                      letterSpacing: '0.12em',
-                      color: 'rgba(36, 92, 69, 0.085)',
-                      whiteSpace: 'nowrap',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {watermarkText}
-                  </span>
-                </div>
-              )}
-              <div data-print-header="1">{renderHeaderArea(1)}</div>
-
               <div
-                ref={contentWrapperRef}
+                id="docium-page-1"
                 style={{
-                  paddingLeft: `${marginsPx.left}px`,
-                  paddingRight: `${marginsPx.right}px`,
-                  color: '#171c19',
-                  ...columnStyle,
+                  width: `${widthPx}px`,
+                  minHeight: '1000px',
+                  backgroundColor: effectivePaperBg,
                 }}
-                className="flex-1 docium-paper-content relative"
+                className="page-sheet docium-paper-sheet ring-1 ring-[#d4d8d2] rounded-[2px] shadow-md flex flex-col justify-between overflow-hidden relative"
               >
+                {watermarkText && watermarkText.trim() && (
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none overflow-hidden">
+                    <span
+                      style={{
+                        transform: 'rotate(-38deg)',
+                        fontSize: '64pt',
+                        fontWeight: 800,
+                        letterSpacing: '0.12em',
+                        color: 'rgba(36, 92, 69, 0.085)',
+                        whiteSpace: 'nowrap',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      {watermarkText}
+                    </span>
+                  </div>
+                )}
+                <div data-print-header="1">{renderHeaderArea(1)}</div>
+
+                <div
+                  ref={contentWrapperRef}
+                  style={{
+                    width: `${widthPx}px`,
+                    maxWidth: '100%',
+                    boxSizing: 'border-box',
+                    paddingLeft: `${marginsPx.left}px`,
+                    paddingRight: `${marginsPx.right}px`,
+                    color: '#171c19',
+                    ...columnStyle,
+                  }}
+                  className="flex-1 docium-paper-content relative"
+                >
                 <EditorContent editor={editor} />
               </div>
 

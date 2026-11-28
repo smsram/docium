@@ -323,6 +323,27 @@ export function EditorToolbar({ editor, onInsertPageBreak }: EditorToolbarProps)
             </button>
             <button
               onClick={() => {
+                const allowBreak = editor.getAttributes('table')?.breakAcrossPages !== false;
+                editor.chain().focus().setTableBreakAcrossPages(!allowBreak).run();
+                setShowTableMenu(false);
+              }}
+              disabled={!editor.isActive('table')}
+              className="flex w-full items-center justify-between px-2 py-1.5 rounded hover:bg-[var(--accent)] disabled:opacity-40 text-left"
+              title="Allow table rows to break across page boundaries"
+            >
+              <span className="flex items-center gap-1.5">
+                <SplitSquareVertical className="h-3.5 w-3.5 opacity-75" />
+                <span>Break Across Pages</span>
+              </span>
+              {editor.isActive('table') && (
+                <span className="text-[10px] font-semibold text-[var(--primary)]">
+                  {editor.getAttributes('table')?.breakAcrossPages !== false ? 'On' : 'Off'}
+                </span>
+              )}
+            </button>
+            <div className="my-1 border-t border-[var(--border)]" />
+            <button
+              onClick={() => {
                 editor.chain().focus().deleteTable().run();
                 setShowTableMenu(false);
               }}

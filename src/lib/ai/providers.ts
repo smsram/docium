@@ -377,7 +377,7 @@ export const PROVIDER_CATALOG: ProviderCatalogItem[] = [
         id: '@cf/qwen/qwen3.8-27b',
         name: 'Qwen 3.8 27B',
         capabilities: {
-          contextWindow: '32k tokens',
+          contextWindow: '262k tokens',
           supportsVision: true,
           supportsTools: true,
           supportsStreaming: true,

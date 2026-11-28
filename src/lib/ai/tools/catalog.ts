@@ -18,7 +18,7 @@ import { NormalizedToolDefinition } from '../adapters/base';
 import { searchRelevantChunks, calculateKeywordScore } from '../embeddings';
 import { editorRegistry } from '@/lib/editor/editorRegistry';
 import { searchProseMirrorDoc, findSectionByHeading } from '@/lib/editor/documentSearch';
-import { validateActionAgainstActiveDoc } from '@/lib/editor/shadowDocEngine';
+import { validateActionAgainstActiveDoc, extractLogicalHtmlTables } from '@/lib/editor/shadowDocEngine';
 import { SUPPORTED_FONT_FAMILIES, SUPPORTED_FONT_SIZES } from '@/lib/editor/capabilityRegistry';
 import { useWorkspaceStore } from '@/lib/store';
 import { assertWorkspaceBoundary, WorkspaceSecurityViolationError } from '../security/workspaceBoundary';
@@ -27,6 +27,11 @@ import { getOriginalFile } from '@/lib/storage/sourceStorage';
 import { executeVisionInspection, VisionImageInput } from '../vision/visionRunner';
 import { normalizeBase64DataUrl } from '../adapters/cloudflare';
 import { extractPdfDocument, renderPdfPageToImage, isPdfBuffer } from '../pdf/pdfService';
+import {
+  querySpreadsheetBuffer,
+  parsePresentationBuffer,
+  renderPresentationSlideAsImage,
+} from '../ingestion/officeParser';
 import { inspectSourceStyles } from '../styles/styleInspector';
 import { hydrateWorkspaceIndexes } from '../serverIndexBridge';
 
@@ -651,6 +656,14 @@ export const readSourceContentTool: ToolCatalogEntry = {
         type: 'number',
         description: 'Optional inclusive end page number for reading multiple consecutive PDF pages (max 8 pages).',
       },
+      slide: {
+        type: 'number',
+        description: 'Optional 1-based slide number for PPTX/PPT/ODP presentations.',
+      },
+      sheet: {
+        type: 'string',
+        description: 'Optional sheet/tab name for XLSX/XLS/ODS/CSV spreadsheets.',
+      },
       section: {
         type: 'string',
         description: 'Optional section heading or topic to read.',
@@ -760,6 +773,64 @@ export const readSourceContentTool: ToolCatalogEntry = {
       }
     }
 
+    // 2. Native Spreadsheet & Presentation targeted reading when stored binary exists
+    if (stored && stored.buffer) {
+      const lowerName = (stored.filename || '').toLowerCase();
+      if (/\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(lowerName)) {
+        const sheetRes = await querySpreadsheetBuffer(stored.buffer, stored.filename, {
+          sheetName: typeof args.sheet === 'string' ? args.sheet : typeof args.section === 'string' ? args.section : undefined,
+        });
+        if (sheetRes.success) {
+          return {
+            success: true,
+            data: {
+              sourceId: stored.sourceId,
+              title: stored.filename,
+              sheets: sheetRes.sheets,
+              selectedSheet: sheetRes.selectedSheet,
+              range: sheetRes.range,
+              text: sheetRes.markdownPreview || '',
+            },
+            activitySummary: `Read sheet "${sheetRes.selectedSheet || 'Sheet1'}" from "${stored.filename}"`,
+          };
+        }
+      } else if (/\.(pptx?|pptm|ppsx|odp)$/i.test(lowerName)) {
+        const pres = await parsePresentationBuffer(stored.buffer, stored.filename);
+        const slideNum = typeof args.slide === 'number' ? args.slide : typeof args.page === 'number' ? args.page : undefined;
+        if (typeof slideNum === 'number') {
+          const sl = pres.slides[Math.max(0, Math.min(slideNum - 1, pres.slides.length - 1))];
+          return {
+            success: true,
+            data: {
+              sourceId: stored.sourceId,
+              title: stored.filename,
+              slideNumber: sl.slideNumber,
+              totalSlides: pres.slides.length,
+              visualSlides: pres.visualSlides,
+              text: sl.textLines.join('\n'),
+              tables: sl.tables,
+              notes: sl.notes,
+              needsVisualInspection: sl.needsVisualInspection,
+            },
+            activitySummary: `Read Slide ${sl.slideNumber} of "${stored.filename}"`,
+          };
+        }
+        const maxChars = args.fullContent === true ? pres.extractedText.length : Math.min(Number(args.maxCharacters || 3500), 8000);
+        return {
+          success: true,
+          data: {
+            sourceId: stored.sourceId,
+            title: stored.filename,
+            totalSlides: pres.slides.length,
+            visualSlides: pres.visualSlides,
+            text: pres.extractedText.slice(0, maxChars),
+            isTruncated: pres.extractedText.length > maxChars,
+          },
+          activitySummary: `Read presentation "${stored.filename}" (${pres.slides.length} slides)`,
+        };
+      }
+    }
+
     let fullText = source?.extractedText || source?.snippet || '';
 
     if (!fullText) {
@@ -780,22 +851,22 @@ export const readSourceContentTool: ToolCatalogEntry = {
 
     let contentToReturn = fullText;
 
-    if (typeof args.page === 'number') {
-      const dashTag = `--- Page ${args.page} ---`;
-      const bracketTag = `[Page ${args.page}]`;
-      const pageIdx = fullText.indexOf(dashTag) !== -1 ? fullText.indexOf(dashTag) : fullText.indexOf(bracketTag);
-      if (pageIdx !== -1) {
-        contentToReturn = fullText.slice(pageIdx, pageIdx + maxChars);
-      } else {
-        contentToReturn = fullText.slice(0, maxChars);
-      }
-    } else if (typeof args.section === 'string') {
-      const secIdx = fullText.toLowerCase().indexOf(args.section.toLowerCase());
-      if (secIdx !== -1) {
-        contentToReturn = fullText.slice(secIdx, secIdx + maxChars);
-      } else {
-        contentToReturn = fullText.slice(0, maxChars);
-      }
+    if (typeof args.slide === 'number' || typeof args.page === 'number') {
+      const n = typeof args.slide === 'number' ? args.slide : (args.page as number);
+      const slideTag = `--- Slide ${n}`;
+      const dashTag = `--- Page ${n} ---`;
+      const bracketTag = `[Page ${n}]`;
+      const pageIdx =
+        fullText.indexOf(slideTag) !== -1
+          ? fullText.indexOf(slideTag)
+          : fullText.indexOf(dashTag) !== -1
+          ? fullText.indexOf(dashTag)
+          : fullText.indexOf(bracketTag);
+      contentToReturn = pageIdx !== -1 ? fullText.slice(pageIdx, pageIdx + maxChars) : fullText.slice(0, maxChars);
+    } else if (typeof args.sheet === 'string' || typeof args.section === 'string') {
+      const q = (typeof args.sheet === 'string' ? args.sheet : (args.section as string)).toLowerCase();
+      const secIdx = fullText.toLowerCase().indexOf(q);
+      contentToReturn = secIdx !== -1 ? fullText.slice(secIdx, secIdx + maxChars) : fullText.slice(0, maxChars);
     } else {
       contentToReturn = fullText.slice(0, maxChars);
     }
@@ -860,11 +931,15 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
       },
       page: {
         type: 'number',
-        description: 'Optional page number for embedded page figure.',
+        description: 'Optional 1-based PDF page number (or slide number) to render and inspect as an image.',
+      },
+      slide: {
+        type: 'number',
+        description: 'Optional 1-based slide number for PPTX/PPT/ODP presentations to render and inspect as an image.',
       },
       prompt: {
         type: 'string',
-        description: 'What to visually inspect, read, transcribe, or analyze from the image.',
+        description: 'What to visually inspect, read, transcribe, or analyze from the image or slide.',
       },
     },
     required: ['sourceId'],
@@ -881,12 +956,17 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
     }
 
     if (targets.length === 0) {
-      // Fallback: If exactly 1 image source is attached or uploaded, resolve to it automatically
+      // Fallback: auto-resolve single image or single presentation/PDF if slide/page specified
       const singleImageSource = (context.attachedSources || []).find(
         (s) => s.type === 'image' || s.mimeType?.startsWith('image/') || s.title.match(/\.(jpe?g|png|webp|gif|svg)$/i)
       );
       if (singleImageSource) {
         targets.push(singleImageSource.id);
+      } else if (typeof args.slide === 'number') {
+        const singlePres = (context.attachedSources || []).find(
+          (s) => s.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(s.title)
+        );
+        if (singlePres) targets.push(singlePres.id);
       } else {
         const singleAttachment = (context.attachments || []).find(
           (a) => a.type?.startsWith('image/') || a.name.match(/\.(jpe?g|png|webp|gif|svg)$/i)
@@ -914,6 +994,32 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
       // 1. Try server-side sourceStorage (actual original uncorrupted binary)
       const storedFile = getOriginalFile(context.workspaceId, target);
       if (storedFile && storedFile.buffer && storedFile.buffer.length > 0) {
+        if (/\.(pptx?|pptm|ppsx|odp)$/i.test(storedFile.filename)) {
+          const slideNum =
+            typeof args.slide === 'number' && args.slide > 0
+              ? Math.floor(args.slide)
+              : typeof args.page === 'number' && args.page > 0
+              ? Math.floor(args.page)
+              : 1;
+          const rendered = await renderPresentationSlideAsImage(storedFile.buffer, storedFile.filename, slideNum);
+          if (!rendered.success) {
+            return {
+              success: false,
+              errorCategory: 'PROVIDER_IMAGE_INPUT_REJECTED',
+              error: `Slide rendering failed for "${storedFile.filename}" (Slide ${slideNum}): ${rendered.error}`,
+              activitySummary: `Failed to render slide ${slideNum}`,
+            };
+          }
+          resolvedImages.push({
+            sourceId: `${storedFile.sourceId}:slide-${slideNum}`,
+            filename: `${storedFile.filename} (Slide ${slideNum} of ${rendered.totalSlides})`,
+            mimeType: rendered.mimeType,
+            dataUrl: rendered.dataUrl,
+            byteLength: rendered.byteLength,
+          });
+          continue;
+        }
+
         if (isPdfBuffer(storedFile.buffer) || storedFile.mimeType === 'application/pdf') {
           const pageNum = typeof args.page === 'number' && args.page > 0 ? args.page : 1;
           const rendered = await renderPdfPageToImage(storedFile.buffer, pageNum, { format: 'jpeg', scale: 1.25 });
@@ -968,6 +1074,35 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
         ) || (isGenericKeyword && imageSources.length === 1 ? imageSources[0] : undefined);
 
       if (source) {
+        if (source.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(source.title)) {
+          const presStored = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, source.title);
+          if (presStored && presStored.buffer && presStored.buffer.length > 0) {
+            const slideNum =
+              typeof args.slide === 'number' && args.slide > 0
+                ? Math.floor(args.slide)
+                : typeof args.page === 'number' && args.page > 0
+                ? Math.floor(args.page)
+                : 1;
+            const rendered = await renderPresentationSlideAsImage(presStored.buffer, presStored.filename, slideNum);
+            if (!rendered.success) {
+              return {
+                success: false,
+                errorCategory: 'PROVIDER_IMAGE_INPUT_REJECTED',
+                error: `Slide rendering failed for "${source.title}" (Slide ${slideNum}): ${rendered.error}`,
+                activitySummary: `Failed to render slide ${slideNum}`,
+              };
+            }
+            resolvedImages.push({
+              sourceId: `${source.id}:slide-${slideNum}`,
+              filename: `${source.title} (Slide ${slideNum} of ${rendered.totalSlides})`,
+              mimeType: rendered.mimeType,
+              dataUrl: rendered.dataUrl,
+              byteLength: rendered.byteLength,
+            });
+            continue;
+          }
+        }
+
         if (source.type === 'pdf' || source.mimeType === 'application/pdf' || source.title.toLowerCase().endsWith('.pdf')) {
           const pdfStored = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, source.title);
           if (pdfStored && pdfStored.buffer && isPdfBuffer(pdfStored.buffer)) {
@@ -1417,6 +1552,72 @@ export const getDocumentStructureTool: ToolCatalogEntry = {
       return { success: false, error: 'No active document loaded in workspace.' };
     }
 
+    const html = doc.content || '';
+    const images: Array<{ index: number; elementType: 'image' | 'chart' | 'diagram'; label: string; width?: number; height?: number; alignment?: string }> = [];
+    let imgIdx = 0;
+    for (const m of html.matchAll(/<img\b([^>]*)>/gi)) {
+      const attrs = m[1] || '';
+      const isDiag = /data-diagram=/i.test(attrs);
+      const isChart = /data-chart=/i.test(attrs);
+      const wMatch = attrs.match(/\bwidth=["']?(\d+(?:\.\d+)?)/i) || attrs.match(/width:\s*(\d+(?:\.\d+)?)px/i);
+      const hMatch = attrs.match(/\bheight=["']?(\d+(?:\.\d+)?)/i) || attrs.match(/height:\s*(\d+(?:\.\d+)?)px/i);
+      const alignMatch = attrs.match(/\balignment=["']([^"']+)["']/i);
+      const alt = attrs.match(/\balt=["']([^"']*)["']/i)?.[1] || attrs.match(/\btitle=["']([^"']*)["']/i)?.[1] || '';
+      images.push({
+        index: imgIdx++,
+        elementType: isDiag ? 'diagram' : isChart ? 'chart' : 'image',
+        label: alt || `${isDiag ? 'Diagram' : isChart ? 'Chart' : 'Image'} #${imgIdx}`,
+        width: wMatch ? Number(wMatch[1]) : undefined,
+        height: hMatch ? Number(hMatch[1]) : undefined,
+        alignment: alignMatch?.[1],
+      });
+    }
+
+    const shapes: Array<{ index: number; elementType: 'shape'; shapeType: string; width?: number; height?: number; alignment?: string; label: string }> = [];
+    let shapeIdx = 0;
+    for (const m of html.matchAll(/<div\b([^>]*data-type=["']docium-shape["'][^>]*)>/gi)) {
+      const attrs = m[1] || '';
+      const shapeType = attrs.match(/\b(?:data-shape-type|shapetype)=["']([^"']+)["']/i)?.[1] || 'rectangle';
+      const wMatch = attrs.match(/\bwidth=["']?(\d+(?:\.\d+)?)/i);
+      const hMatch = attrs.match(/\bheight=["']?(\d+(?:\.\d+)?)/i);
+      const alignMatch = attrs.match(/\balignment=["']([^"']+)["']/i);
+      const label = attrs.match(/\b(?:data-text|text)=["']([^"']*)["']/i)?.[1] || shapeType;
+      shapes.push({
+        index: shapeIdx++,
+        elementType: 'shape',
+        shapeType,
+        width: wMatch ? Number(wMatch[1]) : undefined,
+        height: hMatch ? Number(hMatch[1]) : undefined,
+        alignment: alignMatch?.[1],
+        label,
+      });
+    }
+
+    const textBoxes: Array<{ index: number; elementType: 'textBox'; width?: number; minHeight?: number; alignment?: string }> = [];
+    let tbIdx = 0;
+    for (const m of html.matchAll(/<div\b([^>]*data-type=["']docium-textbox["'][^>]*)>/gi)) {
+      const attrs = m[1] || '';
+      const wMatch = attrs.match(/\bwidth=["']?(\d+(?:\.\d+)?)/i);
+      const hMatch = attrs.match(/\bminheight=["']?(\d+(?:\.\d+)?)/i);
+      const alignMatch = attrs.match(/\balignment=["']([^"']+)["']/i);
+      textBoxes.push({
+        index: tbIdx++,
+        elementType: 'textBox',
+        width: wMatch ? Number(wMatch[1]) : undefined,
+        minHeight: hMatch ? Number(hMatch[1]) : undefined,
+        alignment: alignMatch?.[1],
+      });
+    }
+
+    const logicalTables = extractLogicalHtmlTables(html);
+    const tableCount = logicalTables.length;
+    const explicitBreakCount = (html.match(/data-type=["']page-break["']|docium-page-break/gi) || []).length;
+    const estimatedPages = Math.max(
+      doc.estimatedPages || 1,
+      explicitBreakCount + 1,
+      Math.ceil((doc.wordCount || 0) / 350)
+    );
+
     return {
       success: true,
       data: {
@@ -1425,12 +1626,27 @@ export const getDocumentStructureTool: ToolCatalogEntry = {
         headings: doc.headings || [],
         wordCount: doc.wordCount ?? 0,
         characterCount: doc.characterCount ?? 0,
+        estimatedPages,
         pageSize: doc.pageSize || 'A4',
         orientation: doc.orientation || 'portrait',
         columns: doc.columns || 1,
         editorMounted: doc.editorMounted !== false,
+        elementCounts: {
+          imagesAndVisuals: images.length,
+          shapes: shapes.length,
+          textBoxes: textBoxes.length,
+          tables: tableCount,
+        },
+        tables: logicalTables.slice(0, 30).map((t) => ({
+          tableIndex: t.logicalIndex,
+          tableId: t.tableId,
+          rowCount: t.rowCount,
+          colCount: t.colCount,
+          hasHeaderRow: t.hasHeaderRow,
+        })),
+        elements: [...images, ...shapes, ...textBoxes].slice(0, 40),
       },
-      activitySummary: `Inspected structure of "${doc.title || 'active document'}"`,
+      activitySummary: `Inspected structure of "${doc.title || 'active document'}" (~${estimatedPages} pages)`,
     };
   },
 };
@@ -1439,7 +1655,8 @@ export const readDocumentContentTool: ToolCatalogEntry = {
   id: 'read_document_content',
   name: 'read_document_content',
   label: 'Read Document Content',
-  description: 'Read specific content from the active document using page, heading, selection, or character budget.',
+  description:
+    'Read specific content from the active document on demand: by page number/range (scope="page"), heading section (scope="heading"), current selection (scope="selection"), end (scope="tail"), or custom character window (scope="full" + offset/maxCharacters).',
   category: 'document_inspection',
   workspace: ['doc'],
   risk: 'read_only',
@@ -1449,16 +1666,20 @@ export const readDocumentContentTool: ToolCatalogEntry = {
     properties: {
       scope: {
         type: 'string',
-        enum: ['full', 'selection', 'heading', 'page'],
-        description: 'Read scope: "full", "selection", "heading", or "page".',
+        enum: ['full', 'selection', 'heading', 'page', 'tail'],
+        description: 'Read scope: "page", "heading", "selection", "tail", or "full".',
       },
       heading: {
         type: 'string',
-        description: 'Heading title to read section under.',
+        description: 'Heading title to read section under (for scope="heading").',
       },
       page: {
         type: 'number',
-        description: 'Page number to read.',
+        description: '1-based start page number to read (for scope="page").',
+      },
+      endPage: {
+        type: 'number',
+        description: 'Optional 1-based end page number for reading a multi-page range (inclusive).',
       },
       offset: {
         type: 'number',
@@ -1474,7 +1695,7 @@ export const readDocumentContentTool: ToolCatalogEntry = {
     const doc = context.activeDocument;
     if (!doc) return { success: false, error: 'No active document loaded.' };
 
-    const scope = (args.scope as string) || 'full';
+    const scope = (args.scope as string) || (typeof args.page === 'number' ? 'page' : 'full');
     const maxChars = Math.min(Math.max(500, Number(args.maxCharacters || 12000)), 24000);
     const offset = Math.max(0, Number(args.offset || 0));
 
@@ -1511,6 +1732,96 @@ export const readDocumentContentTool: ToolCatalogEntry = {
         .trim();
 
     const fullText = liveEditor ? liveEditor.getText() : stripHtmlToText(doc.content || '');
+
+    if (scope === 'page') {
+      const startPage = Math.max(1, Math.floor(Number(args.page || 1)));
+      const endPage = Math.max(startPage, Math.floor(Number(args.endPage || startPage)));
+
+      // Split first on explicit page breaks if HTML is present, then subdivide large segments
+      // along paragraph/line boundaries (~2100 chars per standard page).
+      const CHARS_PER_PAGE = 2100;
+      const splitIntoCleanPages = (text: string, approxPerPage: number): string[] => {
+        if (!text.trim()) return [''];
+        const paragraphs = text.split(/\n+/);
+        const chunks: string[] = [];
+        let current = '';
+        for (const para of paragraphs) {
+          if (current && current.length + para.length + 1 > approxPerPage) {
+            chunks.push(current.trim());
+            current = para;
+          } else {
+            current = current ? `${current}\n${para}` : para;
+          }
+        }
+        if (current.trim()) chunks.push(current.trim());
+        return chunks.length > 0 ? chunks : [text];
+      };
+
+      let pages: string[] = [];
+      const rawHtml = doc.content || '';
+      const breakRegex = /<div\b[^>]*(?:data-type=["']page-break["']|class=["'][^"']*docium-page-break[^"']*["'])[^>]*>[\s\S]*?<\/div>|<hr\b[^>]*data-type=["']page-break["'][^>]*\/?>/gi;
+      if (rawHtml && breakRegex.test(rawHtml)) {
+        const htmlSegments = rawHtml.split(breakRegex);
+        for (const seg of htmlSegments) {
+          const segText = stripHtmlToText(seg);
+          const subPages = splitIntoCleanPages(segText, CHARS_PER_PAGE);
+          pages.push(...subPages);
+        }
+      } else {
+        const targetPageCount = doc.estimatedPages && doc.estimatedPages > 1 ? doc.estimatedPages : 0;
+        const approxPerPage =
+          targetPageCount > 1 && fullText.length > 200
+            ? Math.max(700, Math.ceil(fullText.length / targetPageCount))
+            : CHARS_PER_PAGE;
+        pages = splitIntoCleanPages(fullText, approxPerPage);
+      }
+
+      const totalPages = Math.max(1, pages.length);
+      if (startPage > totalPages) {
+        return {
+          success: true,
+          data: {
+            documentId: doc.id,
+            title: doc.title,
+            scope: 'page',
+            pageNumber: startPage,
+            endPageNumber: endPage,
+            totalPages,
+            text: '',
+            characterCount: 0,
+            isOutOfRange: true,
+          },
+          activitySummary: `Requested page ${startPage} exceeds estimated document length (${totalPages} pages)`,
+        };
+      }
+
+      const clampedEnd = Math.min(totalPages, endPage);
+      const selectedPagesText = pages
+        .slice(startPage - 1, clampedEnd)
+        .map((chunk, i) => (clampedEnd > startPage ? `--- Page ${startPage + i} ---\n${chunk}` : chunk))
+        .join('\n\n');
+      const finalSlice = selectedPagesText.slice(0, maxChars);
+
+      return {
+        success: true,
+        data: {
+          documentId: doc.id,
+          title: doc.title,
+          scope: 'page',
+          pageNumber: startPage,
+          endPageNumber: clampedEnd,
+          totalPages,
+          text: finalSlice,
+          characterCount: finalSlice.length,
+          totalSelectedLength: selectedPagesText.length,
+          isTruncated: selectedPagesText.length > maxChars,
+        },
+        activitySummary:
+          clampedEnd > startPage
+            ? `Read document pages ${startPage}-${clampedEnd} of ${totalPages} (${finalSlice.length} chars)`
+            : `Read document page ${startPage} of ${totalPages} (${finalSlice.length} chars)`,
+      };
+    }
 
     if (scope === 'heading' && args.heading) {
       const headingQuery = String(args.heading).trim().toLowerCase();
@@ -2652,6 +2963,39 @@ export const fillPdfFormPlannedTool: ToolCatalogEntry = {
 import { DOCUMENT_WORKSPACE_TOOLS, insertCodeBlockTool } from './documentWorkspaceTools';
 export * from './documentWorkspaceTools';
 import { readPdfPageTool, searchPdfContentTool } from './pdfTools';
+import { readSheetCellsTool } from './spreadsheetTools';
+import { SPREADSHEET_WORKSPACE_TOOLS } from './spreadsheetWorkspaceTools';
+import { readPresentationSlideTool } from './presentationTools';
+
+export const readSheetCellsCatalogTool: ToolCatalogEntry = {
+  id: 'read_sheet_cells',
+  name: 'read_sheet_cells',
+  label: 'Read Spreadsheet Cells',
+  description: readSheetCellsTool.description,
+  category: 'spreadsheet',
+  workspace: ['universal', 'chat', 'doc', 'sheet'],
+  risk: 'read_only',
+  availability: 'implemented',
+  aliases: ['read excel', 'read xlsx', 'list excel sheets', 'query spreadsheet', 'read sheet'],
+  keywords: ['xlsx', 'xls', 'excel', 'ods', 'csv', 'sheet', 'cells', 'range', 'rows', 'spreadsheet'],
+  parameters: readSheetCellsTool.parameters,
+  execute: readSheetCellsTool.execute,
+};
+
+export const readPresentationSlideCatalogTool: ToolCatalogEntry = {
+  id: 'read_presentation_slide',
+  name: 'read_presentation_slide',
+  label: 'Read Presentation Slide',
+  description: readPresentationSlideTool.description,
+  category: 'presentation',
+  workspace: ['universal', 'chat', 'doc', 'slide'],
+  risk: 'read_only',
+  availability: 'implemented',
+  aliases: ['read ppt', 'read pptx', 'read slide', 'list slides', 'presentation notes'],
+  keywords: ['ppt', 'pptx', 'odp', 'slide', 'slides', 'presentation', 'deck', 'notes'],
+  parameters: readPresentationSlideTool.parameters,
+  execute: readPresentationSlideTool.execute,
+};
 
 export const readPdfPageCatalogTool: ToolCatalogEntry = {
   id: 'read_pdf_page',
@@ -2701,6 +3045,8 @@ const INITIAL_CATALOG_TOOLS: ToolCatalogEntry[] = [
   // Universal: Source Reading
   readSourceContentTool,
   readPdfPageCatalogTool,
+  readSheetCellsCatalogTool,
+  readPresentationSlideCatalogTool,
   inspectSourceImageTool,
   inspectSourceStylesTool,
 
@@ -2728,15 +3074,14 @@ const INITIAL_CATALOG_TOOLS: ToolCatalogEntry[] = [
   verifyDocumentStateTool,
 
   // Planned (excluded from active search / discovery)
-  readSheetCellsPlannedTool,
   exportSlideDeckPlannedTool,
   fillPdfFormPlannedTool,
 ];
 
-// Combine initial core tools and comprehensive document workspace tools without duplicate IDs
+// Combine initial core tools, document workspace tools, and spreadsheet workspace tools without duplicate IDs
 const seenToolIds = new Set<string>();
 export const TOOL_CATALOG: ToolCatalogEntry[] = [];
-for (const entry of [...INITIAL_CATALOG_TOOLS, ...DOCUMENT_WORKSPACE_TOOLS]) {
+for (const entry of [...INITIAL_CATALOG_TOOLS, ...DOCUMENT_WORKSPACE_TOOLS, ...SPREADSHEET_WORKSPACE_TOOLS]) {
   if (!seenToolIds.has(entry.id)) {
     seenToolIds.add(entry.id);
     TOOL_CATALOG.push(entry);

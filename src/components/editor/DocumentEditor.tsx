@@ -79,6 +79,7 @@ import {
 } from './utils/pageMetrics';
 import { convertMarkdownToDocumentHtml } from './utils/markdownToHtml';
 import { editorRegistry } from '@/lib/editor/editorRegistry';
+import { mergeSplitHtmlTables } from '@/lib/editor/shadowDocEngine';
 import {
   exportToDocx,
   exportToMarkdown,
@@ -153,6 +154,13 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   const [versionHistory, setVersionHistory] = useState<DocumentVersionSnapshot[]>(
     doc?.versionHistory || []
   );
+  const versionHistoryRef = useRef<DocumentVersionSnapshot[]>(doc?.versionHistory || []);
+  versionHistoryRef.current = versionHistory;
+  const lastAutoSnapshotRef = useRef<{ time: number; wordCount: number; htmlLen: number }>({
+    time: Date.now(),
+    wordCount: doc?.wordCount || 0,
+    htmlLen: (doc?.content || '').length,
+  });
   const [citations, setCitations] = useState<DocumentCitation[]>(doc?.citations || []);
 
   // View state
@@ -336,9 +344,9 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
     type: 'canvas',
   });
 
-  // Synchronize title if changed externally
+  // Synchronize title if changed externally or after async hydration
   const [prevDocTitle, setPrevDocTitle] = useState(doc?.title);
-  if (doc?.title && doc.title !== prevDocTitle) {
+  if (doc?.title !== undefined && doc.title !== prevDocTitle) {
     setPrevDocTitle(doc.title);
     setTitle(doc.title);
   }
@@ -476,29 +484,46 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
         const characterCount = text.length;
         const readingTime = Math.max(1, Math.ceil(wordCount / 200));
 
+        // Record automatic Version History snapshot on meaningful milestones (>= 30 words changed
+        // or every 2 minutes of edits with non-trivial diff) while keeping named versions intact.
+        const nowMs = Date.now();
+        const prevMeta = lastAutoSnapshotRef.current;
+        const wordDelta = Math.abs(wordCount - prevMeta.wordCount);
+        const charDelta = Math.abs(html.length - prevMeta.htmlLen);
+        let nextVersions = versionHistoryRef.current;
+        if (
+          html.trim() &&
+          (wordDelta >= 30 ||
+            (nowMs - prevMeta.time >= 120_000 && charDelta >= 40) ||
+            (nextVersions.length === 0 && (wordCount >= 5 || charDelta >= 30)))
+        ) {
+          const cleanHtmlForSnap = mergeSplitHtmlTables(html);
+          const autoSnap: DocumentVersionSnapshot = {
+            id: `ver-auto-${nowMs}`,
+            title: nextVersions.length === 0 ? 'Initial version' : `Auto-save (${new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+            timestamp: new Date(nowMs).toISOString(),
+            wordCount,
+            content: cleanHtmlForSnap,
+            contentJson: json,
+            isNamed: false,
+          };
+          const named = nextVersions.filter((v) => v.isNamed);
+          const autos = [autoSnap, ...nextVersions.filter((v) => !v.isNamed)].slice(0, 20);
+          nextVersions = [...named, ...autos].sort(
+            (a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)
+          );
+          versionHistoryRef.current = nextVersions;
+          setVersionHistory(nextVersions);
+          lastAutoSnapshotRef.current = { time: nowMs, wordCount, htmlLen: html.length };
+        }
+
         updateDocument(documentId, {
           content: html,
           contentJson: json,
           wordCount,
           characterCount,
           readingTime,
-          pageSize,
-          orientation,
-          margins,
-          marginPreset,
-          columns,
-          headerText,
-          footerText,
-          firstPageHeaderText,
-          firstPageFooterText,
-          showPageNumbers,
-          differentFirstPage,
-          watermarkText,
-          pageColor,
-          pageBorder,
-          comments,
-          citations,
-          versionHistory,
+          versionHistory: nextVersions,
         });
 
         setSaveStatus('saved');
@@ -546,6 +571,16 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
+      const target = e.target as HTMLElement | null;
+      const isExternalEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.closest?.('.workspace-ai-panel') ||
+            (target.isContentEditable && !editor?.view?.dom?.contains(target)))
+      );
+
       if (e.key === 'Escape' && isFocusMode) {
         e.preventDefault();
         handleToggleFocusMode(false);
@@ -553,15 +588,18 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
         e.preventDefault();
         handleToggleFocusMode();
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        if (isExternalEditable) return;
         e.preventDefault();
         if (isFocusMode) handleToggleFocusMode(false);
         window.dispatchEvent(new CustomEvent('docium:open-find-replace'));
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        if (isExternalEditable) return;
         if (!editor?.isFocused && layoutUndoRef.current.length > 0) {
           e.preventDefault();
           handleUnifiedUndo();
         }
       } else if (mod && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        if (isExternalEditable) return;
         if (!editor?.isFocused && layoutRedoRef.current.length > 0) {
           e.preventDefault();
           handleUnifiedRedo();
@@ -818,27 +856,65 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   // Version snapshot creation
   const handleSaveCurrentVersion = (snapshotTitle: string) => {
     if (!editor) return;
+    const html = mergeSplitHtmlTables(editor.getHTML());
+    const text = editor.getText();
+    const wordCount = text.trim() ? text.trim().split(/\s+/).length : 0;
     const newSnapshot: DocumentVersionSnapshot = {
       id: `ver-${Date.now()}`,
       title: snapshotTitle,
       timestamp: new Date().toISOString(),
-      wordCount: doc?.wordCount || 0,
-      content: editor.getHTML(),
-      contentJson: editor.getJSON(),
+      wordCount,
+      content: html,
+      contentJson: editor.getJSON() as Record<string, unknown>,
       isNamed: true,
     };
-    const updated = [newSnapshot, ...versionHistory];
+    const updated = [newSnapshot, ...versionHistoryRef.current];
+    versionHistoryRef.current = updated;
     setVersionHistory(updated);
     updateDocument(documentId, { versionHistory: updated });
   };
 
   const handleRestoreVersion = (snapshot: DocumentVersionSnapshot) => {
     if (!editor) return;
+    // Save safety snapshot of current work before restoring so restore is always reversible
+    const curHtml = mergeSplitHtmlTables(editor.getHTML());
+    const curText = editor.getText();
+    const curWords = curText.trim() ? curText.trim().split(/\s+/).length : 0;
+    const preRestoreSnap: DocumentVersionSnapshot = {
+      id: `ver-prerestore-${Date.now()}`,
+      title: `Before restore (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+      timestamp: new Date().toISOString(),
+      wordCount: curWords,
+      content: curHtml,
+      contentJson: editor.getJSON() as Record<string, unknown>,
+      isNamed: false,
+    };
+    const nextVersions = [preRestoreSnap, ...versionHistoryRef.current].slice(0, 35);
+    versionHistoryRef.current = nextVersions;
+    setVersionHistory(nextVersions);
+
     if (snapshot.contentJson) {
       editor.commands.setContent(snapshot.contentJson);
     } else {
       editor.commands.setContent(snapshot.content);
     }
+    const restoredHtml = editor.getHTML();
+    const restoredText = editor.getText();
+    const restoredWords = restoredText.trim() ? restoredText.trim().split(/\s+/).length : 0;
+    updateDocument(documentId, {
+      content: restoredHtml,
+      contentJson: editor.getJSON() as Record<string, unknown>,
+      wordCount: restoredWords,
+      characterCount: restoredText.length,
+      versionHistory: nextVersions,
+    });
+  };
+
+  const handleDeleteVersion = (versionId: string) => {
+    const updated = versionHistoryRef.current.filter((v) => v.id !== versionId);
+    versionHistoryRef.current = updated;
+    setVersionHistory(updated);
+    updateDocument(documentId, { versionHistory: updated });
   };
 
   // Citation addition
@@ -1133,6 +1209,7 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
       {/* 2. Ribbon Tabs Toolbar */}
       {!isFocusMode && (
         <RibbonContainer
+          workspaceId={documentId}
           editor={editor}
           pageSize={pageSize}
           orientation={orientation}
@@ -1413,11 +1490,30 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
               };
             }
 
+            const rawHtml = editor ? editor.getHTML() : (doc?.content || '');
+            // Merge pagination-split continuation tables and strip large inline base64 data: URLs from the
+            // AI request snapshot so the agent always sees logical table counts and compact payloads.
+            const mergedRawHtml = mergeSplitHtmlTables(rawHtml);
+            let inlineImgCounter = 0;
+            const sanitizedContentForAi = mergedRawHtml.replace(
+              /\bsrc=(["'])data:[^"']{256,}\1/gi,
+              () => `src="docium-embedded://image-${inlineImgCounter++}"`
+            );
+            const domPageCount =
+              typeof document !== 'undefined'
+                ? document.querySelectorAll('.docium-page-spacer').length + 1
+                : 0;
+            const estimatedPages = Math.max(
+              1,
+              domPageCount > 1 ? domPageCount : Math.ceil((documentStats.wordCount || 0) / 350)
+            );
+
             return {
               id: documentId,
               title,
               format: 'doc',
-              content: editor ? editor.getHTML() : doc?.content,
+              content: sanitizedContentForAi,
+              estimatedPages,
               headings,
               selection: selectionInfo,
               margins: {
@@ -1590,17 +1686,17 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
               payload,
               documentId,
               (id, updates) => {
-                if (updates.title) setTitle(updates.title);
-                if (updates.pageSize) setPageSize(updates.pageSize);
-                if (updates.orientation) setOrientation(updates.orientation);
-                if (updates.marginPreset) setMarginPreset(updates.marginPreset);
-                if (updates.margins) {
+                if (updates.title !== undefined) setTitle(updates.title);
+                if (updates.pageSize !== undefined) setPageSize(updates.pageSize);
+                if (updates.orientation !== undefined) setOrientation(updates.orientation);
+                if (updates.marginPreset !== undefined) setMarginPreset(updates.marginPreset);
+                if (updates.margins !== undefined) {
                   const resolved = typeof updates.margins === 'string'
                     ? getResolvedMargins(updates.margins as MarginPreset)
                     : updates.margins;
                   setMargins(resolved);
                 }
-                if (updates.columns) setColumns(updates.columns);
+                if (updates.columns !== undefined) setColumns(updates.columns);
                 if (updates.headerText !== undefined) setHeaderText(updates.headerText);
                 if (updates.footerText !== undefined) setFooterText(updates.footerText);
                 if (updates.headerAlign !== undefined) setHeaderAlign(updates.headerAlign);
@@ -1687,9 +1783,10 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
         isOpen={versionHistoryModalOpen}
         onClose={() => setVersionHistoryModalOpen(false)}
         versions={versionHistory}
-        currentWordCount={doc?.wordCount || 0}
+        currentWordCount={documentStats.wordCount}
         onSaveCurrentVersion={handleSaveCurrentVersion}
         onRestoreVersion={handleRestoreVersion}
+        onDeleteVersion={handleDeleteVersion}
       />
 
       <ChartModal

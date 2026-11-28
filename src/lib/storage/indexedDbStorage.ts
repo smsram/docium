@@ -88,11 +88,26 @@ export async function idbSet<T = unknown>(
         updatedAt: new Date().toISOString(),
       };
       const req = store.put(record);
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
 
-      req.onsuccess = () => resolve(true);
+      tx.oncomplete = () => done(true);
+      tx.onerror = () => {
+        console.warn(`[DOCIUM IndexedDB] Transaction error for key "${key}" in ${storeName}`);
+        done(false);
+      };
+      tx.onabort = () => {
+        console.warn(`[DOCIUM IndexedDB] Transaction aborted for key "${key}" in ${storeName}`);
+        done(false);
+      };
       req.onerror = () => {
         console.warn(`[DOCIUM IndexedDB] Put error for key "${key}" in ${storeName}`);
-        resolve(false);
+        done(false);
       };
     });
   } catch (err) {

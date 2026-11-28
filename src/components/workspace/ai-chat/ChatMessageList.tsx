@@ -30,9 +30,9 @@ import {
   ChevronDown,
   ChevronUp,
   ListChecks,
-  X,
+  Undo2,
 } from 'lucide-react';
-import { AiChatMessage, AgentActivityEvent, StructuredContentBlock } from '@/lib/types';
+import { AiChatMessage, AgentActivityEvent, StructuredContentBlock, GeneratedImageMetadata } from '@/lib/types';
 import { ActivityTimeline } from './ActivityTimeline';
 import { InlineChart } from './InlineChart';
 import { InlineGeneratedImage } from './InlineGeneratedImage';
@@ -119,8 +119,12 @@ export interface ChatMessageListProps {
   streamingBlocks?: StructuredContentBlock[];
   streamingCitations?: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }>;
   onRegenerate?: (messageId: string) => void;
+  onUndoResponse?: (messageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
+  editingMessageId?: string | null;
+  onStartEditMessage?: (msg: AiChatMessage) => void;
   onRetry?: () => void;
+  onInsertImageIntoDoc?: (image: GeneratedImageMetadata) => void;
   messagesEndRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -134,8 +138,12 @@ interface ChatMessageItemProps {
   copiedId: string | null;
   onCopy: (id: string, text: string) => void;
   onRegenerate?: (messageId: string) => void;
+  onUndoResponse?: (messageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
+  editingMessageId?: string | null;
+  onStartEditMessage?: (msg: AiChatMessage) => void;
   onRetry?: () => void;
+  onInsertImageIntoDoc?: (image: GeneratedImageMetadata) => void;
 }
 
 /**
@@ -144,6 +152,7 @@ interface ChatMessageItemProps {
 const ChatMessageItem = memo(
   function ChatMessageItem({
     msg,
+    isLast = false,
     isGenerating,
     isFinalResponseStarted = false,
     isAnyGenerating = false,
@@ -151,14 +160,37 @@ const ChatMessageItem = memo(
     copiedId,
     onCopy,
     onRegenerate,
+    onUndoResponse,
     onEditMessage,
+    editingMessageId,
+    onStartEditMessage,
     onRetry,
+    onInsertImageIntoDoc,
   }: ChatMessageItemProps) {
     chatDiagnostics.recordRender('ChatMessageItem');
     const isUser = msg.role === 'user';
     const [isExpanded, setIsExpanded] = useState(false);
-    const [isEditing, setIsEditing] = useState(false);
-    const [draftText, setDraftText] = useState(msg.content);
+    const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+    const copyMenuRef = useRef<HTMLDivElement>(null);
+    const isBeingEdited = Boolean(isUser && editingMessageId && editingMessageId === msg.id);
+
+    useEffect(() => {
+      if (!copyMenuOpen) return;
+      const handleOutside = (e: MouseEvent) => {
+        if (copyMenuRef.current && !copyMenuRef.current.contains(e.target as Node)) {
+          setCopyMenuOpen(false);
+        }
+      };
+      const handleEsc = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setCopyMenuOpen(false);
+      };
+      document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('keydown', handleEsc);
+      return () => {
+        document.removeEventListener('mousedown', handleOutside);
+        document.removeEventListener('keydown', handleEsc);
+      };
+    }, [copyMenuOpen]);
 
     const isCollapsible = useMemo(() => {
       if (!isUser || !msg.content) return false;
@@ -176,21 +208,16 @@ const ChatMessageItem = memo(
       return `${clipped}…`;
     }, [isCollapsible, isExpanded, msg.content]);
 
-    const handleSaveEdit = () => {
-      const trimmed = draftText.trim();
-      if (!trimmed || !onEditMessage) {
-        setIsEditing(false);
-        setDraftText(msg.content);
-        return;
-      }
-      setIsEditing(false);
-      onEditMessage(msg.id, trimmed);
-    };
-
     if (isUser) {
       return (
         <div className="flex flex-col items-end w-full">
-          <div className="group/user relative max-w-[85%] rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border)] px-3.5 py-2 text-xs text-[var(--text)] shadow-xs select-text">
+          <div
+            className={`group/user relative max-w-[85%] rounded-2xl border px-3.5 py-2 text-xs text-[var(--text)] shadow-xs select-text transition-colors ${
+              isBeingEdited
+                ? 'border-[var(--primary)] bg-[var(--accent)]/45 ring-2 ring-[var(--primary)]/20'
+                : 'border-[var(--border)] bg-[var(--surface-elevated)]'
+            }`}
+          >
             {msg.attachments && msg.attachments.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mb-2 pb-2 border-b border-[var(--border-subtle)]">
                 {msg.attachments.map((att, aIdx) => (
@@ -220,104 +247,68 @@ const ChatMessageItem = memo(
               </div>
             )}
 
-            {isEditing ? (
-              <div className="flex flex-col gap-2 min-w-[240px]">
-                <textarea
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSaveEdit();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setIsEditing(false);
-                      setDraftText(msg.content);
-                    }
-                  }}
-                  autoFocus
-                  rows={Math.min(8, Math.max(2, draftText.split('\n').length))}
-                  className="w-full rounded-lg border border-[var(--primary)]/50 bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--text)] outline-none resize-y"
-                />
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsEditing(false);
-                      setDraftText(msg.content);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                    <span>Cancel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEdit}
-                    disabled={!draftText.trim() || isAnyGenerating}
-                    className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[10px] font-medium text-white hover:bg-[var(--primary-hover)] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Check className="h-3 w-3" />
-                    <span>Save &amp; Send</span>
-                  </button>
-                </div>
+            <div className="flex items-start gap-2">
+              <div className="whitespace-pre-wrap leading-relaxed select-text flex-1 min-w-0">
+                {displayedUserContent}
               </div>
-            ) : (
-              <div className="flex items-start gap-2">
-                <div className="whitespace-pre-wrap leading-relaxed select-text flex-1 min-w-0">
-                  {displayedUserContent}
-                </div>
 
-                {/* Inline hover controls (Copy + Pencil Edit positioned left of Collapse chevron inside bubble) */}
-                <div
-                  className={`shrink-0 flex items-center gap-0.5 self-start transition-opacity ${
-                    isCollapsible
-                      ? ''
-                      : 'opacity-0 pointer-events-none group-hover/user:opacity-100 group-hover/user:pointer-events-auto'
-                  }`}
-                >
-                  <div className="flex items-center gap-0.5 opacity-0 pointer-events-none group-hover/user:opacity-100 group-hover/user:pointer-events-auto transition-opacity">
-                    <button
-                      type="button"
-                      onClick={() => onCopy(msg.id, msg.content)}
-                      className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-                      title="Copy message"
-                    >
-                      {copiedId === msg.id ? (
-                        <Check className="h-3 w-3 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                    </button>
-
-                    {onEditMessage && !isAnyGenerating && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftText(msg.content);
-                          setIsEditing(true);
-                        }}
-                        className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-                        title="Edit and rerun from this message"
-                      >
-                        <Pencil className="h-3 w-3" />
-                      </button>
+              {/* Inline hover controls (Copy + Pencil Edit positioned left of Collapse chevron inside bubble) */}
+              <div
+                className={`shrink-0 flex items-center gap-0.5 self-start transition-opacity ${
+                  isCollapsible || isBeingEdited
+                    ? ''
+                    : 'opacity-0 pointer-events-none group-hover/user:opacity-100 group-hover/user:pointer-events-auto'
+                }`}
+              >
+                {isBeingEdited && (
+                  <span className="rounded bg-[var(--primary)]/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--primary)] mr-0.5">
+                    Editing
+                  </span>
+                )}
+                <div className="flex items-center gap-0.5 opacity-0 pointer-events-none group-hover/user:opacity-100 group-hover/user:pointer-events-auto transition-opacity">
+                  <button
+                    type="button"
+                    onClick={() => onCopy(msg.id, msg.content)}
+                    className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                    title="Copy message"
+                  >
+                    {copiedId === msg.id ? (
+                      <Check className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
                     )}
-                  </div>
+                  </button>
 
-                  {isCollapsible && (
+                  {(onStartEditMessage || onEditMessage) && !isAnyGenerating && (
                     <button
                       type="button"
-                      onClick={() => setIsExpanded((v) => !v)}
+                      onClick={() => {
+                        if (onStartEditMessage) {
+                          onStartEditMessage(msg);
+                        } else if (onEditMessage) {
+                          onEditMessage(msg.id, msg.content);
+                        }
+                      }}
                       className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-                      title={isExpanded ? 'Collapse message' : 'Expand full message'}
+                      title="Edit message in composer"
                     >
-                      {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                      <Pencil className="h-3 w-3" />
                     </button>
                   )}
                 </div>
+
+                {isCollapsible && (
+                  <button
+                    type="button"
+                    onClick={() => setIsExpanded((v) => !v)}
+                    className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                    title={isExpanded ? 'Collapse message' : 'Expand full message'}
+                  >
+                    {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  </button>
+                )}
               </div>
-            )}
+            </div>
           </div>
         </div>
       );
@@ -356,7 +347,13 @@ const ChatMessageItem = memo(
                   return <InlineChart key={bIdx} specification={block.chart} />;
                 }
                 if (block.type === 'image') {
-                  return <InlineGeneratedImage key={bIdx} image={block.image} />;
+                  return (
+                    <InlineGeneratedImage
+                      key={bIdx}
+                      image={block.image}
+                      onInsertIntoDoc={onInsertImageIntoDoc}
+                    />
+                  );
                 }
                 return null;
               })}
@@ -475,44 +472,96 @@ const ChatMessageItem = memo(
             </span>
 
             {msg.content && !isGenerating && (
-              <div className="flex items-center gap-0.5 opacity-0 pointer-events-none group-hover/assistant:opacity-100 group-hover/assistant:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity">
-                <button
-                  type="button"
-                  onClick={() => onCopy(msg.id, msg.content)}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-                  title="Copy response"
-                >
-                  {copiedId === msg.id ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-500" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-
-                {msg.activityEvents && msg.activityEvents.length > 0 && (
+              <div
+                className={`flex items-center gap-0.5 transition-opacity ${
+                  copyMenuOpen
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none group-hover/assistant:opacity-100 group-hover/assistant:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto'
+                }`}
+              >
+                {/* Copy dropdown: Copy main message / Copy with working steps */}
+                <div ref={copyMenuRef} className="relative flex items-center">
                   <button
                     type="button"
-                    onClick={() => onCopy(`${msg.id}:steps`, formatMessageWithWorkingSteps(msg))}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-                    title="Copy response with working steps"
+                    onClick={() => {
+                      onCopy(msg.id, msg.content);
+                      setCopyMenuOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-l px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                    title="Copy main response"
                   >
-                    {copiedId === `${msg.id}:steps` ? (
+                    {copiedId === msg.id || copiedId === `${msg.id}:steps` ? (
                       <>
                         <Check className="h-3 w-3 text-emerald-500" />
-                        <span>Copied</span>
+                        <span>{copiedId === `${msg.id}:steps` ? 'Copied Steps' : 'Copied'}</span>
                       </>
                     ) : (
                       <>
-                        <ListChecks className="h-3 w-3" />
-                        <span>With Steps</span>
+                        <Copy className="h-3 w-3" />
+                        <span>Copy</span>
                       </>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCopyMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={copyMenuOpen}
+                    className="inline-flex items-center rounded-r px-0.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                    title="Copy options"
+                  >
+                    <ChevronDown className="h-2.5 w-2.5" />
+                  </button>
+
+                  {copyMenuOpen && (
+                    <div
+                      role="menu"
+                      className="absolute bottom-full right-0 mb-1 z-30 min-w-[168px] rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] shadow-lg py-1 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onCopy(msg.id, msg.content);
+                          setCopyMenuOpen(false);
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                      >
+                        <Copy className="h-3 w-3 text-[var(--text-muted)] shrink-0" />
+                        <span>Copy main message</span>
+                      </button>
+                      {msg.activityEvents && msg.activityEvents.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onCopy(`${msg.id}:steps`, formatMessageWithWorkingSteps(msg));
+                            setCopyMenuOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                        >
+                          <ListChecks className="h-3 w-3 text-[var(--text-muted)] shrink-0" />
+                          <span>Copy with steps</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Safe Undo side-by-side with Copy dropdown on the latest AI response */}
+                {isLast && onUndoResponse && !isAnyGenerating && (
+                  <button
+                    type="button"
+                    onClick={() => onUndoResponse(msg.id)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:text-amber-600 dark:hover:text-amber-400 hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                    title={
+                      msg.documentUndo
+                        ? 'Undo this AI response and safely revert untouched document edits'
+                        : 'Undo and remove this AI response'
+                    }
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    <span>Undo</span>
                   </button>
                 )}
 
@@ -535,9 +584,13 @@ const ChatMessageItem = memo(
     );
   },
   (prev, next) => {
+    if (prev.isLast !== next.isLast) return false;
+    if (prev.onUndoResponse !== next.onUndoResponse) return false;
     if (prev.isGenerating !== next.isGenerating) return false;
     if (prev.isFinalResponseStarted !== next.isFinalResponseStarted) return false;
     if (prev.isAnyGenerating !== next.isAnyGenerating) return false;
+    if ((prev.editingMessageId === prev.msg.id) !== (next.editingMessageId === next.msg.id)) return false;
+    if (prev.onStartEditMessage !== next.onStartEditMessage) return false;
     if (prev.nowMs !== next.nowMs) return false;
     if (
       prev.copiedId !== next.copiedId &&
@@ -565,24 +618,34 @@ const ChatMessageItem = memo(
 interface HistoricalMessagesListProps {
   messages: AiChatMessage[];
   isAnyGenerating: boolean;
+  lastAssistantId?: string | null;
   nowMs: number;
   copiedId: string | null;
   onCopy: (id: string, text: string) => void;
   onRegenerate?: (messageId: string) => void;
+  onUndoResponse?: (messageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
+  editingMessageId?: string | null;
+  onStartEditMessage?: (msg: AiChatMessage) => void;
   onRetry?: () => void;
+  onInsertImageIntoDoc?: (image: GeneratedImageMetadata) => void;
 }
 
 const HistoricalMessagesList = memo(
   function HistoricalMessagesList({
     messages,
     isAnyGenerating,
+    lastAssistantId,
     nowMs,
     copiedId,
     onCopy,
     onRegenerate,
+    onUndoResponse,
     onEditMessage,
+    editingMessageId,
+    onStartEditMessage,
     onRetry,
+    onInsertImageIntoDoc,
   }: HistoricalMessagesListProps) {
     chatDiagnostics.recordRender('HistoricalMessagesList');
 
@@ -592,6 +655,7 @@ const HistoricalMessagesList = memo(
           <ChatMessageItem
             key={msg.id}
             msg={msg}
+            isLast={Boolean(lastAssistantId && msg.id === lastAssistantId)}
             isGenerating={false}
             isFinalResponseStarted={true}
             isAnyGenerating={isAnyGenerating}
@@ -599,8 +663,12 @@ const HistoricalMessagesList = memo(
             copiedId={copiedId}
             onCopy={onCopy}
             onRegenerate={onRegenerate}
+            onUndoResponse={onUndoResponse}
             onEditMessage={onEditMessage}
+            editingMessageId={editingMessageId}
+            onStartEditMessage={onStartEditMessage}
             onRetry={onRetry}
+            onInsertImageIntoDoc={onInsertImageIntoDoc}
           />
         ))}
       </>
@@ -610,12 +678,17 @@ const HistoricalMessagesList = memo(
     return (
       prev.messages === next.messages &&
       prev.isAnyGenerating === next.isAnyGenerating &&
+      prev.lastAssistantId === next.lastAssistantId &&
       prev.nowMs === next.nowMs &&
       prev.copiedId === next.copiedId &&
       prev.onCopy === next.onCopy &&
       prev.onRegenerate === next.onRegenerate &&
+      prev.onUndoResponse === next.onUndoResponse &&
       prev.onEditMessage === next.onEditMessage &&
-      prev.onRetry === next.onRetry
+      prev.editingMessageId === next.editingMessageId &&
+      prev.onStartEditMessage === next.onStartEditMessage &&
+      prev.onRetry === next.onRetry &&
+      prev.onInsertImageIntoDoc === next.onInsertImageIntoDoc
     );
   }
 );
@@ -631,6 +704,7 @@ interface ActiveStreamingMessageItemProps {
   baseMessage?: AiChatMessage;
   copiedId: string | null;
   onCopy: (id: string, text: string) => void;
+  onInsertImageIntoDoc?: (image: GeneratedImageMetadata) => void;
   onScrollToBottom: () => void;
 }
 
@@ -640,6 +714,7 @@ const ActiveStreamingMessageItem = memo(function ActiveStreamingMessageItem({
   baseMessage,
   copiedId,
   onCopy,
+  onInsertImageIntoDoc,
   onScrollToBottom,
 }: ActiveStreamingMessageItemProps) {
   chatDiagnostics.recordRender('ActiveStreamingMessageItem');
@@ -798,8 +873,12 @@ export function ChatMessageList({
   isGenerating: propIsGenerating,
   streamingMessageId: propStreamingMessageId,
   onRegenerate,
+  onUndoResponse,
   onEditMessage,
+  editingMessageId,
+  onStartEditMessage,
   onRetry,
+  onInsertImageIntoDoc,
   messagesEndRef,
 }: ChatMessageListProps) {
   chatDiagnostics.recordRender('ChatMessageList');
@@ -842,6 +921,17 @@ export function ChatMessageList({
     return { historicalMessages: historical, streamingBaseMessage: active };
   }, [messages, isGenerating, activeStreamId]);
 
+  const lastAssistantId = useMemo(() => {
+    if (isGenerating) return null;
+    for (let i = historicalMessages.length - 1; i >= 0; i--) {
+      const m = historicalMessages[i];
+      if (m.role === 'assistant' && m.status !== 'failed' && (m.content || m.contentBlocks?.length)) {
+        return m.id;
+      }
+    }
+    return null;
+  }, [historicalMessages, isGenerating]);
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Authoritative scroll state & controller
@@ -865,6 +955,12 @@ export function ChatMessageList({
     if (!container) return;
 
     const { scrollTop, scrollHeight, clientHeight } = container;
+    if (scrollHeight <= clientHeight + 6) {
+      isAutoFollowRef.current = true;
+      setShowScrollBottomBtn(false);
+      return;
+    }
+
     const distanceToBottom = scrollHeight - scrollTop - clientHeight;
 
     // When within 80px of bottom, re-engage auto-follow and hide button
@@ -882,8 +978,10 @@ export function ChatMessageList({
     }
   }, []);
 
-  // Instant gesture detection: wheel up immediately disables auto-follow before stream tick
+  // Instant gesture detection: wheel up immediately disables auto-follow only when scrollable
   const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    const container = containerRef.current;
+    if (!container || container.scrollHeight <= container.clientHeight + 6) return;
     if (e.deltaY < 0) {
       isAutoFollowRef.current = false;
       setShowScrollBottomBtn(true);
@@ -897,6 +995,8 @@ export function ChatMessageList({
 
   const handleTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
     if (touchStartYRef.current === null) return;
+    const container = containerRef.current;
+    if (!container || container.scrollHeight <= container.clientHeight + 6) return;
     const currentY = e.touches[0]?.clientY ?? 0;
     const deltaY = currentY - touchStartYRef.current;
     if (deltaY > 5) {
@@ -990,18 +1090,24 @@ export function ChatMessageList({
       onWheel={handleWheel}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
+      style={{ overflowAnchor: 'none', scrollbarGutter: 'stable' }}
       className="flex-1 overflow-y-auto px-4 py-3 space-y-5 relative select-text outline-none focus-visible:ring-0"
     >
       {/* 1. Historical Messages: Referentially stable, never re-renders during streaming */}
       <HistoricalMessagesList
         messages={historicalMessages}
         isAnyGenerating={isGenerating}
+        lastAssistantId={lastAssistantId}
         nowMs={nowMs}
         copiedId={copiedId}
         onCopy={handleCopy}
         onRegenerate={onRegenerate}
+        onUndoResponse={onUndoResponse}
         onEditMessage={onEditMessage}
+        editingMessageId={editingMessageId}
+        onStartEditMessage={onStartEditMessage}
         onRetry={onRetry}
+        onInsertImageIntoDoc={onInsertImageIntoDoc}
       />
 
       {/* 2. Active Streaming Message: Only this updates on token arrivals */}
@@ -1012,6 +1118,7 @@ export function ChatMessageList({
           baseMessage={streamingBaseMessage}
           copiedId={copiedId}
           onCopy={handleCopy}
+          onInsertImageIntoDoc={onInsertImageIntoDoc}
           onScrollToBottom={handleScrollToBottom}
         />
       )}

@@ -307,6 +307,17 @@ export function DocumentTopBar({
           )}
         </button>
 
+        {/* Version History Quick Access */}
+        <button
+          type="button"
+          onClick={onOpenVersionHistory}
+          className="hidden md:flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+          title="Version History & Snapshots"
+        >
+          <History className="h-3.5 w-3.5 text-[var(--primary)]" />
+          <span className="hidden lg:inline">History</span>
+        </button>
+
         {/* Export / Download Menu with Portaled Dropdown */}
         <Dropdown
           align="right"

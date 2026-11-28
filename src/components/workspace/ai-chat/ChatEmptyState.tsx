@@ -17,17 +17,17 @@ export function ChatEmptyState({ onSelectPrompt }: ChatEmptyStateProps) {
   ];
 
   return (
-    <div className="flex flex-col items-center justify-center py-10 px-4 text-center select-none my-auto">
+    <div className="relative z-10 flex flex-col items-center justify-center py-10 px-4 text-center select-none my-auto">
       {/* Brand Identity */}
-      <div className="mb-4">
+      <div className="mb-4 drop-shadow-sm">
         <AiAvatar size="lg" priority />
       </div>
 
-      <h2 className="text-base font-bold text-[var(--text)] tracking-tight mb-1">
-        Docium AI
+      <h2 className="text-lg font-bold text-[var(--text)] tracking-tight mb-1.5">
+        Where should we start?
       </h2>
       <p className="text-xs text-[var(--text-muted)] max-w-sm leading-relaxed mb-6">
-        Your universal workspace intelligence partner. Ask questions, analyze attached files, research topics, or generate charts.
+        Ask Docium AI anything, analyze attached files, research the web, or generate visuals and charts.
       </p>
 
       {/* Suggested prompts */}
@@ -37,7 +37,7 @@ export function ChatEmptyState({ onSelectPrompt }: ChatEmptyStateProps) {
             key={idx}
             type="button"
             onClick={() => onSelectPrompt(prompt)}
-            className="group flex items-start justify-between p-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] hover:bg-[var(--accent)] hover:border-[var(--primary)]/40 text-left transition-all cursor-pointer text-xs"
+            className="group flex items-start justify-between p-2.5 rounded-xl border border-[var(--border)]/80 bg-[var(--surface-elevated)]/80 backdrop-blur-sm hover:bg-[var(--accent)]/90 hover:border-[var(--primary)]/45 text-left transition-all cursor-pointer text-xs shadow-2xs"
           >
             <span className="text-[11px] text-[var(--text)] group-hover:text-[var(--primary)] line-clamp-2 leading-snug">
               {prompt}

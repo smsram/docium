@@ -25,6 +25,7 @@ import { calculateTool } from './calculator';
 import { documentTools } from './documentTools';
 import { documentEditorTools } from './documentEditorTools';
 import { spreadsheetTools } from './spreadsheetTools';
+import { SPREADSHEET_WORKSPACE_TOOLS } from './spreadsheetWorkspaceTools';
 import { presentationTools } from './presentationTools';
 import { pdfTools } from './pdfTools';
 import { researchTools } from './researchTools';
@@ -43,6 +44,7 @@ export const ALL_TOOLS: ToolDefinition[] = [
   ...documentTools,
   ...documentEditorTools,
   ...spreadsheetTools,
+  ...(SPREADSHEET_WORKSPACE_TOOLS as unknown as ToolDefinition[]),
   ...presentationTools,
   ...pdfTools,
   ...researchTools,
@@ -98,8 +100,8 @@ export function getAvailableTools(options: {
     }
 
     // 5. Spreadsheet specific tools
-    if (spreadsheetTools.some((st) => st.name === t.name)) {
-      return workspaceType === 'sheet' || hasAttachments;
+    if (spreadsheetTools.some((st) => st.name === t.name) || SPREADSHEET_WORKSPACE_TOOLS.some((swt) => swt.name === t.name)) {
+      return workspaceType === 'sheet' || (spreadsheetTools.some((st) => st.name === t.name) && hasAttachments);
     }
 
     // 6. Presentation specific tools

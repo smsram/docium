@@ -16,6 +16,7 @@
     --text-muted: #6A756D;
     --border: #E1E5DF;
     --border-subtle: #EDF1EB;
+    --sheet-gridline: #D2DAD1;
     --input-bg: #FFFFFF;
     --input-border: #DCE2DA;
     --card: #FFFFFF;
@@ -45,6 +46,7 @@
     --text-muted: #8C9B92;
     --border: #25312A;
     --border-subtle: #1B241E;
+    --sheet-gridline: #2C3931;
     --input-bg: #131815;
     --input-border: #2A3830;
     --card: #161B18;
@@ -128,6 +130,16 @@ body {
   color: #171c19;
   word-wrap: break-word;
   overflow-wrap: break-word;
+  text-rendering: geometricPrecision;
+  font-kerning: normal;
+  font-variant-ligatures: normal;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+.tiptap sub,
+.tiptap sup {
+  font-size: 0.72em;
+  line-height: 0;
 }
 
 .docium-paper-sheet {
@@ -243,7 +255,7 @@ body {
 
 .tiptap ul {
   list-style-type: disc;
-  padding-left: 1.5rem;
+  padding-left: 18pt;
   margin-top: 0;
   margin-bottom: 6pt;
 }
@@ -259,7 +271,7 @@ body {
 
 .tiptap ol {
   list-style-type: decimal;
-  padding-left: 1.5rem;
+  padding-left: 18pt;
   margin-top: 0;
   margin-bottom: 6pt;
 }
@@ -285,15 +297,15 @@ body {
 /* Task Checklist (Word / Google Docs interactive checklist) */
 .tiptap ul[data-type="taskList"] {
   list-style: none;
-  padding-left: 0.25rem;
+  padding-left: 4pt;
   margin-bottom: 6pt;
 }
 
 .tiptap ul[data-type="taskList"] li {
   display: flex;
   align-items: flex-start;
-  gap: 0.5rem;
-  margin-bottom: 3pt;
+  gap: 5pt;
+  margin-bottom: 2pt;
 }
 
 .tiptap ul[data-type="taskList"] li > label {
@@ -348,9 +360,9 @@ body {
   background: #f1f5f2;
   color: #245c45;
   font-family: Consolas, "JetBrains Mono", "Courier New", monospace;
-  font-size: 0.9em;
-  padding: 1pt 3pt;
-  border-radius: 3px;
+  font-size: calc(1em - 1pt);
+  padding: 0 0.5pt;
+  border-radius: 2px;
 }
 
 .tiptap pre code {
@@ -375,6 +387,10 @@ body {
 }
 
 .tiptap table[data-split-continuation="true"] {
+  margin-top: 0;
+}
+
+.tiptap .tableWrapper:has(> table[data-split-continuation="true"]) {
   margin-top: 0;
 }
 
@@ -615,6 +631,29 @@ body {
    Native Print / Ctrl+P — Print ONLY the Document Pages cleanly
    ───────────────────────────────────────────────────────────────────────── */
 /* Document Page Mutation Animations */
+@keyframes dociumAiEnter {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+    transform: translateY(3px);
+    background-color: rgba(36, 92, 69, 0.11);
+  }
+  20% {
+    opacity: 1;
+  }
+  75% {
+    clip-path: inset(0 0% 0 0);
+    transform: translateY(0);
+    background-color: rgba(36, 92, 69, 0.06);
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0% 0 0);
+    transform: translateY(0);
+    background-color: transparent;
+  }
+}
+
 @keyframes dociumNodeInsert {
   0% {
     opacity: 0;
@@ -637,10 +676,15 @@ body {
   0% {
     background-color: rgba(36, 92, 69, 0.16);
     box-shadow: 0 0 0 2px rgba(36, 92, 69, 0.18);
+    transform: translateX(-2px);
+  }
+  40% {
+    transform: translateX(0);
   }
   100% {
     background-color: transparent;
     box-shadow: 0 0 0 0 rgba(36, 92, 69, 0);
+    transform: translateX(0);
   }
 }
 
@@ -660,6 +704,12 @@ body {
   100% {
     opacity: 1;
   }
+}
+
+.docium-animate-ai-enter {
+  animation: dociumAiEnter var(--docium-dur, 460ms) cubic-bezier(0.22, 1, 0.36, 1) var(--docium-delay, 0ms) backwards;
+  border-radius: 4px;
+  will-change: clip-path, opacity, transform;
 }
 
 .docium-animate-insert {
@@ -715,6 +765,27 @@ body {
 
   body.docium-printing > *:not(#docium-print-pages) {
     display: none !important;
+  }
+
+  body.docium-sheet-printing > *:not(#docium-sheet-print-root) {
+    display: none !important;
+  }
+
+  #docium-sheet-print-root {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #171c19 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #docium-sheet-print-root table {
+    border-collapse: collapse !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   #docium-print-pages {
@@ -809,6 +880,17 @@ body {
     border-radius: 0 !important;
   }
 
+@media (prefers-reduced-motion: reduce) {
+  .docium-animate-ai-enter,
+  .docium-animate-insert,
+  .docium-animate-update,
+  .docium-animate-layout,
+  .docium-animate-soft {
+    animation: none !important;
+  }
+}
+
+  .docium-animate-ai-enter,
   .docium-animate-insert,
   .docium-animate-update,
   .docium-animate-layout,

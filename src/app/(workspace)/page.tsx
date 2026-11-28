@@ -9,24 +9,28 @@ import { OutputFormat, ComposerAttachment } from '@/lib/types';
 import { convertMarkdownToDocumentHtml } from '@/components/editor/utils/markdownToHtml';
 import { Toggle } from '@/components/ui/Toggle';
 import {
+  isSearchConfiguredInSettings,
+  isImageGenConfiguredInSettings,
+} from '@/lib/ai/capabilityAvailability';
+import {
   Sparkles,
   FileText,
   Table,
+  FileSpreadsheet,
   Presentation,
   Paperclip,
   Globe,
   RefreshCw,
   X,
   FileUp,
+  UploadCloud,
+  Link2,
   ChevronRight,
   ChevronDown,
-  Check,
   Wrench,
   RotateCcw,
-  Search,
   Image as ImageIcon,
-  BarChart2,
-  AlertCircle,
+  BarChart3,
   ExternalLink,
   Info,
 } from 'lucide-react';
@@ -40,6 +44,7 @@ export default function AiCreationHomepage() {
     sheets,
     slides,
     providers,
+    cloudflareConfig,
     defaultProvider,
     composerDraft,
     updateComposerDraft,
@@ -107,79 +112,57 @@ export default function AiCreationHomepage() {
     };
   }, []);
 
-  // Provider Availability Checks
-  const searchProvidersList = ['brave', 'tavily', 'serper', 'serpapi', 'searxng'] as const;
-  const isSearchProviderConfigured = searchProvidersList.some((id) => {
-    const p = providers[id];
-    if (!p) return false;
-    if (id === 'searxng') return p.enabled || (p.baseUrl && p.baseUrl.trim().length > 0);
-    return (p.enabled || p.status === 'connected') && p.apiKey && p.apiKey.trim().length > 0;
-  });
+  // Ensure loading indicator never remains stuck across client navigation back to home
+  useEffect(() => {
+    setIsProcessing(false);
+  }, []);
 
-  const imageProvidersList = [
-    'google-imagen',
-    'cloudflare-flux',
-    'stability',
-    'fal',
-    'replicate',
-    'together',
-  ] as const;
-
-  const isImageGenProviderConfigured = imageProvidersList.some((id) => {
-    const p = providers[id];
-    if (!p) return false;
-    return (p.enabled || p.status === 'connected') && p.apiKey && p.apiKey.trim().length > 0;
-  });
+  // Provider Availability Checks (strictly gated by Settings credentials)
+  const isSearchProviderConfigured = isSearchConfiguredInSettings(providers);
+  const isImageGenProviderConfigured = isImageGenConfiguredInSettings(providers, cloudflareConfig);
 
   // Local open-source rendering engine for diagrams and charts (Mermaid & SVG) is always installed!
   const isDiagramsEngineAvailable = true;
 
-  // Active tools count
+  // Ensure a concrete workspace type is always selected (Auto removed)
+  const selectedFormat: 'doc' | 'sheet' | 'slide' =
+    composerDraft.format === 'sheet' || composerDraft.format === 'slide' ? composerDraft.format : 'doc';
+
+  // Active tools count (Image search is automatically governed by Web Search when enabled)
   const activeToolsCount = [
     composerDraft.enabledTools.internetSearch && isSearchProviderConfigured,
-    composerDraft.enabledTools.imageSearch && isSearchProviderConfigured,
     composerDraft.enabledTools.imageGeneration && isImageGenProviderConfigured,
     composerDraft.enabledTools.diagramsAndGraphs && isDiagramsEngineAvailable,
   ].filter(Boolean).length;
 
-  // Tools configuration
+  // Tools configuration matching chat interface icons & automatic image search via Web Search API
   const toolsList = [
     {
       id: 'internetSearch' as const,
-      name: 'Search Internet',
-      icon: Search,
+      name: 'Web Search',
+      icon: Globe,
       isAvailable: isSearchProviderConfigured,
       isEnabled: composerDraft.enabledTools.internetSearch,
       description: isSearchProviderConfigured
-        ? 'Searches the web in real time to enrich the workspace with current facts and references.'
+        ? 'Searches the web in real time (and automatically includes web images when supported by your selected Search API).'
         : 'Requires an active search provider. Configure in AI Settings.',
       onToggle: (checked: boolean) =>
         updateComposerDraft({
-          enabledTools: { ...composerDraft.enabledTools, internetSearch: checked },
-        }),
-    },
-    {
-      id: 'imageSearch' as const,
-      name: 'Images from Search',
-      icon: ImageIcon,
-      isAvailable: isSearchProviderConfigured,
-      isEnabled: composerDraft.enabledTools.imageSearch,
-      description: isSearchProviderConfigured
-        ? 'Finds and embeds relevant web photo references directly from search results.'
-        : 'Requires an active search provider. Configure in AI Settings.',
-      onToggle: (checked: boolean) =>
-        updateComposerDraft({
-          enabledTools: { ...composerDraft.enabledTools, imageSearch: checked },
+          enabledTools: {
+            ...composerDraft.enabledTools,
+            internetSearch: checked,
+            imageSearch: checked,
+          },
         }),
     },
     {
       id: 'imageGeneration' as const,
-      name: 'Generate Images',
-      icon: Sparkles,
+      name: 'Image Generation',
+      icon: ImageIcon,
       isAvailable: isImageGenProviderConfigured,
       isEnabled: composerDraft.enabledTools.imageGeneration,
       description: isImageGenProviderConfigured
-        ? 'Synthesizes custom AI illustrations and visual assets for the workspace.'
+        ? 'Synthesizes custom AI illustrations, mock-ups, and visual assets for the workspace.'
         : 'Requires an image generation provider. Configure in AI Settings.',
       onToggle: (checked: boolean) =>
         updateComposerDraft({
@@ -188,11 +171,11 @@ export default function AiCreationHomepage() {
     },
     {
       id: 'diagramsAndGraphs' as const,
-      name: 'Diagrams & Graphs',
-      icon: BarChart2,
+      name: 'Charts & Visualization',
+      icon: BarChart3,
       isAvailable: isDiagramsEngineAvailable,
       isEnabled: composerDraft.enabledTools.diagramsAndGraphs,
-      description: 'Generates Mermaid diagrams, flowcharts, and dynamic SVG charts locally.',
+      description: 'Generates Mermaid diagrams, flowcharts, and dynamic interactive charts.',
       onToggle: (checked: boolean) =>
         updateComposerDraft({
           enabledTools: { ...composerDraft.enabledTools, diagramsAndGraphs: checked },
@@ -200,12 +183,14 @@ export default function AiCreationHomepage() {
     },
   ];
 
-  // Keyword auto-detection for prompt capabilities
+  // Keyword auto-detection for prompt capabilities (only suggest when configured in Settings)
   const detectedSearch =
+    isSearchProviderConfigured &&
     /(search|browse|web|online|internet|latest|news|current events)/i.test(composerDraft.prompt) &&
     !composerDraft.enabledTools.internetSearch;
 
   const detectedImageGen =
+    isImageGenProviderConfigured &&
     /(generate (an |a )?image|draw|illustration|photo|visualize art)/i.test(composerDraft.prompt) &&
     !composerDraft.enabledTools.imageGeneration;
 
@@ -249,56 +234,60 @@ export default function AiCreationHomepage() {
   const handleCreate = async () => {
     if (isProcessing) return;
     setIsProcessing(true);
-    setProcessingStep('Opening workspace...');
+    setProcessingStep('Creating workspace...');
 
-    const promptText = composerDraft.prompt.trim();
-    const draftAttachments = [...composerDraft.attachments];
-    const draftUrls = [...composerDraft.urls];
+    try {
+      const promptText = composerDraft.prompt.trim();
+      const draftAttachments = [...composerDraft.attachments];
+      const draftUrls = [...composerDraft.urls];
 
-    // Create the workspace item of the corresponding type immediately with blank content ('<p></p>')
-    // and store initialPrompt so WorkspaceAI starts the actual AI work live inside the opened workspace.
-    const newId = createFromPrompt(
-      promptText,
-      composerDraft.format,
-      draftAttachments.map((a) => ({ name: a.name, size: a.size, type: a.type })),
-      draftUrls,
-      '<p></p>'
-    );
-
-    // Upload any attached raw files to workspace source storage BEFORE opening the workspace
-    // so the workspace Sources vault & RAG index are complete on load and never duplicated.
-    if (draftAttachments.length > 0) {
-      setProcessingStep('Indexing attached files...');
-      await Promise.allSettled(
-        draftAttachments.map(async (att) => {
-          const rawFile = rawFilesMapRef.current.get(att.id);
-          if (!rawFile) return;
-          try {
-            const formData = new FormData();
-            formData.append('files', rawFile);
-            formData.append('workspaceId', newId);
-            const res = await fetch('/api/ai/sources/upload', {
-              method: 'POST',
-              body: formData,
-            });
-            if (res.ok) {
-              const data = await res.json();
-              const uploaded = data?.sources?.[0] || data?.source;
-              if (uploaded) {
-                addDocumentSource(newId, uploaded);
-              }
-            }
-          } catch (err) {
-            console.warn('[DOCIUM] Background source upload warning:', err);
-          }
-        })
+      // Create the workspace item of the selected concrete type immediately with blank content
+      // and store initialPrompt so WorkspaceAI starts live work inside the opened workspace.
+      const newId = createFromPrompt(
+        promptText,
+        selectedFormat,
+        draftAttachments.map((a) => ({ name: a.name, size: a.size, type: a.type })),
+        draftUrls,
+        '<p></p>'
       );
+
+      // Upload attached raw files to workspace source storage before opening
+      if (draftAttachments.length > 0) {
+        setProcessingStep('Indexing attached files...');
+        await Promise.allSettled(
+          draftAttachments.map(async (att) => {
+            const rawFile = rawFilesMapRef.current.get(att.id);
+            if (!rawFile) return;
+            try {
+              const formData = new FormData();
+              formData.append('files', rawFile);
+              formData.append('workspaceId', newId);
+              const res = await fetch('/api/ai/sources/upload', {
+                method: 'POST',
+                body: formData,
+              });
+              if (res.ok) {
+                const data = await res.json();
+                const uploaded = data?.sources?.[0] || data?.source;
+                if (uploaded) {
+                  addDocumentSource(newId, uploaded);
+                }
+              }
+            } catch (err) {
+              console.warn('[DOCIUM] Background source upload warning:', err);
+            }
+          })
+        );
+      }
+
+      updateComposerDraft({ prompt: '', attachments: [], urls: [] });
+      rawFilesMapRef.current.clear();
+
+      router.push(`/workspace/${newId}`);
+    } finally {
+      setIsProcessing(false);
+      setProcessingStep('Analyzing prompt...');
     }
-
-    updateComposerDraft({ prompt: '', attachments: [], urls: [] });
-    rawFilesMapRef.current.clear();
-
-    router.push(`/workspace/${newId}`);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -753,7 +742,7 @@ export default function AiCreationHomepage() {
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.docx,.doc,.txt,.md,image/*"
+                accept=".pdf,.doc,.docx,.odt,.rtf,.xls,.xlsx,.xlsm,.ods,.csv,.tsv,.ppt,.pptx,.ppsx,.odp,.txt,.md,.markdown,.html,.htm,.json,.jsonl,.xml,.yaml,.yml,.toml,.ipynb,.epub,.eml,.tex,.log,.sql,.py,.js,.jsx,.ts,.tsx,.java,.c,.cpp,.cs,.go,.rs,.rb,.php,.sh,.ps1,.css,.scss,image/*"
                 onChange={handleFileInputChange}
                 className="hidden"
               />
@@ -777,16 +766,16 @@ export default function AiCreationHomepage() {
                 </button>
 
                 {showAttachMenu && (
-                  <div className="absolute left-0 bottom-full mb-2 sm:bottom-auto sm:top-full sm:mt-2 z-50 w-44 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl text-xs space-y-0.5 animate-in fade-in-50 zoom-in-95 duration-100">
+                  <div className="absolute left-0 bottom-full mb-2 sm:bottom-auto sm:top-full sm:mt-2 z-50 w-52 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl text-xs space-y-0.5 animate-in fade-in-50 zoom-in-95 duration-100">
                     <button
                       type="button"
                       onClick={() => {
                         fileInputRef.current?.click();
                         setShowAttachMenu(false);
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[var(--text)] hover:bg-[var(--accent)] font-medium transition-colors cursor-pointer"
                     >
-                      <FileUp className="h-3.5 w-3.5 text-[var(--primary)]" />
+                      <UploadCloud className="h-4 w-4 text-[var(--primary)] shrink-0" />
                       <span>Upload Files</span>
                     </button>
                     <button
@@ -795,30 +784,14 @@ export default function AiCreationHomepage() {
                         setShowUrlInput(true);
                         setShowAttachMenu(false);
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[var(--text)] hover:bg-[var(--accent)] font-medium transition-colors cursor-pointer"
                     >
-                      <Globe className="h-3.5 w-3.5 text-[var(--primary)]" />
+                      <Link2 className="h-4 w-4 text-[var(--primary)] shrink-0" />
                       <span>Add Web URL</span>
                     </button>
                   </div>
                 )}
               </div>
-
-              {/* Quick URL Button */}
-              <button
-                type="button"
-                onClick={() => setShowUrlInput(!showUrlInput)}
-                disabled={isProcessing}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  showUrlInput || composerDraft.urls.length > 0
-                    ? 'border-[var(--primary)] bg-[var(--primary-light)] text-[var(--primary)] font-semibold'
-                    : 'border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-                }`}
-                title="Add reference URL source"
-              >
-                <Globe className="h-3.5 w-3.5" />
-                <span>URL</span>
-              </button>
 
               {/* Tools / Capabilities Popover Trigger */}
               <div className="relative" ref={toolsPopoverRef}>
@@ -933,57 +906,45 @@ export default function AiCreationHomepage() {
                 )}
               </div>
 
-              {/* Format Selector Pills */}
+              {/* Format Selector Pills (Explicit Doc / Sheet / Slides selection) */}
               <div className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => updateComposerDraft({ format: 'auto' })}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    composerDraft.format === 'auto'
-                      ? 'bg-[var(--primary)] text-white shadow-2xs'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                  }`}
-                  title="AI automatically determines best format"
-                >
-                  Auto
-                </button>
-                <button
-                  type="button"
                   onClick={() => updateComposerDraft({ format: 'doc' })}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
-                    composerDraft.format === 'doc'
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    selectedFormat === 'doc'
                       ? 'bg-[var(--primary)] text-white shadow-2xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
-                  title="Document format"
+                  title="Document workspace"
                 >
-                  <FileText className="h-3 w-3" />
+                  <FileText className="h-3.5 w-3.5" />
                   <span>Doc</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => updateComposerDraft({ format: 'sheet' })}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
-                    composerDraft.format === 'sheet'
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    selectedFormat === 'sheet'
                       ? 'bg-[var(--primary)] text-white shadow-2xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
-                  title="Spreadsheet format"
+                  title="Spreadsheet workspace"
                 >
-                  <Table className="h-3 w-3" />
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
                   <span>Sheet</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => updateComposerDraft({ format: 'slide' })}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
-                    composerDraft.format === 'slide'
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    selectedFormat === 'slide'
                       ? 'bg-[var(--primary)] text-white shadow-2xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
-                  title="Presentation slide format"
+                  title="Presentation slide workspace"
                 >
-                  <Presentation className="h-3 w-3" />
+                  <Presentation className="h-3.5 w-3.5" />
                   <span>Slides</span>
                 </button>
               </div>

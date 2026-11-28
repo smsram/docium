@@ -637,6 +637,7 @@ export function ContextMenu({
 
   // ==================== D. TABLE MENU ====================
   const renderTableMenu = () => {
+    const breakAcrossPages = editor.getAttributes('table')?.breakAcrossPages !== false;
     return (
       <div className="flex flex-col w-full">
         <MenuItem
@@ -705,6 +706,14 @@ export function ContextMenu({
             />
           ))}
         </div>
+
+        <MenuDivider />
+
+        <MenuItem
+          icon={Split}
+          label={breakAcrossPages ? '✓ Break Rows Across Pages' : 'Break Rows Across Pages'}
+          onClick={() => runAndClose(() => editor.chain().focus().setTableBreakAcrossPages(!breakAcrossPages).run())}
+        />
 
         <MenuDivider />
 

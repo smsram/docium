@@ -114,6 +114,7 @@ export class OpenAICompatibleAdapter implements BaseProviderAdapter {
       messages: formattedMessages,
       stream: true,
       temperature: options.temperature ?? 0.4,
+      ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
     };
 
     if (tools.length > 0) {

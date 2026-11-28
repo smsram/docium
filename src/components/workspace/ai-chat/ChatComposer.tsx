@@ -13,6 +13,12 @@ import {
   FileSpreadsheet,
   Presentation,
   AtSign,
+  Pencil,
+  Loader2,
+  AlertCircle,
+  FileCode2,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import { ToolsPopover } from './ToolsPopover';
 import { AttachMenu } from './AttachMenu';
@@ -45,6 +51,11 @@ interface ChatComposerProps {
     imageGeneration: boolean;
     chartsAndData: boolean;
   };
+  toolAvailability?: {
+    internetSearch?: boolean;
+    imageGeneration?: boolean;
+    chartsAndData?: boolean;
+  };
   onToggleTool: (toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData', val: boolean) => void;
   currentProviderId?: ProviderId;
   currentModelId?: string;
@@ -52,6 +63,12 @@ interface ChatComposerProps {
   workspaceId?: string;
   workspaceSources?: Array<{ id: string; title: string; type: string; fileSize?: string }>;
   onMentionSelect?: (source: { id: string; title: string; type: string; size?: string }) => void;
+  isEditingMessage?: boolean;
+  onCancelEditMessage?: () => void;
+  isUploadingFiles?: boolean;
+  uploadError?: string | null;
+  onDismissUploadError?: () => void;
+  onDropFiles?: (files: FileList | File[]) => void;
 }
 
 export function ChatComposer({
@@ -65,6 +82,7 @@ export function ChatComposer({
   onTriggerFileUpload,
   onAddUrlSource,
   enabledTools,
+  toolAvailability,
   onToggleTool,
   currentProviderId,
   currentModelId,
@@ -72,15 +90,172 @@ export function ChatComposer({
   workspaceId,
   workspaceSources,
   onMentionSelect,
+  isEditingMessage = false,
+  onCancelEditMessage,
+  isUploadingFiles = false,
+  uploadError = null,
+  onDismissUploadError,
+  onDropFiles,
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const toolsButtonRef = useRef<HTMLButtonElement>(null);
   const attachButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Voice recording & live spectrum analyzer state
+  const [isRecording, setIsRecording] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceBars, setVoiceBars] = useState<number[]>(() => Array(14).fill(0.18));
+  const recognitionRef = useRef<any>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const voiceRafRef = useRef<number | null>(null);
+  const baseInputBeforeVoiceRef = useRef<string>('');
+  const finalizedVoiceTextRef = useRef<string>('');
+  const onChangeInputRef = useRef(onChangeInput);
+  onChangeInputRef.current = onChangeInput;
+
+  const stopVoiceRecording = useCallback(() => {
+    setIsRecording(false);
+    setVoiceBars(Array(14).fill(0.18));
+
+    if (voiceRafRef.current !== null) {
+      cancelAnimationFrame(voiceRafRef.current);
+      voiceRafRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      mediaStreamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close();
+      } catch {}
+      audioCtxRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopVoiceRecording();
+    };
+  }, [stopVoiceRecording]);
+
+  const startVoiceRecording = useCallback(async () => {
+    if (typeof window === 'undefined') return;
+    setVoiceError(null);
+
+    const SpeechRecognitionCtor =
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionCtor) {
+      setVoiceError('Voice transcription is not supported in this browser. Try Chrome or Edge.');
+      return;
+    }
+
+    baseInputBeforeVoiceRef.current = input.trim();
+    finalizedVoiceTextRef.current = '';
+    setIsRecording(true);
+
+    // 1. Live microphone audio spectrum analyzer (non-blocking if unavailable)
+    try {
+      if (navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          audioCtxRef.current = ctx;
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          const source = ctx.createMediaStreamSource(stream);
+          source.connect(analyser);
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+          const updateSpectrum = () => {
+            if (!audioCtxRef.current) return;
+            analyser.getByteFrequencyData(dataArray);
+            const bars: number[] = [];
+            const count = 14;
+            const step = Math.max(1, Math.floor(dataArray.length / count));
+            for (let b = 0; b < count; b++) {
+              const raw = dataArray[Math.min(dataArray.length - 1, b * step)] || 0;
+              bars.push(Math.max(0.16, Math.min(1, raw / 180)));
+            }
+            setVoiceBars(bars);
+            voiceRafRef.current = requestAnimationFrame(updateSpectrum);
+          };
+          voiceRafRef.current = requestAnimationFrame(updateSpectrum);
+        }
+      }
+    } catch {
+      // Fall back to gentle animated spectrum while SpeechRecognition runs
+    }
+
+    // 2. SpeechRecognition transcription
+    try {
+      const recognition = new SpeechRecognitionCtor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = navigator.language || 'en-US';
+
+      recognition.onresult = (event: any) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const txt = res[0]?.transcript || '';
+          if (res.isFinal) {
+            finalizedVoiceTextRef.current = `${finalizedVoiceTextRef.current} ${txt}`.trim();
+          } else {
+            interim += txt;
+          }
+        }
+        const combinedVoice = `${finalizedVoiceTextRef.current} ${interim}`.trim();
+        const base = baseInputBeforeVoiceRef.current;
+        const nextVal = base && combinedVoice ? `${base} ${combinedVoice}` : base || combinedVoice;
+        onChangeInputRef.current(nextVal);
+      };
+
+      recognition.onerror = (event: any) => {
+        const errCode = event?.error || 'error';
+        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+          setVoiceError('Microphone access was denied. Please allow mic permission in browser settings.');
+        } else if (errCode !== 'aborted' && errCode !== 'no-speech') {
+          setVoiceError(`Voice recognition error: ${errCode}`);
+        }
+        stopVoiceRecording();
+      };
+
+      recognition.onend = () => {
+        stopVoiceRecording();
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (err: any) {
+      setVoiceError(err?.message || 'Unable to start voice recording.');
+      stopVoiceRecording();
+    }
+  }, [input, stopVoiceRecording]);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
 
   const [toolsOpen, setToolsOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   // @attach Autocomplete state
   const [autocompleteOpen, setAutocompleteOpen] = useState(false);
@@ -233,18 +408,36 @@ export function ChatComposer({
       }
     }
 
+    if (e.key === 'Escape' && isEditingMessage && onCancelEditMessage) {
+      e.preventDefault();
+      onCancelEditMessage();
+      return;
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!isGenerating && (input.trim() || attachments.length > 0)) {
+      if (!isGenerating && !isUploadingFiles && (input.trim() || attachments.length > 0)) {
         onSend();
       }
     }
   };
 
+  useEffect(() => {
+    if (!isEditingMessage || !textareaRef.current) return;
+    const ta = textareaRef.current;
+    ta.focus();
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(180, Math.max(36, ta.scrollHeight))}px`;
+    const end = ta.value.length;
+    try {
+      ta.setSelectionRange(end, end);
+    } catch {}
+  }, [isEditingMessage, input]);
+
   const activeToolsCount = [
-    enabledTools.internetSearch,
-    enabledTools.imageGeneration,
-    enabledTools.chartsAndData,
+    (toolAvailability?.internetSearch ?? true) && enabledTools.internetSearch,
+    (toolAvailability?.imageGeneration ?? true) && enabledTools.imageGeneration,
+    (toolAvailability?.chartsAndData ?? true) && enabledTools.chartsAndData,
   ].filter(Boolean).length;
 
   const currentModelMeta = currentModelId && currentProviderId
@@ -252,11 +445,14 @@ export function ChatComposer({
     : undefined;
   const modelDisplayName = currentModelMeta?.name || currentModelId?.replace(/^@cf\//, '').split('/').pop() || 'Select Model';
 
-  const getSourceIcon = (type: string) => {
-    if (type.startsWith('image/')) return ImageIcon;
-    if (type === 'xlsx' || type.includes('spreadsheet')) return FileSpreadsheet;
-    if (type === 'pptx' || type.includes('presentation')) return Presentation;
-    if (type === 'url') return Link2;
+  const getSourceIcon = (type: string, name?: string) => {
+    const t = (type || '').toLowerCase();
+    const n = (name || '').toLowerCase();
+    if (t.startsWith('image/') || t === 'image' || /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(n)) return ImageIcon;
+    if (t === 'xlsx' || t.includes('spreadsheet') || t.includes('excel') || /\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(n)) return FileSpreadsheet;
+    if (t === 'pptx' || t.includes('presentation') || t.includes('powerpoint') || /\.(pptx?|pptm|ppsx|odp)$/i.test(n)) return Presentation;
+    if (t === 'url') return Link2;
+    if (/\.(json|jsonl|xml|yaml|yml|ipynb|py|js|jsx|ts|tsx|sql|html|htm|css|sh|ps1)$/i.test(n)) return FileCode2;
     return FileText;
   };
 
@@ -264,30 +460,103 @@ export function ChatComposer({
     const t = (type || '').toLowerCase();
     const n = (name || '').toLowerCase();
     if (t === 'pdf' || t === 'application/pdf' || n.endsWith('.pdf')) return 'text-rose-500';
-    if (t === 'docx' || t.includes('word') || n.endsWith('.docx') || n.endsWith('.doc')) return 'text-blue-600';
-    if (t === 'xlsx' || t.includes('spreadsheet') || t.includes('csv')) return 'text-emerald-600';
-    if (t === 'pptx' || t.includes('presentation')) return 'text-amber-600';
-    if (t.startsWith('image/') || t === 'image') return 'text-purple-500';
+    if (t === 'docx' || t.includes('word') || /\.(docx?|odt|rtf)$/i.test(n)) return 'text-blue-600';
+    if (t === 'xlsx' || t.includes('spreadsheet') || t.includes('excel') || /\.(xlsx?|xlsm|ods|csv|tsv)$/i.test(n)) return 'text-emerald-600';
+    if (t === 'pptx' || t.includes('presentation') || t.includes('powerpoint') || /\.(pptx?|pptm|ppsx|odp)$/i.test(n)) return 'text-amber-600';
+    if (t.startsWith('image/') || t === 'image' || /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(n)) return 'text-purple-500';
     return 'text-[var(--primary)]';
   };
 
+  const getFormatBadge = (type: string, name?: string) => {
+    const ext = (name || '').split('.').pop()?.toUpperCase() || '';
+    if (ext && ext.length <= 5 && ext !== (name || '').toUpperCase()) {
+      return ext;
+    }
+    if (type.includes('pdf')) return 'PDF';
+    if (type.startsWith('image/')) return 'IMG';
+    return '';
+  };
+
   return (
-    <div className="relative border-t border-[var(--border)] bg-[var(--surface)] p-3 shrink-0">
+    <div
+      onDragOver={(e) => {
+        if (!onDropFiles) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!onDropFiles) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragOver(false);
+      }}
+      onDrop={(e) => {
+        if (!onDropFiles) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragOver(false);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          onDropFiles(e.dataTransfer.files);
+        }
+      }}
+      className={`relative border-t border-[var(--border)] bg-[var(--surface)] p-3 shrink-0 transition-colors ${
+        isDragOver ? 'bg-[var(--primary-light)]/40' : ''
+      }`}
+    >
+      {/* Upload / Voice Status / Error Feedback */}
+      {(isUploadingFiles || uploadError || voiceError) && (
+        <div className="mb-2 space-y-1">
+          {isUploadingFiles && (
+            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-muted)]">
+              <Loader2 className="h-3 w-3 animate-spin text-[var(--primary)]" />
+              <span>Uploading &amp; parsing attached document(s)...</span>
+            </div>
+          )}
+          {uploadError && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-600 dark:text-rose-400">
+              <span className="flex items-center gap-1.5 truncate">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{uploadError}</span>
+              </span>
+              {onDismissUploadError && (
+                <button type="button" onClick={onDismissUploadError} className="p-0.5 hover:opacity-80 cursor-pointer">
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+          {voiceError && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-600 dark:text-rose-400">
+              <span className="flex items-center gap-1.5 truncate">
+                <MicOff className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{voiceError}</span>
+              </span>
+              <button type="button" onClick={() => setVoiceError(null)} className="p-0.5 hover:opacity-80 cursor-pointer">
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Attached Source Chips */}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2 max-h-24 overflow-y-auto">
           {attachments.map((att) => {
-            const Icon = getSourceIcon(att.type);
+            const Icon = getSourceIcon(att.type, att.name);
             const iconColor = getSourceIconColor(att.type, att.name);
-            const isPdf = att.type === 'application/pdf' || att.type === 'pdf' || att.name.toLowerCase().endsWith('.pdf');
+            const badge = getFormatBadge(att.type, att.name);
             return (
               <div
                 key={att.id}
-                className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-1 text-xs text-[var(--text)] animate-in fade-in duration-100 max-w-[220px]"
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-1 text-xs text-[var(--text)] animate-in fade-in duration-100 max-w-[235px]"
               >
                 <Icon className={`h-3.5 w-3.5 shrink-0 ${iconColor}`} />
-                {isPdf && (
-                  <span className="rounded bg-rose-500/15 px-1 py-0 text-[9px] font-bold text-rose-600 shrink-0">PDF</span>
+                {badge && (
+                  <span className="rounded bg-[var(--accent)] px-1 py-0 text-[9px] font-mono font-semibold text-[var(--text-muted)] shrink-0">
+                    {badge}
+                  </span>
                 )}
                 <span className="truncate text-[11px] font-medium">{att.name}</span>
                 <button
@@ -357,7 +626,31 @@ export function ChatComposer({
       )}
 
       {/* Input Form Box */}
-      <div className="relative flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] focus-within:border-[var(--primary)] focus-within:ring-1 focus-within:ring-[var(--primary)]/20 shadow-xs transition-all">
+      <div
+        className={`relative flex flex-col rounded-2xl border bg-[var(--surface-elevated)] focus-within:border-[var(--primary)] focus-within:ring-1 focus-within:ring-[var(--primary)]/20 shadow-xs transition-all ${
+          isEditingMessage ? 'border-[var(--primary)]/70 ring-1 ring-[var(--primary)]/20' : 'border-[var(--border)]'
+        }`}
+      >
+        {isEditingMessage && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--accent)]/40 rounded-t-2xl text-[11px]">
+            <span className="flex items-center gap-1.5 font-medium text-[var(--primary)] truncate">
+              <Pencil className="h-3 w-3 shrink-0" />
+              <span>Editing message — replaces &amp; reruns from here</span>
+            </span>
+            {onCancelEditMessage && (
+              <button
+                type="button"
+                onClick={onCancelEditMessage}
+                className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-colors shrink-0 cursor-pointer"
+                title="Cancel edit (Esc)"
+              >
+                <X className="h-3 w-3" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Multiline Textarea */}
         <textarea
           ref={textareaRef}
@@ -370,110 +663,149 @@ export function ChatComposer({
         />
 
         {/* Action Controls Bar */}
-        <div className="flex items-center justify-between px-2.5 py-1.5">
-          {/* Left Controls: Attach, Tools & Model Selector */}
-          <div className="flex items-center gap-1 relative">
-            {/* Attach Control */}
-            <div className="relative">
-              <button
-                ref={attachButtonRef}
-                type="button"
-                onClick={() => {
-                  setAttachOpen(!attachOpen);
-                  setToolsOpen(false);
-                  setModelSelectorOpen(false);
-                }}
-                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  attachOpen
-                    ? 'bg-[var(--accent)] text-[var(--primary)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-                }`}
-                title="Attach files or links"
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-                <span className="text-[11px]">Attach</span>
-              </button>
-
-              <AttachMenu
-                isOpen={attachOpen}
-                onClose={() => setAttachOpen(false)}
-                anchorRef={attachButtonRef}
-                onTriggerFilePicker={onTriggerFileUpload}
-                onAddUrlSource={onAddUrlSource}
-              />
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+          {/* Left Controls: Live Voice Line Spectrum while Recording, otherwise Attach, Tools & Model Selector */}
+          {isRecording ? (
+            <div className="flex flex-1 min-w-0 items-center gap-2 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1">
+              <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+              <div className="flex flex-1 items-center gap-[3px] h-4 overflow-hidden" aria-label="Voice input spectrum">
+                {voiceBars.map((level, idx) => (
+                  <span
+                    key={idx}
+                    style={{ height: `${Math.round(level * 16)}px` }}
+                    className="flex-1 max-w-[3px] min-w-[2px] rounded-full bg-rose-500 transition-[height] duration-75"
+                  />
+                ))}
+              </div>
+              <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400 shrink-0">Listening...</span>
             </div>
-
-            {/* Tools Menu Toggle Control */}
-            <div className="relative">
-              <button
-                ref={toolsButtonRef}
-                type="button"
-                onClick={() => {
-                  setToolsOpen(!toolsOpen);
-                  setAttachOpen(false);
-                  setModelSelectorOpen(false);
-                }}
-                className={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  toolsOpen || activeToolsCount > 0
-                    ? 'bg-[var(--accent)] text-[var(--primary)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-                }`}
-                title="Manage AI capabilities"
-              >
-                <Wrench className="h-3.5 w-3.5" />
-                <span className="text-[11px]">Tools</span>
-                {activeToolsCount > 0 && (
-                  <span className="rounded-full bg-[var(--primary)] text-white text-[9px] px-1 font-mono font-bold">
-                    {activeToolsCount}
-                  </span>
-                )}
-              </button>
-
-              <ToolsPopover
-                isOpen={toolsOpen}
-                onClose={() => setToolsOpen(false)}
-                anchorRef={toolsButtonRef}
-                enabledTools={enabledTools}
-                onToggleTool={onToggleTool}
-              />
-            </div>
-
-            {/* Model Selector Control */}
-            {currentProviderId && currentModelId && onSelectModel && (
-              <div className="relative flex items-center">
+          ) : (
+            <div className="flex items-center gap-1 relative min-w-0">
+              {/* Attach Control */}
+              <div className="relative">
                 <button
-                  ref={modelButtonRef}
+                  ref={attachButtonRef}
                   type="button"
                   onClick={() => {
-                    setModelSelectorOpen(!modelSelectorOpen);
-                    setAttachOpen(false);
+                    setAttachOpen(!attachOpen);
                     setToolsOpen(false);
+                    setModelSelectorOpen(false);
                   }}
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
-                    modelSelectorOpen
+                  className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    attachOpen
                       ? 'bg-[var(--accent)] text-[var(--primary)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
                   }`}
-                  title={`AI Model: ${modelDisplayName} (${currentProviderId}) - Click to switch`}
-                  aria-label={`Select AI Model: current model is ${modelDisplayName}`}
+                  title="Attach files or links"
                 >
-                  <ProviderLogo providerId={currentProviderId} size={15} />
+                  <Paperclip className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">Attach</span>
                 </button>
 
-                <ModelSelectorPopover
-                  isOpen={modelSelectorOpen}
-                  onClose={() => setModelSelectorOpen(false)}
-                  anchorRef={modelButtonRef}
-                  currentProviderId={currentProviderId}
-                  currentModelId={currentModelId}
-                  onSelectModel={onSelectModel}
+                <AttachMenu
+                  isOpen={attachOpen}
+                  onClose={() => setAttachOpen(false)}
+                  anchorRef={attachButtonRef}
+                  onTriggerFilePicker={onTriggerFileUpload}
+                  onAddUrlSource={onAddUrlSource}
                 />
               </div>
-            )}
-          </div>
 
-          {/* Right Control: Upward Arrow Send / Stop Button */}
-          <div>
+              {/* Tools Menu Toggle Control */}
+              <div className="relative">
+                <button
+                  ref={toolsButtonRef}
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(!toolsOpen);
+                    setAttachOpen(false);
+                    setModelSelectorOpen(false);
+                  }}
+                  className={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    toolsOpen || activeToolsCount > 0
+                      ? 'bg-[var(--accent)] text-[var(--primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
+                  }`}
+                  title="Manage AI capabilities"
+                >
+                  <Wrench className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">Tools</span>
+                  {activeToolsCount > 0 && (
+                    <span className="rounded-full bg-[var(--primary)] text-white text-[9px] px-1 font-mono font-bold">
+                      {activeToolsCount}
+                    </span>
+                  )}
+                </button>
+
+                <ToolsPopover
+                  isOpen={toolsOpen}
+                  onClose={() => setToolsOpen(false)}
+                  anchorRef={toolsButtonRef}
+                  enabledTools={enabledTools}
+                  toolAvailability={toolAvailability}
+                  onToggleTool={onToggleTool}
+                />
+              </div>
+
+              {/* Model Selector Control */}
+              {currentProviderId && currentModelId && onSelectModel && (
+                <div className="relative flex items-center">
+                  <button
+                    ref={modelButtonRef}
+                    type="button"
+                    onClick={() => {
+                      setModelSelectorOpen(!modelSelectorOpen);
+                      setAttachOpen(false);
+                      setToolsOpen(false);
+                    }}
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
+                      modelSelectorOpen
+                        ? 'bg-[var(--accent)] text-[var(--primary)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
+                    }`}
+                    title={`AI Model: ${modelDisplayName} (${currentProviderId}) - Click to switch`}
+                    aria-label={`Select AI Model: current model is ${modelDisplayName}`}
+                  >
+                    <ProviderLogo providerId={currentProviderId} size={15} />
+                  </button>
+
+                  <ModelSelectorPopover
+                    isOpen={modelSelectorOpen}
+                    onClose={() => setModelSelectorOpen(false)}
+                    anchorRef={modelButtonRef}
+                    currentProviderId={currentProviderId}
+                    currentModelId={currentModelId}
+                    onSelectModel={onSelectModel}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Right Control: Voice Input + Upward Arrow Send / Stop Button */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isGenerating && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) {
+                    stopVoiceRecording();
+                  } else {
+                    void startVoiceRecording();
+                  }
+                }}
+                className={`flex h-7 w-7 items-center justify-center rounded-full transition-all cursor-pointer ${
+                  isRecording
+                    ? 'bg-rose-500 text-white shadow-xs animate-pulse'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
+                }`}
+                title={isRecording ? 'Stop voice input' : 'Voice input'}
+                aria-label={isRecording ? 'Stop voice input' : 'Start voice input'}
+              >
+                {isRecording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+              </button>
+            )}
+
             {isGenerating ? (
               <button
                 type="button"
@@ -486,14 +818,17 @@ export function ChatComposer({
             ) : (
               <button
                 type="button"
-                onClick={onSend}
-                disabled={!input.trim() && attachments.length === 0}
+                onClick={() => {
+                  if (isRecording) stopVoiceRecording();
+                  onSend();
+                }}
+                disabled={isUploadingFiles || (!input.trim() && attachments.length === 0)}
                 className={`flex h-7 w-7 items-center justify-center rounded-full transition-all shadow-xs cursor-pointer ${
-                  input.trim() || attachments.length > 0
+                  !isUploadingFiles && (input.trim() || attachments.length > 0)
                     ? 'bg-[var(--primary)] text-white hover:bg-[var(--primary-hover)]'
                     : 'bg-[var(--border)] text-[var(--text-muted)] opacity-50 cursor-not-allowed'
                 }`}
-                title="Send message"
+                title={isUploadingFiles ? 'Waiting for file upload...' : 'Send message'}
               >
                 <ArrowUp className="h-4 w-4 stroke-[2.5]" />
               </button>

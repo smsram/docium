@@ -152,11 +152,50 @@ export function isCredentialError(statusOrError?: number | unknown, errorMessage
 
   const lower = text.toLowerCase();
 
+  // 0. Check explicit quota, daily neuron allocation, credit, billing, and auth failures FIRST
+  // (Providers such as Cloudflare Workers AI sometimes wrap daily neuron quota exhaustion [4006]
+  // inside HTTP 400 payloads, so allocation/quota markers must take precedence over generic 400 rejection.)
+  if (
+    lower.includes('[4006]') ||
+    lower.includes('4006') && (lower.includes('neuron') || lower.includes('aierror') || lower.includes('allocation')) ||
+    lower.includes('daily free allocation') ||
+    lower.includes('free allocation') ||
+    lower.includes('10,000 neurons') ||
+    lower.includes('neurons') && (lower.includes('used up') || lower.includes('exhaust') || lower.includes('limit') || lower.includes('quota')) ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('exceeded your current quota') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('rate limit') ||
+    lower.includes('rate_limit') ||
+    lower.includes('too many requests') ||
+    lower.includes('limit exceeded') ||
+    lower.includes('daily limit') ||
+    lower.includes('usage limit') ||
+    lower.includes('insufficient credits') ||
+    lower.includes('insufficient balance') ||
+    lower.includes('out of credits') ||
+    lower.includes('credit balance') ||
+    lower.includes('payment required') ||
+    lower.includes('billing') && (lower.includes('limit') || lower.includes('hard') || lower.includes('exhaust') || lower.includes('active')) ||
+    lower.includes('invalid api key') ||
+    lower.includes('incorrect api key') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('authentication error') ||
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 429
+  ) {
+    return true;
+  }
+
   // 1. Explicit non-credential errors that MUST NEVER trigger rotation:
-  // Deterministic 400 Bad Request, payload schema errors, invalid image input must NEVER rotate
+  // Deterministic 400 Bad Request, payload schema errors, context limit, invalid image input must NEVER rotate
   if (
     status === 400 ||
     lower.includes('400 bad request') ||
+    lower.includes('context length') ||
+    lower.includes('maximum context') ||
     lower.includes('property image_url') ||
     lower.includes('only supports base64') ||
     lower.includes('invalid request') ||
@@ -462,11 +501,16 @@ export async function executeWithKeyRotation<T>(params: {
       const errMsg = err instanceof Error ? err.message : String(err);
       lastError = errMsg;
 
-      if (isCredentialError(undefined, errMsg)) {
-        // Track rate limit cooldown
-        if (errMsg.toLowerCase().includes('rate limit') || errMsg.toLowerCase().includes('quota')) {
-          setKeyCooldown(params.providerId, key, 60);
-        }
+      if (isCredentialError(err, errMsg)) {
+        const lowerMsg = errMsg.toLowerCase();
+        const isHardQuota =
+          lowerMsg.includes('quota') ||
+          lowerMsg.includes('daily') ||
+          lowerMsg.includes('credit') ||
+          lowerMsg.includes('billing') ||
+          lowerMsg.includes('insufficient') ||
+          lowerMsg.includes('exhaust');
+        setKeyCooldown(params.providerId, key, isHardQuota ? 1800 : 60);
 
         if (i < orderedKeys.length - 1) {
           if (params.onRotate) {
@@ -508,10 +552,11 @@ export async function executeWithCloudflarePairRotation<T>(params: {
     return { error: 'Cloudflare Account ID and API Token are required.' };
   }
 
+  const orderedPairs = orderCloudflarePairsByAvailability(pairs);
   let lastError = '';
 
-  for (let i = 0; i < pairs.length; i++) {
-    const pair = pairs[i];
+  for (let i = 0; i < orderedPairs.length; i++) {
+    const pair = orderedPairs[i];
     try {
       const res = await params.runner(pair, i);
       return { result: res };
@@ -519,16 +564,27 @@ export async function executeWithCloudflarePairRotation<T>(params: {
       const errMsg = err instanceof Error ? err.message : String(err);
       lastError = errMsg;
 
-      if (isCredentialError(undefined, errMsg)) {
-        setKeyCooldown('cloudflare', `${pair.accountId}:${pair.apiToken}`, 60);
+      if (isCredentialError(err, errMsg)) {
+        const lowerMsg = errMsg.toLowerCase();
+        const isAccountQuota =
+          lowerMsg.includes('quota') ||
+          lowerMsg.includes('limit') ||
+          lowerMsg.includes('neuron') ||
+          lowerMsg.includes('allocation') ||
+          lowerMsg.includes('4006') ||
+          lowerMsg.includes('credit') ||
+          lowerMsg.includes('billing') ||
+          lowerMsg.includes('insufficient') ||
+          lowerMsg.includes('exhaust');
+        setCloudflarePairCooldown(pair, isAccountQuota ? 3600 : 120, isAccountQuota);
 
-        if (i < pairs.length - 1) {
+        if (i < orderedPairs.length - 1) {
           if (params.onRotate) {
             params.onRotate(i, i + 1, errMsg);
           }
           if (process.env.NODE_ENV !== 'production') {
             console.warn(
-              `[Cloudflare] Pair ${i + 1}/${pairs.length} (Account: ${maskSecret(pair.accountId)}, Token: ${maskSecret(pair.apiToken)}) failed. Rotating to pair ${i + 2}...`
+              `[Cloudflare] Pair ${i + 1}/${orderedPairs.length} (Account: ${maskSecret(pair.accountId)}, Token: ${maskSecret(pair.apiToken)}) failed. Rotating to pair ${i + 2}...`
             );
           }
           continue;
@@ -541,6 +597,6 @@ export async function executeWithCloudflarePairRotation<T>(params: {
   }
 
   return {
-    error: `All ${pairs.length} configured Cloudflare Account ID / API Token pairs failed. Most recent error: ${lastError}`,
+    error: `All ${orderedPairs.length} configured Cloudflare Account ID / API Token pairs failed. Most recent error: ${lastError}`,
   };
 }

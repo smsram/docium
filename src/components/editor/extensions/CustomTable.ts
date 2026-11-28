@@ -54,6 +54,7 @@ declare module '@tiptap/core' {
       setCellVerticalAlign: (align: 'top' | 'middle' | 'bottom') => ReturnType;
       setCellBorderStyle: (borderStyle: 'solid' | 'dashed' | 'none', borderColor?: string) => ReturnType;
       applyTableStylePreset: (preset: 'grid' | 'forest' | 'striped' | 'minimal' | 'executive' | 'navy' | 'slate') => ReturnType;
+      setTableBreakAcrossPages: (allow: boolean) => ReturnType;
     };
   }
 }
@@ -126,11 +127,23 @@ export const CustomTable = Table.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
+      tableId: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-table-id') || null,
+        renderHTML: (attrs) =>
+          attrs.tableId ? { 'data-table-id': String(attrs.tableId) } : {},
+      },
       isContinuation: {
         default: false,
         parseHTML: (el) => el.getAttribute('data-split-continuation') === 'true',
         renderHTML: (attrs) =>
           attrs.isContinuation ? { 'data-split-continuation': 'true' } : {},
+      },
+      breakAcrossPages: {
+        default: true,
+        parseHTML: (el) => el.getAttribute('data-break-across-pages') !== 'false',
+        renderHTML: (attrs) =>
+          attrs.breakAcrossPages === false ? { 'data-break-across-pages': 'false' } : {},
       },
     };
   },
@@ -138,6 +151,57 @@ export const CustomTable = Table.extend({
   addCommands() {
     return {
       ...this.parent?.(),
+      setTableBreakAcrossPages:
+        (allow: boolean) =>
+        ({ state, dispatch }) => {
+          const { $from } = state.selection;
+          let targetIdx = -1;
+          for (let d = $from.depth; d > 0; d--) {
+            if ($from.node(d).type.name === 'table') {
+              const tablePos = $from.before(d);
+              let topIdx = 0;
+              state.doc.forEach((_n, off, i) => {
+                if (off === tablePos) targetIdx = i;
+                topIdx = i;
+              });
+              void topIdx;
+              break;
+            }
+          }
+          if (targetIdx < 0) return false;
+
+          const topNodes: Array<{ node: any; pos: number }> = [];
+          state.doc.forEach((n, off) => topNodes.push({ node: n, pos: off }));
+
+          // Walk backward to the start of a split continuation table chain, then forward through all parts
+          let chainStart = targetIdx;
+          while (
+            chainStart > 0 &&
+            topNodes[chainStart].node.attrs?.isContinuation &&
+            topNodes[chainStart - 1].node.type.name === 'table'
+          ) {
+            chainStart--;
+          }
+          let chainEnd = targetIdx;
+          while (
+            chainEnd + 1 < topNodes.length &&
+            topNodes[chainEnd + 1].node.type.name === 'table' &&
+            topNodes[chainEnd + 1].node.attrs?.isContinuation
+          ) {
+            chainEnd++;
+          }
+
+          const tr = state.tr;
+          for (let k = chainStart; k <= chainEnd; k++) {
+            const item = topNodes[k];
+            tr.setNodeMarkup(item.pos, undefined, {
+              ...item.node.attrs,
+              breakAcrossPages: allow,
+            });
+          }
+          if (dispatch) dispatch(tr);
+          return true;
+        },
       setCellBackground:
         (color: string | null) =>
         ({ commands }) => {

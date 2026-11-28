@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { X, History, RotateCcw, Plus, Calendar, Bookmark } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, History, RotateCcw, Plus, Calendar, Bookmark, Trash2 } from 'lucide-react';
 import { DocumentVersionSnapshot } from '@/lib/types';
 
 interface VersionHistoryModalProps {
@@ -11,6 +11,7 @@ interface VersionHistoryModalProps {
   currentWordCount: number;
   onSaveCurrentVersion: (title: string) => void;
   onRestoreVersion: (version: DocumentVersionSnapshot) => void;
+  onDeleteVersion?: (versionId: string) => void;
 }
 
 export function VersionHistoryModal({
@@ -20,12 +21,28 @@ export function VersionHistoryModal({
   currentWordCount,
   onSaveCurrentVersion,
   onRestoreVersion,
+  onDeleteVersion,
 }: VersionHistoryModalProps) {
   const [selectedVersion, setSelectedVersion] = useState<DocumentVersionSnapshot | null>(
     versions[0] || null
   );
   const [newVersionName, setNewVersionName] = useState('');
   const [isNaming, setIsNaming] = useState(false);
+
+  // Keep selectedVersion synchronized when modal opens or new snapshots arrive/delete
+  useEffect(() => {
+    if (!isOpen) return;
+    if (versions.length === 0) {
+      setSelectedVersion(null);
+      return;
+    }
+    setSelectedVersion((prev) => {
+      if (prev && versions.some((v) => v.id === prev.id)) {
+        return versions.find((v) => v.id === prev.id) || versions[0];
+      }
+      return versions[0];
+    });
+  }, [isOpen, versions]);
 
   if (!isOpen) return null;
 
@@ -121,7 +138,7 @@ export function VersionHistoryModal({
                           : 'border-transparent hover:bg-[var(--accent)]'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <span className="font-semibold text-[11px] text-[var(--text)] flex items-center gap-1.5 truncate">
                           {ver.isNamed ? (
                             <Bookmark className="h-3 w-3 text-amber-500 fill-amber-500 shrink-0" />
@@ -130,9 +147,32 @@ export function VersionHistoryModal({
                           )}
                           <span className="truncate">{ver.title}</span>
                         </span>
-                        <span className="text-[10px] text-[var(--text-muted)] font-mono shrink-0">
-                          {ver.wordCount} words
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-[10px] text-[var(--text-muted)] font-mono">
+                            {ver.wordCount}w
+                          </span>
+                          {onDeleteVersion && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteVersion(ver.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onDeleteVersion(ver.id);
+                                }
+                              }}
+                              className="p-0.5 rounded text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10"
+                              title="Delete snapshot"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
                         <Calendar className="h-2.5 w-2.5" />
@@ -170,9 +210,9 @@ export function VersionHistoryModal({
                     Restore this version
                   </button>
                 </div>
-                <div className="flex-1 overflow-y-auto p-6 text-xs text-[var(--text)]">
+                <div className="flex-1 overflow-y-auto p-6 text-xs text-[var(--text)] bg-white">
                   <div
-                    className="prose prose-sm dark:prose-invert max-w-none"
+                    className="tiptap max-w-none"
                     dangerouslySetInnerHTML={{ __html: selectedVersion.content }}
                   />
                 </div>

@@ -5,7 +5,11 @@
 
 import { ToolDefinition } from './types';
 import { safeFetch } from '../security/ssrfGuard';
-import { parseCommaSeparatedKeys } from '../credentials';
+import {
+  executeWithKeyRotation,
+  isCredentialError,
+  parseCommaSeparatedKeys,
+} from '../credentials';
 
 export interface NormalizedSearchResultItem {
   title: string;
@@ -75,207 +79,227 @@ export const webSearchTool: ToolDefinition = {
       };
     }
 
+    const createHttpError = (msg: string, status: number): Error & { status: number } =>
+      Object.assign(new Error(msg), { status });
+
+    // Order providers so the selected provider is tried first, and other configured providers act as fallbacks on quota/auth failures
+    const candidateProviders: Array<'brave' | 'tavily' | 'serper' | 'searxng'> = [];
+    if (activeProvider === 'brave' || activeProvider === 'tavily' || activeProvider === 'serper' || activeProvider === 'searxng') {
+      candidateProviders.push(activeProvider);
+    }
+    for (const p of ['brave', 'tavily', 'serper'] as const) {
+      if (!candidateProviders.includes(p)) candidateProviders.push(p);
+    }
+
+    let lastSearchError: string | null = null;
+
     try {
-      // 1. Brave Search API
-      const braveKeys = parseCommaSeparatedKeys(braveKey || (activeProvider === 'brave' ? activeKey : ''));
-      if ((activeProvider === 'brave' || !activeProvider) && braveKeys.length > 0) {
-        for (let i = 0; i < braveKeys.length; i++) {
-          const key = braveKeys[i];
-          const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`, {
-            headers: { 'X-Subscription-Token': key },
-            signal: AbortSignal.timeout(9000),
+      for (const providerName of candidateProviders) {
+        if (providerName === 'brave') {
+          const rawBrave = (activeProvider === 'brave' ? activeKey : '') || braveKey || '';
+          if (parseCommaSeparatedKeys(rawBrave).length === 0) continue;
+
+          const exec = await executeWithKeyRotation({
+            providerId: 'brave',
+            rawKeys: rawBrave,
+            runner: async (key) => {
+              const res = await fetch(
+                `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`,
+                {
+                  headers: { 'X-Subscription-Token': key },
+                  signal: AbortSignal.timeout(9000),
+                }
+              );
+              if (!res.ok) {
+                const detail = await res.text().catch(() => '');
+                throw createHttpError(
+                  res.status === 429
+                    ? 'Brave Search rate limit or quota exceeded (HTTP 429).'
+                    : res.status === 401 || res.status === 403
+                      ? `Brave Search API credentials are invalid (HTTP ${res.status}).`
+                      : `Brave Search failed (HTTP ${res.status}): ${detail.slice(0, 160)}`,
+                  res.status
+                );
+              }
+              const json = await res.json();
+              const raw = json.web?.results || [];
+              return raw.map((r: { title?: string; url: string; description?: string; page_age?: string; age?: string }) => ({
+                title: r.title || extractDomain(r.url),
+                url: r.url,
+                snippet: r.description || '',
+                domain: extractDomain(r.url),
+                publishedDate: r.page_age || r.age || undefined,
+              })) as NormalizedSearchResultItem[];
+            },
           });
 
-          if (res.status === 401 || res.status === 403) {
-            if (i < braveKeys.length - 1) continue; // Try next key
-            return {
-              success: false,
-              error: `Brave Search API credentials are invalid (HTTP ${res.status}). Please check your API key in Settings > AI Providers.`,
-              activitySummary: 'Invalid search credentials',
-            };
-          }
-
-          if (res.status === 429) {
-            if (i < braveKeys.length - 1) continue;
-            return {
-              success: false,
-              error: 'Brave Search rate limit or quota exceeded (HTTP 429). Please try again shortly or check your quota.',
-              activitySummary: 'Search rate limit exceeded',
-            };
-          }
-
-          if (res.ok) {
-            const json = await res.json();
-            const raw = json.web?.results || [];
-            const results: NormalizedSearchResultItem[] = raw.map((r: { title?: string; url: string; description?: string; page_age?: string; age?: string }) => ({
-              title: r.title || extractDomain(r.url),
-              url: r.url,
-              snippet: r.description || '',
-              domain: extractDomain(r.url),
-              publishedDate: r.page_age || r.age || undefined,
-            }));
-
+          if (!exec.error && exec.result) {
+            const results = exec.result;
             return {
               success: true,
               data: { query, results, count: results.length, provider: 'brave' },
-              activitySummary: results.length > 0
-                ? `Searched web for "${query}" via Brave Search (${results.length} results)`
-                : `No results found for "${query}" on Brave Search`,
+              activitySummary:
+                results.length > 0
+                  ? `Searched web for "${query}" via Brave Search (${results.length} results)`
+                  : `No results found for "${query}" on Brave Search`,
             };
           }
+          lastSearchError = exec.error || 'Brave Search failed';
+          if (isCredentialError(undefined, lastSearchError)) continue; // Try next configured search provider
+          continue;
         }
-      }
 
-      // 2. Tavily Search API
-      const tavilyKeys = parseCommaSeparatedKeys(tavilyKey || (activeProvider === 'tavily' ? activeKey : ''));
-      if ((activeProvider === 'tavily' || !activeProvider) && tavilyKeys.length > 0) {
-        for (let i = 0; i < tavilyKeys.length; i++) {
-          const key = tavilyKeys[i];
-          const res = await fetch('https://api.tavily.com/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              api_key: key,
-              query,
-              max_results: limit,
-              include_snippets: true,
-            }),
-            signal: AbortSignal.timeout(9000),
+        if (providerName === 'tavily') {
+          const rawTavily = (activeProvider === 'tavily' ? activeKey : '') || tavilyKey || '';
+          if (parseCommaSeparatedKeys(rawTavily).length === 0) continue;
+
+          const exec = await executeWithKeyRotation({
+            providerId: 'tavily',
+            rawKeys: rawTavily,
+            runner: async (key) => {
+              const res = await fetch('https://api.tavily.com/search', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  api_key: key,
+                  query,
+                  max_results: limit,
+                  include_snippets: true,
+                }),
+                signal: AbortSignal.timeout(9000),
+              });
+              if (!res.ok) {
+                const detail = await res.text().catch(() => '');
+                throw createHttpError(
+                  res.status === 429
+                    ? 'Tavily Search rate limit or quota exceeded (HTTP 429).'
+                    : res.status === 401 || res.status === 403
+                      ? `Tavily Search API key is invalid (HTTP ${res.status}).`
+                      : `Tavily Search failed (HTTP ${res.status}): ${detail.slice(0, 160)}`,
+                  res.status
+                );
+              }
+              const json = await res.json();
+              const raw = json.results || [];
+              return raw.map((r: { title?: string; url: string; content?: string; published_date?: string; score?: number }) => ({
+                title: r.title || extractDomain(r.url),
+                url: r.url,
+                snippet: r.content || '',
+                domain: extractDomain(r.url),
+                publishedDate: r.published_date || undefined,
+                score: r.score,
+              })) as NormalizedSearchResultItem[];
+            },
           });
 
-          if (res.status === 401 || res.status === 403) {
-            if (i < tavilyKeys.length - 1) continue;
-            return {
-              success: false,
-              error: `Tavily Search API key is invalid (HTTP ${res.status}). Please check your API key in Settings > AI Providers.`,
-              activitySummary: 'Invalid search credentials',
-            };
-          }
-
-          if (res.status === 429) {
-            if (i < tavilyKeys.length - 1) continue;
-            return {
-              success: false,
-              error: 'Tavily Search rate limit or quota exceeded (HTTP 429). Please try again shortly.',
-              activitySummary: 'Search rate limit exceeded',
-            };
-          }
-
-          if (res.ok) {
-            const json = await res.json();
-            const raw = json.results || [];
-            const results: NormalizedSearchResultItem[] = raw.map((r: { title?: string; url: string; content?: string; published_date?: string; score?: number }) => ({
-              title: r.title || extractDomain(r.url),
-              url: r.url,
-              snippet: r.content || '',
-              domain: extractDomain(r.url),
-              publishedDate: r.published_date || undefined,
-              score: r.score,
-            }));
-
+          if (!exec.error && exec.result) {
+            const results = exec.result;
             return {
               success: true,
               data: { query, results, count: results.length, provider: 'tavily' },
-              activitySummary: results.length > 0
-                ? `Searched web for "${query}" via Tavily (${results.length} results)`
-                : `No results found for "${query}" on Tavily`,
+              activitySummary:
+                results.length > 0
+                  ? `Searched web for "${query}" via Tavily (${results.length} results)`
+                  : `No results found for "${query}" on Tavily`,
             };
           }
+          lastSearchError = exec.error || 'Tavily Search failed';
+          if (isCredentialError(undefined, lastSearchError)) continue;
+          continue;
         }
-      }
 
-      // 3. Serper (Google Search) API
-      const serperKeys = parseCommaSeparatedKeys(serperKey || (activeProvider === 'serper' ? activeKey : ''));
-      if ((activeProvider === 'serper' || !activeProvider) && serperKeys.length > 0) {
-        for (let i = 0; i < serperKeys.length; i++) {
-          const key = serperKeys[i];
-          const res = await fetch('https://google.serper.dev/search', {
-            method: 'POST',
-            headers: {
-              'X-API-KEY': key,
-              'Content-Type': 'application/json',
+        if (providerName === 'serper') {
+          const rawSerper = (activeProvider === 'serper' ? activeKey : '') || serperKey || '';
+          if (parseCommaSeparatedKeys(rawSerper).length === 0) continue;
+
+          const exec = await executeWithKeyRotation({
+            providerId: 'serper',
+            rawKeys: rawSerper,
+            runner: async (key) => {
+              const res = await fetch('https://google.serper.dev/search', {
+                method: 'POST',
+                headers: {
+                  'X-API-KEY': key,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ q: query, num: limit }),
+                signal: AbortSignal.timeout(9000),
+              });
+              if (!res.ok) {
+                const detail = await res.text().catch(() => '');
+                throw createHttpError(
+                  res.status === 429
+                    ? 'Serper rate limit or credit quota exceeded (HTTP 429).'
+                    : res.status === 401 || res.status === 403
+                      ? `Serper API key is invalid (HTTP ${res.status}).`
+                      : `Serper Search failed (HTTP ${res.status}): ${detail.slice(0, 160)}`,
+                  res.status
+                );
+              }
+              const json = await res.json();
+              const raw = json.organic || [];
+              return raw.map((r: { title?: string; link: string; snippet?: string; date?: string }) => ({
+                title: r.title || extractDomain(r.link),
+                url: r.link,
+                snippet: r.snippet || '',
+                domain: extractDomain(r.link),
+                publishedDate: r.date || undefined,
+              })) as NormalizedSearchResultItem[];
             },
-            body: JSON.stringify({ q: query, num: limit }),
-            signal: AbortSignal.timeout(9000),
           });
 
-          if (res.status === 401 || res.status === 403) {
-            if (i < serperKeys.length - 1) continue;
-            return {
-              success: false,
-              error: `Serper API key is invalid (HTTP ${res.status}). Please check your key in Settings > AI Providers.`,
-              activitySummary: 'Invalid search credentials',
-            };
-          }
-
-          if (res.status === 429) {
-            if (i < serperKeys.length - 1) continue;
-            return {
-              success: false,
-              error: 'Serper rate limit or credit quota exceeded (HTTP 429). Please try again shortly.',
-              activitySummary: 'Search rate limit exceeded',
-            };
-          }
-
-          if (res.ok) {
-            const json = await res.json();
-            const raw = json.organic || [];
-            const results: NormalizedSearchResultItem[] = raw.map((r: { title?: string; link: string; snippet?: string; date?: string }) => ({
-              title: r.title || extractDomain(r.link),
-              url: r.link,
-              snippet: r.snippet || '',
-              domain: extractDomain(r.link),
-              publishedDate: r.date || undefined,
-            }));
-
+          if (!exec.error && exec.result) {
+            const results = exec.result;
             return {
               success: true,
               data: { query, results, count: results.length, provider: 'serper' },
-              activitySummary: results.length > 0
-                ? `Searched web for "${query}" via Serper (${results.length} results)`
-                : `No results found for "${query}" on Serper`,
+              activitySummary:
+                results.length > 0
+                  ? `Searched web for "${query}" via Serper (${results.length} results)`
+                  : `No results found for "${query}" on Serper`,
             };
           }
+          lastSearchError = exec.error || 'Serper Search failed';
+          if (isCredentialError(undefined, lastSearchError)) continue;
+          continue;
         }
-      }
 
-      // 4. SearXNG Local Metasearch
-      if (activeProvider === 'searxng') {
-        const url = (context.apiKeys?.['searxngBaseUrl'] || 'http://localhost:8080').replace(/\/+$/, '');
-        try {
-          const res = await fetch(`${url}/search?q=${encodeURIComponent(query)}&format=json`, {
-            signal: AbortSignal.timeout(9000),
-          });
-          if (res.ok) {
-            const json = await res.json();
-            const raw = (json.results || []).slice(0, limit);
-            const results: NormalizedSearchResultItem[] = raw.map((r: { title?: string; url: string; content?: string; publishedDate?: string }) => ({
-              title: r.title || extractDomain(r.url),
-              url: r.url,
-              snippet: r.content || '',
-              domain: extractDomain(r.url),
-              publishedDate: r.publishedDate || undefined,
-            }));
+        if (providerName === 'searxng') {
+          const url = (context.apiKeys?.['searxngBaseUrl'] || 'http://localhost:8080').replace(/\/+$/, '');
+          try {
+            const res = await fetch(`${url}/search?q=${encodeURIComponent(query)}&format=json`, {
+              signal: AbortSignal.timeout(9000),
+            });
+            if (res.ok) {
+              const json = await res.json();
+              const raw = (json.results || []).slice(0, limit);
+              const results: NormalizedSearchResultItem[] = raw.map((r: { title?: string; url: string; content?: string; publishedDate?: string }) => ({
+                title: r.title || extractDomain(r.url),
+                url: r.url,
+                snippet: r.content || '',
+                domain: extractDomain(r.url),
+                publishedDate: r.publishedDate || undefined,
+              }));
 
-            return {
-              success: true,
-              data: { query, results, count: results.length, provider: 'searxng' },
-              activitySummary: `Searched web for "${query}" via SearXNG (${results.length} results)`,
-            };
+              return {
+                success: true,
+                data: { query, results, count: results.length, provider: 'searxng' },
+                activitySummary: `Searched web for "${query}" via SearXNG (${results.length} results)`,
+              };
+            }
+            lastSearchError = `SearXNG returned HTTP ${res.status}`;
+          } catch {
+            lastSearchError = `Could not connect to SearXNG at ${url}. Check your instance settings.`;
           }
-        } catch {
-          return {
-            success: false,
-            error: `Could not connect to SearXNG at ${url}. Check your instance settings.`,
-            activitySummary: 'SearXNG connection failed',
-          };
         }
       }
 
       return {
         success: false,
-        error: `Live search for "${query}" returned no results. Verify your search provider API key in Settings > AI Providers.`,
-        activitySummary: `No search results for "${query}"`,
+        error:
+          lastSearchError ||
+          `Live search for "${query}" returned no results. Verify your search provider API key in Settings > AI Providers.`,
+        activitySummary: lastSearchError ? 'Search failed' : `No search results for "${query}"`,
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Search error';

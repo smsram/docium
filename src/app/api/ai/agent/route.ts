@@ -216,7 +216,42 @@ export async function POST(req: NextRequest) {
       provider: searchProvider,
       apiKey: searchApiKey || '',
       baseUrl: body.searchConfig?.baseUrl,
+      fallbacks: Array.isArray(body.searchConfig?.fallbacks) ? body.searchConfig.fallbacks : undefined,
     };
+
+    const imageGenProvider = body.imageGenConfig?.provider;
+    let imageGenApiKey = body.imageGenConfig?.apiKey || '';
+    if (!imageGenApiKey && imageGenProvider) {
+      if (imageGenProvider === 'cloudflare-flux') {
+        imageGenApiKey = process.env.CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || '';
+      } else if (imageGenProvider === 'google-imagen') {
+        imageGenApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+      } else if (imageGenProvider === 'openai') {
+        imageGenApiKey = process.env.OPENAI_API_KEY || '';
+      } else if (imageGenProvider === 'stability') {
+        imageGenApiKey = process.env.STABILITY_API_KEY || '';
+      } else if (imageGenProvider === 'fal') {
+        imageGenApiKey = process.env.FAL_KEY || process.env.FAL_API_KEY || '';
+      } else if (imageGenProvider === 'replicate') {
+        imageGenApiKey = process.env.REPLICATE_API_TOKEN || '';
+      } else if (imageGenProvider === 'together') {
+        imageGenApiKey = process.env.TOGETHER_API_KEY || '';
+      }
+    }
+    const imageGenAccountId =
+      body.imageGenConfig?.accountId ||
+      (imageGenProvider === 'cloudflare-flux' ? process.env.CLOUDFLARE_ACCOUNT_ID || '' : '');
+
+    const resolvedImageGenConfig = imageGenProvider
+      ? {
+          provider: imageGenProvider,
+          apiKey: imageGenApiKey,
+          accountId: imageGenAccountId,
+          model: body.imageGenConfig?.model,
+          baseUrl: body.imageGenConfig?.baseUrl,
+          fallbacks: Array.isArray(body.imageGenConfig?.fallbacks) ? body.imageGenConfig.fallbacks : undefined,
+        }
+      : undefined;
 
     // Strict Backend Workspace Boundary Authorization:
     // Drop any files or sources from external workspaces before passing to orchestrator
@@ -250,6 +285,7 @@ export async function POST(req: NextRequest) {
       baseUrl,
       accountId: resolvedAccountId,
       searchConfig: resolvedSearchConfig,
+      imageGenConfig: resolvedImageGenConfig,
       enabledTools,
       workspaceFiles: safeWorkspaceFiles,
       activeDocument,

@@ -20,6 +20,7 @@ import { ViewTab } from './ViewTab';
 export type RibbonTabKey = 'home' | 'insert' | 'layout' | 'references' | 'review' | 'view';
 
 interface RibbonContainerProps {
+  workspaceId?: string;
   editor: Editor | null;
   // Layout states
   pageSize: DocumentPageSize;
@@ -92,6 +93,7 @@ const TABS: { id: RibbonTabKey; label: string }[] = [
 ];
 
 export function RibbonContainer({
+  workspaceId,
   editor,
   pageSize,
   orientation,
@@ -220,6 +222,7 @@ export function RibbonContainer({
 
           {activeTab === 'insert' && (
             <InsertTab
+              workspaceId={workspaceId}
               editor={editor}
               onOpenLinkModal={onOpenLinkModal}
               onOpenCitationModal={onOpenCitationModal}
