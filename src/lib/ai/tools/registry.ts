@@ -27,6 +27,7 @@ import { documentEditorTools } from './documentEditorTools';
 import { spreadsheetTools } from './spreadsheetTools';
 import { SPREADSHEET_WORKSPACE_TOOLS } from './spreadsheetWorkspaceTools';
 import { presentationTools } from './presentationTools';
+import { PRESENTATION_WORKSPACE_TOOLS } from './presentationWorkspaceTools';
 import { pdfTools } from './pdfTools';
 import { researchTools } from './researchTools';
 import { workspaceTools } from './workspaceTools';
@@ -46,6 +47,7 @@ export const ALL_TOOLS: ToolDefinition[] = [
   ...spreadsheetTools,
   ...(SPREADSHEET_WORKSPACE_TOOLS as unknown as ToolDefinition[]),
   ...presentationTools,
+  ...(PRESENTATION_WORKSPACE_TOOLS as unknown as ToolDefinition[]),
   ...pdfTools,
   ...researchTools,
   ...workspaceTools,
@@ -160,8 +162,13 @@ export async function executeTool(
     typeof timeoutMs === 'number'
       ? timeoutMs
       : toolName === 'inspect_source_image' ||
+        toolName === 'inspect_active_slide' ||
         toolName === 'generate_image' ||
         toolName === 'web_search' ||
+        toolName === 'search_web_images' ||
+        toolName === 'insert_slide_image' ||
+        toolName === 'set_slide_background' ||
+        toolName === 'add_slide' ||
         toolName === 'inspect_source_styles'
       ? 45000
       : 15000;

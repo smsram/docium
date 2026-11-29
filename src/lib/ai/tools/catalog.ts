@@ -2966,6 +2966,7 @@ import { readPdfPageTool, searchPdfContentTool } from './pdfTools';
 import { readSheetCellsTool } from './spreadsheetTools';
 import { SPREADSHEET_WORKSPACE_TOOLS } from './spreadsheetWorkspaceTools';
 import { readPresentationSlideTool } from './presentationTools';
+import { PRESENTATION_WORKSPACE_TOOLS } from './presentationWorkspaceTools';
 
 export const readSheetCellsCatalogTool: ToolCatalogEntry = {
   id: 'read_sheet_cells',
@@ -3078,10 +3079,15 @@ const INITIAL_CATALOG_TOOLS: ToolCatalogEntry[] = [
   fillPdfFormPlannedTool,
 ];
 
-// Combine initial core tools, document workspace tools, and spreadsheet workspace tools without duplicate IDs
+// Combine initial core tools, document workspace tools, spreadsheet tools, and presentation tools without duplicate IDs
 const seenToolIds = new Set<string>();
 export const TOOL_CATALOG: ToolCatalogEntry[] = [];
-for (const entry of [...INITIAL_CATALOG_TOOLS, ...DOCUMENT_WORKSPACE_TOOLS, ...SPREADSHEET_WORKSPACE_TOOLS]) {
+for (const entry of [
+  ...INITIAL_CATALOG_TOOLS,
+  ...DOCUMENT_WORKSPACE_TOOLS,
+  ...SPREADSHEET_WORKSPACE_TOOLS,
+  ...PRESENTATION_WORKSPACE_TOOLS,
+]) {
   if (!seenToolIds.has(entry.id)) {
     seenToolIds.add(entry.id);
     TOOL_CATALOG.push(entry);

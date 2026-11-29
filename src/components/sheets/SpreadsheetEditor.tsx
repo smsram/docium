@@ -25,6 +25,7 @@ import {
 } from '@/lib/sheets/cellUtils';
 import { evaluateWorkbook } from '@/lib/sheets/formulaEngine';
 import { extractNumericValue, formatCellValue } from '@/lib/sheets/numberFormat';
+import { countWrappedLines, measureTextWidth, type MeasureTextOptions } from '@/lib/sheets/textMeasure';
 import {
   exportSheetToCsv,
   exportWorkbookToHtml,
@@ -32,7 +33,7 @@ import {
   importSpreadsheetFile,
 } from '@/lib/sheets/xlsxCodec';
 import { printSpreadsheet } from '@/lib/sheets/printSheet';
-import { preloadPopularGoogleFonts } from '@/lib/editor/fontCatalog';
+import { preloadPopularGoogleFonts, resolveFontFamilyValue } from '@/lib/editor/fontCatalog';
 import { SpreadsheetTopBar } from './SpreadsheetTopBar';
 import { BorderPreset, CellStylePreset, SpreadsheetRibbon } from './SpreadsheetRibbon';
 import { FormulaBar } from './FormulaBar';
@@ -907,23 +908,124 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
   };
 
   // AutoFit column width & row height + shared layout helpers (all undo-tracked)
-  const handleAutoFitCol = (colLetter: string, pushHistory = true) => {
+
+  // Height (px) a row needs so no wrapped/multi-line cell content is clipped,
+  // or null when the row fits a single line at the default height.
+  const computeRowFitHeight = (
+    rowNum: number,
+    colWidth: (colLetter: string) => number,
+    extraCellUpdates: Record<string, Partial<CellData>> = {}
+  ): number | null => {
+    if (!currentSheet) return null;
+    const maxC = currentSheet.colCount || 26;
+    let neededPx = 0;
+    let anyCell = false;
+    for (let c = 0; c < maxC; c++) {
+      const colL = colIndexToLetter(c);
+      const coord = `${colL}${rowNum}`;
+      const cell = currentSheet.cells[coord];
+      if (!cell?.value) continue;
+      anyCell = true;
+      const evalV = evaluatedMap.get(`${currentSheet.id}::${coord}`) ?? cell.value;
+      const disp = formatCellValue(evalV, cell);
+      const opts: MeasureTextOptions = {
+        fontFamily: resolveFontFamilyValue(cell?.fontFamily),
+        fontSize: cell?.fontSize,
+        bold: cell?.bold,
+        italic: cell?.italic,
+      };
+      const wraps = cell.wrapText || Boolean(extraCellUpdates[coord]?.wrapText);
+      // Non-wrapped cells render on a single line (whitespace-nowrap).
+      const lineCount = wraps ? countWrappedLines(disp, Math.max(20, colWidth(colL) - 18), opts) : 1;
+      const linePx = Math.max(1, cell?.fontSize || 10.5) * (96 / 72) * 1.25; // leading-tight
+      neededPx = Math.max(neededPx, lineCount * linePx + 10);
+    }
+    if (!anyCell) return null;
+    return Math.min(360, Math.max(26, Math.ceil(neededPx)));
+  };
+
+  // Shared across a multi-column AutoFit run so later columns see the
+  // widths/wrap flags decided by earlier ones in the same pass.
+  const handleAutoFitCol = (
+    colLetter: string,
+    pushHistory = true,
+    shared?: { widthOverrides: Record<string, number>; wrapUpdates: Record<string, Partial<CellData>> }
+  ) => {
     if (!doc || !currentSheet || currentSheet.protected) return;
     if (pushHistory) pushUndoSnapshot();
-    let maxChars = 6;
+
+    const MAX_COL_PX = 600;
+    const CELL_PAD_PX = 18;
     const maxR = currentSheet.rowCount || 100;
+
+    // First pass: measure each cell's widest rendered line.
+    const fitted: { row: number; cell: CellData; disp: string; opts: MeasureTextOptions; maxLineW: number }[] = [];
+    let maxW = 0;
     for (let r = 1; r <= maxR; r++) {
       const coord = `${colLetter}${r}`;
       const cell = currentSheet.cells[coord];
       if (!cell?.value) continue;
       const evalV = evaluatedMap.get(`${currentSheet.id}::${coord}`) ?? cell.value;
       const disp = formatCellValue(evalV, cell);
-      maxChars = Math.max(maxChars, disp.length);
+      const opts: MeasureTextOptions = {
+        fontFamily: resolveFontFamilyValue(cell?.fontFamily),
+        fontSize: cell?.fontSize,
+        bold: cell?.bold,
+        italic: cell?.italic,
+      };
+      const maxLineW = measureTextWidth(disp, opts);
+      fitted.push({ row: r, cell, disp, opts, maxLineW });
+      maxW = Math.max(maxW, maxLineW);
     }
-    const widthPx = Math.max(64, Math.min(420, Math.round(maxChars * 7.8 + 20)));
+
+    // 6px padding on each side + 1px borders + a small sub-pixel buffer.
+    const widthOverrides = shared?.widthOverrides ?? {};
+    const wrapUpdates = shared?.wrapUpdates ?? {};
+
+    const widthPx = Math.max(64, Math.min(MAX_COL_PX, Math.ceil(maxW) + CELL_PAD_PX));
+    widthOverrides[colLetter] = widthPx;
+    const contentW = widthPx - CELL_PAD_PX;
+
+    // Content wider than the max column width wraps onto new lines in the
+    // same cell instead of being clipped by the ellipsis.
+    const cellUpdates: Record<string, Partial<CellData>> = {};
+    const wrapRows = new Set<number>();
+    for (const f of fitted) {
+      const alreadyWrapped = f.cell?.wrapText || Boolean(wrapUpdates[`${colLetter}${f.row}`]?.wrapText);
+      if (f.maxLineW > contentW) {
+        wrapRows.add(f.row);
+        if (!alreadyWrapped) {
+          cellUpdates[`${colLetter}${f.row}`] = { wrapText: true };
+          wrapUpdates[`${colLetter}${f.row}`] = { wrapText: true };
+        }
+      } else if (alreadyWrapped) {
+        // Already wrapped: re-fit its height against the new column width.
+        wrapRows.add(f.row);
+      }
+    }
+
     updateSheetData(doc.id, currentSheet.id, {
       colProps: { ...(currentSheet.colProps || {}), [colLetter]: { ...(currentSheet.colProps?.[colLetter] || {}), width: widthPx } },
     });
+    if (Object.keys(cellUpdates).length > 0) {
+      updateSheetCells(doc.id, currentSheet.id, cellUpdates);
+    }
+
+    // Grow the rows that now render multiple wrapped lines so no line is
+    // hidden behind the fixed row height (measured across all columns).
+    if (wrapRows.size > 0) {
+      const nextRowProps = { ...(currentSheet.rowProps || {}) };
+      const colWidth = (l: string) => (widthOverrides[l] ?? currentSheet.colProps?.[l]?.width) || 104;
+      for (const rowNum of wrapRows) {
+        const height = computeRowFitHeight(rowNum, colWidth, wrapUpdates);
+        if (height != null) {
+          nextRowProps[rowNum] = { ...(nextRowProps[rowNum] || {}), height };
+        } else {
+          delete nextRowProps[rowNum];
+        }
+      }
+      updateSheetData(doc.id, currentSheet.id, { rowProps: nextRowProps });
+    }
     pulseSaved();
   };
 
@@ -931,26 +1033,12 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
     if (!doc || !currentSheet || currentSheet.protected) return;
     pushUndoSnapshot();
     const nextRowProps = { ...(currentSheet.rowProps || {}) };
-    const maxC = currentSheet.colCount || 26;
     for (let r = normSelection.start.row; r <= normSelection.end.row; r++) {
-      let maxLines = 1;
-      for (let c = 0; c < maxC; c++) {
-        const colL = colIndexToLetter(c);
-        const coord = `${colL}${r}`;
-        const cell = currentSheet.cells[coord];
-        if (!cell?.value) continue;
-        const evalV = evaluatedMap.get(`${currentSheet.id}::${coord}`) ?? cell.value;
-        const disp = formatCellValue(evalV, cell);
-        const explicitLines = disp.split(/\r?\n/).length;
-        const colW = Math.max(36, currentSheet.colProps?.[colL]?.width || 104) - 14;
-        const approxCharsPerLine = Math.max(4, Math.floor(colW / 7.2));
-        const wrappedLines = cell.wrapText ? Math.ceil(disp.length / approxCharsPerLine) : explicitLines;
-        maxLines = Math.max(maxLines, explicitLines, wrappedLines);
-      }
-      if (maxLines <= 1) {
+      const height = computeRowFitHeight(r, (l) => currentSheet.colProps?.[l]?.width || 104);
+      if (height == null) {
         delete nextRowProps[r];
       } else {
-        nextRowProps[r] = { ...(nextRowProps[r] || {}), height: Math.min(360, Math.max(26, maxLines * 18 + 8)) };
+        nextRowProps[r] = { ...(nextRowProps[r] || {}), height };
       }
     }
     updateSheetData(doc.id, currentSheet.id, { rowProps: nextRowProps });
@@ -1416,8 +1504,9 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
         onDeleteCols={() => handleDeleteColAt(normSelection.start.col)}
         onAutoFitCol={() => {
           pushUndoSnapshot();
+          const shared = { widthOverrides: {} as Record<string, number>, wrapUpdates: {} as Record<string, Partial<CellData>> };
           for (let c = normSelection.start.col; c <= normSelection.end.col; c++) {
-            handleAutoFitCol(colIndexToLetter(c), false);
+            handleAutoFitCol(colIndexToLetter(c), false, shared);
           }
         }}
         onAutoFitRow={handleAutoFitRow}

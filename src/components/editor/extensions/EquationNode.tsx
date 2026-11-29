@@ -6,6 +6,9 @@ import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tip
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { Edit2, Trash2, Check } from 'lucide-react';
+import { formatMathExpression } from '@/lib/editor/mathUtils';
+
+export { formatMathExpression };
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -13,48 +16,6 @@ declare module '@tiptap/core' {
       insertEquation: (attrs: { latex: string; displayMode?: boolean }) => ReturnType;
     };
   }
-}
-
-/**
- * Formats LaTeX expressions into mathematical Unicode fallback text (used for plain-text/DOCX fallback).
- */
-export function formatMathExpression(raw: string): string {
-  if (!raw) return '';
-  return raw
-    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1) / ($2)')
-    .replace(/\\sqrt\{([^}]+)\}/g, '√($1)')
-    .replace(/\\sum/g, '∑')
-    .replace(/\\prod/g, '∏')
-    .replace(/\\int/g, '∫')
-    .replace(/\\infty/g, '∞')
-    .replace(/\\alpha/g, 'α')
-    .replace(/\\beta/g, 'β')
-    .replace(/\\gamma/g, 'γ')
-    .replace(/\\delta/g, 'δ')
-    .replace(/\\Delta/g, 'Δ')
-    .replace(/\\theta/g, 'θ')
-    .replace(/\\lambda/g, 'λ')
-    .replace(/\\mu/g, 'μ')
-    .replace(/\\pi/g, 'π')
-    .replace(/\\sigma/g, 'σ')
-    .replace(/\\Sigma/g, 'Σ')
-    .replace(/\\omega/g, 'ω')
-    .replace(/\\Omega/g, 'Ω')
-    .replace(/\\pm/g, '±')
-    .replace(/\\times/g, '×')
-    .replace(/\\div/g, '÷')
-    .replace(/\\cdot/g, '·')
-    .replace(/\\leq/g, '≤')
-    .replace(/\\geq/g, '≥')
-    .replace(/\\neq/g, '≠')
-    .replace(/\\approx/g, '≈')
-    .replace(/\\rightarrow/g, '→')
-    .replace(/\\Rightarrow/g, '⇒')
-    .replace(/\\partial/g, '∂')
-    .replace(/\\nabla/g, '∇')
-    .replace(/\^2\b/g, '²')
-    .replace(/\^3\b/g, '³')
-    .replace(/\^n\b/g, 'ⁿ');
 }
 
 export function renderLatexToHtml(latex: string, displayMode: boolean): { html: string; valid: boolean } {

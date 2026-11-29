@@ -24,6 +24,7 @@ import {
 import { AgentSSEEvent } from '@/lib/ai/agent/orchestrator';
 import { editorRegistry } from '@/lib/editor/editorRegistry';
 import { sheetRegistry } from '@/lib/sheets/sheetRegistry';
+import { slideRegistry } from '@/lib/slides/slideRegistry';
 import {
   computeSafeAiUndoHtml,
   computeSafeLayoutRevert,
@@ -573,15 +574,22 @@ export function WorkspaceAI({
       ? { ...baseImageGenConfig, ...(imageGenFallbacks.length > 0 ? { fallbacks: imageGenFallbacks } : {}) }
       : undefined;
 
-    // Capture full pre-AI document or spreadsheet snapshot for safe single-unit Undo
+    // Capture full pre-AI document, spreadsheet, or presentation snapshot for safe single-unit Undo
     const livePreStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
     const livePreStoreSheet =
       documentFormat === 'sheet' ? useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId) : undefined;
     const preUndoSheets = livePreStoreSheet
       ? (JSON.parse(JSON.stringify(livePreStoreSheet.sheets)) as import('@/lib/types').SheetData[])
       : undefined;
+    const livePreStoreSlide =
+      documentFormat === 'slide' ? useWorkspaceStore.getState().slides.find((sl) => sl.id === workspaceId) : undefined;
+    const preUndoSlides = livePreStoreSlide
+      ? (JSON.parse(JSON.stringify(livePreStoreSlide.slides)) as import('@/lib/types').SlidePage[])
+      : undefined;
     if (documentFormat === 'sheet') {
       sheetRegistry.beginAiBatch(workspaceId);
+    } else if (documentFormat === 'slide') {
+      slideRegistry.beginAiBatch(workspaceId);
     }
     const livePreEditor = documentFormat === 'doc' ? editorRegistry.getEditor(workspaceId) : null;
     const preUndoHtml =
@@ -972,6 +980,18 @@ export function WorkspaceAI({
               }
             }
 
+            let slideUndoPayload: AiChatMessage['slideUndo'] | undefined = undefined;
+            if (documentFormat === 'slide' && preUndoSlides) {
+              const livePostSlide = useWorkspaceStore.getState().slides.find((sl) => sl.id === workspaceId);
+              if (livePostSlide && JSON.stringify(livePostSlide.slides) !== JSON.stringify(preUndoSlides)) {
+                slideUndoPayload = {
+                  slideDocId: workspaceId,
+                  preSlides: preUndoSlides,
+                  postSlides: JSON.parse(JSON.stringify(livePostSlide.slides)) as import('@/lib/types').SlidePage[],
+                };
+              }
+            }
+
             setConversationRunStatus(workspaceId, targetConversationId, 'completed');
             updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
               content: contentToCommit,
@@ -982,6 +1002,7 @@ export function WorkspaceAI({
               citations: accumulatedCitations,
               ...(documentUndoPayload ? { documentUndo: documentUndoPayload } : {}),
               ...(sheetUndoPayload ? { sheetUndo: sheetUndoPayload } : {}),
+              ...(slideUndoPayload ? { slideUndo: slideUndoPayload } : {}),
               generationStartTime,
               generationEndTime: Date.now(),
             });
@@ -1028,6 +1049,8 @@ export function WorkspaceAI({
     } finally {
       if (documentFormat === 'sheet') {
         sheetRegistry.endAiBatch(workspaceId);
+      } else if (documentFormat === 'slide') {
+        slideRegistry.endAiBatch(workspaceId);
       }
       abortControllerRef.current = null;
       setStreamingMessageId(null);
@@ -1265,6 +1288,14 @@ export function WorkspaceAI({
       const hook = sheetRegistry.getHooks(workspaceId);
       hook?.onBeforeMutation?.();
       store.replaceWorkbookSheets(workspaceId, JSON.parse(JSON.stringify(restored)), targetMsg.sheetUndo.activeSheetId);
+      hook?.onAfterMutation?.();
+    }
+
+    if (targetMsg.slideUndo && targetMsg.slideUndo.slideDocId === workspaceId && documentFormat === 'slide') {
+      const store = useWorkspaceStore.getState();
+      const hook = slideRegistry.getHooks(workspaceId);
+      hook?.onBeforeMutation?.();
+      store.replacePresentationSlides(workspaceId, JSON.parse(JSON.stringify(targetMsg.slideUndo.preSlides)));
       hook?.onAfterMutation?.();
     }
 

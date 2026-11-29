@@ -691,6 +691,8 @@ export function SpreadsheetGrid({
 
                     const autoRight = !cell?.align && isNumericValue(formattedDisplay);
                     const textAlign = cell?.align || (autoRight ? 'right' : 'left');
+                    const vAlign = cell?.verticalAlign || 'middle';
+                    const alignItems = vAlign === 'top' ? 'flex-start' : vAlign === 'bottom' ? 'flex-end' : 'center';
                     const isError = /^#(DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|CIRC!|ERR)$/i.test(formattedDisplay);
 
                     const showFillHandle =
@@ -797,7 +799,7 @@ export function SpreadsheetGrid({
                           fontFamily: resolveFontFamilyValue(cell?.fontFamily),
                           fontSize: cell?.fontSize ? `${cell.fontSize}pt` : '10.5pt',
                           textAlign,
-                          verticalAlign: cell?.verticalAlign || 'middle',
+                          verticalAlign: vAlign,
                           paddingLeft: cell?.indent ? `${8 + cell.indent * 10}px` : '6px',
                           borderTop: expTop || 'none',
                           borderBottom: expBottom || 'none',
@@ -857,6 +859,7 @@ export function SpreadsheetGrid({
                                 onCancelEdit();
                               }
                             }}
+                            style={{ textAlign }}
                             className="absolute inset-0 z-30 w-full h-full bg-[var(--surface)] px-1.5 text-[var(--text)] outline-none ring-2 ring-[var(--primary)] font-mono text-xs"
                           />
                         ) : cell?.image?.src ? (
@@ -879,8 +882,12 @@ export function SpreadsheetGrid({
                           />
                         ) : (
                           <div
-                            style={{ height: Math.max(18, rowH - 2), maxHeight: Math.max(18, rowH - 2) }}
-                            className="relative z-1 flex items-center justify-between gap-1 w-full overflow-hidden"
+                            style={{
+                              height: Math.max(18, rowH - 2),
+                              maxHeight: Math.max(18, rowH - 2),
+                              alignItems,
+                            }}
+                            className="relative z-1 flex justify-between gap-1 w-full overflow-hidden"
                           >
                             <span
                               style={

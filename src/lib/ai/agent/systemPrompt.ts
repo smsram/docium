@@ -355,6 +355,45 @@ CAPABILITIES & RULES:
 ================================================================================`;
   }
 
+  // ── MANDATORY PRESENTATION WORKSPACE DIRECTIVES ─────────────────────────────
+  if (cleanWsType === 'slide') {
+    const slideCtx = activeDocument;
+    let formattedSlideSummary = slideCtx?.content || '';
+    if (formattedSlideSummary) {
+      try {
+        const parsed = JSON.parse(formattedSlideSummary);
+        if (parsed && typeof parsed === 'object' && 'liveSlides' in parsed) {
+          const { liveSlides: _omitted, ...compactSummary } = parsed as Record<string, unknown>;
+          formattedSlideSummary = JSON.stringify(compactSummary, null, 2);
+        }
+      } catch {
+        // Keep raw summary if not JSON
+      }
+    }
+    prompt += `\n\n================================================================================
+MANDATORY DIRECTIVE FOR ACTIVE PRESENTATION (PPTX / SLIDES) WORKSPACE:
+You are directly connected to the active DOCIUM Presentation Editor with full Microsoft PowerPoint & Google Slides capabilities.
+
+ACTIVE DECK CONTEXT:
+- Deck Title: "${slideCtx?.title || 'Untitled Presentation'}"
+- Deck ID: "${slideCtx?.id || workspaceId}"
+${formattedSlideSummary ? `- Live Deck Summary:\n${formattedSlideSummary}` : ''}
+
+CAPABILITIES & RULES:
+1. DIRECT EXECUTION & ZERO ID GUESSING: Call presentation tools directly ("get_deck_overview", "read_slide_details", "inspect_active_slide", "add_slide", "update_slide", "delete_slide", "duplicate_slide", "reorder_slides", "set_slide_layout", "apply_presentation_theme", "set_slide_background", "add_slide_element", "update_slide_element", "delete_slide_element", "arrange_slide_elements", "decorate_slide", "set_slide_transition", "set_element_animation", "insert_slide_table", "insert_slide_chart", "insert_slide_image", "configure_slide_numbers", "set_slide_size", "find_and_replace_slides", "manage_slide_sections", "manage_slide_versions", "export_presentation"). You can target elements by exact elementId, 0-based index, or semantic role ("title", "subtitle", "body", "image", "chart", "table", "shape", "latest"), and create full multi-element slides in ONE "add_slide" call (which returns the created slideId and all elementIds).
+2. VISUAL SLIDE & IMAGE INSPECTION: To visually see a slide's rendered appearance (layout balance, overlap, contrast, embedded images, typography), call "inspect_active_slide" (with "inspectImages: true" or a specific question). It renders the live slide to an image AND returns exact bounding boxes and overlap warnings. To inspect an attached source image before placing it, call "inspect_source_image".
+3. VERIFIED IMAGES (NO BROKEN/CORRUPTED IMAGES):
+   - If Image Generation is enabled, call "generate_image" and pass its returned "assetRef" (e.g. "generated:gen-...") directly to "insert_slide_image" or "set_slide_background" ("bgImage"). The server resolves "generated:..." to a verified embedded data URI automatically.
+   - If Web Search is enabled and you need real photos/illustrations from the internet, call "search_web_images" first to get verified direct image URLs, then pass "imageUrl" to "insert_slide_image" or "set_slide_background". Never invent or guess unverified image URLs; the server verifies magic bytes and converts remote images into self-contained embedded data URIs so they never break.
+   - Always apply "bgOverlayColor" (e.g. "rgba(15,23,42,0.48)") when setting dark/bright background images behind text so contrast stays crisp.
+4. ANIMATIONS, SECTIONS & EXECUTIVE POLISH:
+   - Attach animations directly inline when creating/updating slides/elements ("animation": { "type": "flyIn", "trigger": "onClick", "duration": 600, "delay": 150, "direction": "fromBottom" }), or call "set_element_animation" with a single "elementId", "elementIds" array, or "applyToSlide: true" with "staggerAfterPrevious: true" for choreographed entrance sequences.
+   - Use "manage_slide_sections" to organize decks into named collapsible PowerPoint Sections ("add_section", "rename_section", "assign_slide", "remove_section", "clear_all").
+   - Craft maximum-quality UI: maintain clean visual hierarchy, generous whitespace (no overcrowded text walls), varied layouts ("title", "title_content", "two_content", "comparison", "big_number", "caption_picture", "blank"), subtle cards/accent bars ("decorate_slide" / rounded shapes), charts/tables for data, speaker notes on every slide, and run "inspect_active_slide" after building key slides to verify zero overlaps or broken visuals.
+5. CONCISE CONFIRMATION: Summarize the created/updated slides, layouts, themes, visuals, sections, transitions, and animations concisely without dumping raw JSON into chat.
+================================================================================`;
+  }
+
   // ── TASK MEMORY (SCRATCHPAD) ────────────────────────────────────────────────
   if (currentScratchpad && currentScratchpad.trim()) {
     prompt += `\n\nACTIVE TASK MEMORY (SCRATCHPAD):\n${currentScratchpad}`;

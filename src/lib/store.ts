@@ -171,7 +171,8 @@ interface WorkspaceState {
   // Actions - Slides
   updateSlide: (slideDocId: string, updates: Partial<PresentationItem>) => void;
   updateSlideElement: (slideDocId: string, slideIndex: number, elementId: string, updates: Partial<SlideElement>) => void;
-  addSlidePage: (slideDocId: string) => void;
+  addSlidePage: (slideDocId: string, page?: import('./types').SlidePage) => void;
+  replacePresentationSlides: (slideDocId: string, slides: import('./types').SlidePage[]) => void;
 
   // Actions - PDFs
   addPdfAnnotation: (pdfDocId: string, annotation: Omit<PdfAnnotation, 'id' | 'createdAt'>) => void;
@@ -1245,40 +1246,54 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }));
       },
 
-      addSlidePage: (slideDocId) => {
+      addSlidePage: (slideDocId, customPage) => {
         set((state) => ({
           slides: state.slides.map((doc) => {
             if (doc.id !== slideDocId) return doc;
-            const newPage = {
-              id: `slide-${Date.now()}`,
+            const newPage = customPage || {
+              id: `slide-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               title: `Slide ${doc.slides.length + 1}`,
+              layout: 'title_content',
+              theme: doc.theme || 'docium_emerald',
               elements: [
                 {
-                  id: `el-${Date.now()}`,
+                  id: `el-${Date.now()}-t`,
                   type: 'title' as const,
                   content: `Slide ${doc.slides.length + 1} Title`,
-                  x: 10,
-                  y: 15,
-                  width: 80,
+                  x: 7,
+                  y: 8,
+                  width: 86,
                   height: 15,
                   fontSize: 32,
+                  bold: true,
                   color: '#245C45',
                 },
                 {
-                  id: `el-body-${Date.now()}`,
+                  id: `el-${Date.now()}-b`,
                   type: 'text' as const,
-                  content: 'Click here to edit slide content or insert bullet points.',
-                  x: 10,
-                  y: 35,
-                  width: 80,
-                  height: 40,
+                  content: '• Add key takeaway or talking point\n• Click Insert to add shapes, tables, charts, or media',
+                  x: 7,
+                  y: 28,
+                  width: 86,
+                  height: 55,
                   fontSize: 18,
                   color: '#171C19',
+                  listType: 'bullet' as const,
                 },
               ],
             };
             return { ...doc, slides: [...doc.slides, newPage], updatedAt: new Date().toISOString() };
           }),
+        }));
+      },
+
+      replacePresentationSlides: (slideDocId, nextSlides) => {
+        set((state) => ({
+          slides: state.slides.map((doc) =>
+            doc.id === slideDocId
+              ? { ...doc, slides: nextSlides, updatedAt: new Date().toISOString() }
+              : doc
+          ),
         }));
       },
 
@@ -2201,23 +2216,43 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const newSlide: PresentationItem = {
             ...base,
             type: 'slide',
+            aspectRatio: '16:9',
+            theme: 'docium_emerald',
             slides: [
               {
                 id: `sp-${Date.now()}-1`,
-                title: 'Title Slide',
-                notes: 'Welcome stakeholders and introduce the project scope.',
+                title: cleanTitle || 'Title Slide',
+                layout: 'title',
+                theme: 'docium_emerald',
+                notes: '',
                 elements: [
-                  { id: 'el-1', type: 'title', content: cleanTitle, x: 10, y: 30, width: 80, height: 20, fontSize: 34, color: '#245C45' },
-                  { id: 'el-2', type: 'text', content: prompt, x: 10, y: 55, width: 80, height: 12, fontSize: 16, color: '#8C9B92' },
-                ],
-              },
-              {
-                id: `sp-${Date.now()}-2`,
-                title: 'Executive Vision & Strategy',
-                notes: 'Detail core strategic objectives and alignment.',
-                elements: [
-                  { id: 'el-3', type: 'title', content: 'Key Deliverables & Roadmap', x: 10, y: 15, width: 80, height: 15, fontSize: 28, color: '#245C45' },
-                  { id: 'el-4', type: 'text', content: '• Market opportunity and competitive differentiation\n• High-velocity product development roadmap\n• Scalable architecture and operational resilience', x: 10, y: 35, width: 80, height: 40, fontSize: 18, color: '#151A17' },
+                  {
+                    id: `el-${Date.now()}-1`,
+                    type: 'title',
+                    content: cleanTitle || 'Untitled Presentation',
+                    x: 8,
+                    y: 30,
+                    width: 84,
+                    height: 22,
+                    fontSize: 40,
+                    bold: true,
+                    textAlign: 'center',
+                    verticalAlign: 'middle',
+                    color: '#245C45',
+                  },
+                  {
+                    id: `el-${Date.now()}-2`,
+                    type: 'subtitle',
+                    content: trimmedPrompt ? cleanTitle : 'Click to add subtitle',
+                    x: 12,
+                    y: 55,
+                    width: 76,
+                    height: 14,
+                    fontSize: 18,
+                    textAlign: 'center',
+                    verticalAlign: 'middle',
+                    color: '#6A756D',
+                  },
                 ],
               },
             ],

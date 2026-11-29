@@ -263,6 +263,8 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
       return 'Loading tool capabilities';
     case 'web_search':
       return 'Searching the web';
+    case 'search_web_images':
+      return 'Searching for verified web images';
     case 'open_web_page':
       return 'Reading relevant web content';
     case 'create_bar_chart':
@@ -524,7 +526,36 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
       return 'Analyzing spreadsheet data';
     case 'list_slides':
     case 'read_slide_content':
-      return 'Reviewing presentation deck';
+    case 'get_deck_overview':
+    case 'read_slide_details':
+    case 'inspect_active_slide':
+      return 'Inspecting presentation slide';
+    case 'add_slide':
+    case 'update_slide':
+    case 'delete_slide':
+    case 'duplicate_slide':
+    case 'reorder_slides':
+    case 'set_slide_layout':
+    case 'apply_presentation_theme':
+    case 'set_slide_background':
+    case 'add_slide_element':
+    case 'update_slide_element':
+    case 'delete_slide_element':
+    case 'arrange_slide_elements':
+    case 'decorate_slide':
+    case 'set_slide_transition':
+    case 'set_element_animation':
+    case 'insert_slide_table':
+    case 'insert_slide_chart':
+    case 'insert_slide_image':
+    case 'configure_slide_numbers':
+    case 'set_slide_size':
+    case 'find_and_replace_slides':
+    case 'manage_slide_sections':
+    case 'manage_slide_versions':
+      return 'Designing presentation slides';
+    case 'export_presentation':
+      return 'Exporting presentation deck';
     case 'read_pdf_page': {
       const pageNum = args?.pageNumber;
       return typeof pageNum === 'number' && pageNum > 0 ? `Reading PDF page ${pageNum}` : 'Reading PDF content';
@@ -940,8 +971,8 @@ export function shouldEnableToolsForPrompt(
     return false;
   }
 
-  // In document and spreadsheet workspaces, any non-greeting request receives tools
-  if (workspaceType === 'doc' || workspaceType === 'sheet') {
+  // In document, spreadsheet, and presentation workspaces, any non-greeting request receives tools
+  if (workspaceType === 'doc' || workspaceType === 'sheet' || workspaceType === 'slide') {
     return true;
   }
 
@@ -1598,6 +1629,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     activeLoadedToolIds.add('update_task_scratchpad');
     if (enabledTools?.internetSearch) {
       activeLoadedToolIds.add('web_search');
+      activeLoadedToolIds.add('search_web_images');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
@@ -1727,6 +1759,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
         /\b(prepare|create|write|draft|generate|make)\b.*\b(document|report|article|paper|post|content)\b/i.test(userPrompt))
     ) {
       activeLoadedToolIds.add('web_search');
+      activeLoadedToolIds.add('search_web_images');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
@@ -1799,10 +1832,66 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     }
     if (enabledTools?.internetSearch) {
       activeLoadedToolIds.add('web_search');
+      activeLoadedToolIds.add('search_web_images');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
       activeLoadedToolIds.add('insert_cell_image');
+    }
+  }
+
+  // In Presentation (PPTX / Slides) workspaces, preload all PowerPoint/Slides tools directly
+  if (params.workspaceType === 'slide') {
+    const coreSlideTools = [
+      'get_deck_overview',
+      'read_slide_details',
+      'inspect_active_slide',
+      'add_slide',
+      'update_slide',
+      'delete_slide',
+      'duplicate_slide',
+      'reorder_slides',
+      'set_slide_layout',
+      'apply_presentation_theme',
+      'set_slide_background',
+      'add_slide_element',
+      'update_slide_element',
+      'delete_slide_element',
+      'arrange_slide_elements',
+      'decorate_slide',
+      'set_slide_transition',
+      'set_element_animation',
+      'insert_slide_table',
+      'insert_slide_chart',
+      'insert_slide_image',
+      'configure_slide_numbers',
+      'set_slide_size',
+      'find_and_replace_slides',
+      'manage_slide_sections',
+      'manage_slide_versions',
+      'export_presentation',
+      'get_task_scratchpad',
+      'update_task_scratchpad',
+    ];
+    for (const id of coreSlideTools) {
+      activeLoadedToolIds.add(id);
+    }
+    if (hasAttachments || isSourceReferenced) {
+      activeLoadedToolIds.add('list_sources');
+      activeLoadedToolIds.add('get_source_details');
+      activeLoadedToolIds.add('search_sources');
+      activeLoadedToolIds.add('read_source_content');
+      activeLoadedToolIds.add('read_pdf_page');
+      activeLoadedToolIds.add('read_presentation_slide');
+      activeLoadedToolIds.add('inspect_source_image');
+    }
+    if (enabledTools?.internetSearch) {
+      activeLoadedToolIds.add('web_search');
+      activeLoadedToolIds.add('search_web_images');
+    }
+    if (enabledTools?.imageGeneration) {
+      activeLoadedToolIds.add('generate_image');
+      activeLoadedToolIds.add('insert_slide_image');
     }
   }
 
@@ -1852,7 +1941,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
   toolExecutionContext.onLoadTools = (toolIds: string[]) => {
     for (const id of toolIds) {
       if (id === 'generate_image' && !enabledTools?.imageGeneration) continue;
-      if (id === 'web_search' && !enabledTools?.internetSearch) continue;
+      if ((id === 'web_search' || id === 'search_web_images') && !enabledTools?.internetSearch) continue;
       activeLoadedToolIds.add(id);
     }
   };

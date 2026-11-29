@@ -10,6 +10,7 @@ import { sheetRegistry } from '@/lib/sheets/sheetRegistry';
 import { evaluateWorkbook } from '@/lib/sheets/formulaEngine';
 import { formatCoord, normalizeRange, parseRange } from '@/lib/sheets/cellUtils';
 import { formatCellValue } from '@/lib/sheets/numberFormat';
+import { resolveGeneratedImageAsset, fetchAndVerifyRemoteImageAsDataUrl } from './imageGenTools';
 
 function generateActionId(prefix = 'sheet-act'): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -513,11 +514,19 @@ export const insertCellImageTool: ToolCatalogEntry = {
   execute: async (args, context) => {
     let src = String(args.src || '').trim();
     const sourceId = String((args as any).sourceId || src || '').trim();
+    const genResolved = resolveGeneratedImageAsset(src);
+    if (genResolved !== src) {
+      src = genResolved;
+    }
     if (!src.startsWith('data:image/') && !src.startsWith('http')) {
       const matched = (context.attachedSources || []).find(
         (s) => s.id === sourceId || s.title.toLowerCase().includes(sourceId.toLowerCase())
       );
       if (matched?.sourceUrl) src = matched.sourceUrl;
+    }
+    if (/^https?:\/\//i.test(src)) {
+      const fetched = await fetchAndVerifyRemoteImageAsDataUrl(src, context.abortSignal);
+      if (fetched.ok) src = fetched.dataUrl;
     }
     return dispatchSheetAction('insert_cell_image', { ...args, src }, context);
   },

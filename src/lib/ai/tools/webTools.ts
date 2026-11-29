@@ -375,5 +375,184 @@ export const openWebPageTool: ToolDefinition = {
   },
 };
 
-export const webTools = [webSearchTool, openWebPageTool];
+export const searchWebImagesTool: ToolDefinition = {
+  name: 'search_web_images',
+  label: 'Search Web Images',
+  description:
+    'Search the live web for direct, high-resolution photograph, diagram, or illustration URLs (suitable for slide elements, slide backgrounds, or documents). Always prefer verified imageUrl results from this tool rather than guessing URLs.',
+  activityLabel: 'Searching for web images',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Image search query (e.g. "modern minimal tech background abstract 16:9").' },
+      numResults: { type: 'number', description: 'Number of image results (default 6, max 10).' },
+    },
+    required: ['query'],
+  },
+  execute: async (args, context) => {
+    const query = String(args.query || '').trim();
+    if (!query) return { success: false, error: 'Query is required' };
+    const limit = typeof args.numResults === 'number' ? Math.min(10, Math.max(1, args.numResults)) : 6;
+
+    const searchProvider = context.searchProvider;
+    const tavilyKey = context.apiKeys?.['tavily'];
+    const braveKey = context.apiKeys?.['brave'];
+    const serperKey = context.apiKeys?.['serper'];
+    const activeProvider =
+      searchProvider ||
+      (braveKey ? 'brave' : tavilyKey ? 'tavily' : serperKey ? 'serper' : undefined);
+
+    if (!braveKey && !tavilyKey && !serperKey && activeProvider !== 'searxng') {
+      return {
+        success: false,
+        error: 'Web image search requires a configured Brave, Tavily, Serper, or SearXNG search provider in Settings > AI Providers.',
+      };
+    }
+
+    const candidates: Array<'brave' | 'serper' | 'tavily' | 'searxng'> = [];
+    if (activeProvider === 'brave' || activeProvider === 'serper' || activeProvider === 'tavily' || activeProvider === 'searxng') {
+      candidates.push(activeProvider);
+    }
+    for (const p of ['brave', 'serper', 'tavily'] as const) {
+      if (!candidates.includes(p)) candidates.push(p);
+    }
+
+    interface ImageSearchHit {
+      title: string;
+      imageUrl: string;
+      sourceUrl?: string;
+      width?: number;
+      height?: number;
+    }
+
+    let lastErr = '';
+    for (const p of candidates) {
+      if (p === 'brave' && braveKey) {
+        const exec = await executeWithKeyRotation({
+          providerId: 'brave',
+          rawKeys: braveKey,
+          runner: async (key) => {
+            const res = await fetch(
+              `https://api.search.brave.com/res/v1/images/search?q=${encodeURIComponent(query)}&count=${limit}&safesearch=moderate`,
+              { headers: { 'X-Subscription-Token': key }, signal: AbortSignal.timeout(9000) }
+            );
+            if (!res.ok) throw Object.assign(new Error(`Brave Image Search HTTP ${res.status}`), { status: res.status });
+            const json = await res.json();
+            return (json.results || []).map((r: any) => ({
+              title: r.title || query,
+              imageUrl: r.properties?.url || r.thumbnail?.src || '',
+              sourceUrl: r.url,
+              width: r.properties?.width,
+              height: r.properties?.height,
+            })).filter((h: ImageSearchHit) => /^https?:\/\//i.test(h.imageUrl));
+          },
+        });
+        if (!exec.error && exec.result && exec.result.length > 0) {
+          return {
+            success: true,
+            data: { query, images: exec.result.slice(0, limit), provider: 'brave' },
+            activitySummary: `Found ${Math.min(limit, exec.result.length)} web images for "${query}"`,
+          };
+        }
+        if (exec.error) lastErr = exec.error;
+      }
+
+      if (p === 'serper' && serperKey) {
+        const exec = await executeWithKeyRotation({
+          providerId: 'serper',
+          rawKeys: serperKey,
+          runner: async (key) => {
+            const res = await fetch('https://google.serper.dev/images', {
+              method: 'POST',
+              headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ q: query, num: limit }),
+              signal: AbortSignal.timeout(9000),
+            });
+            if (!res.ok) throw Object.assign(new Error(`Serper Images HTTP ${res.status}`), { status: res.status });
+            const json = await res.json();
+            return (json.images || []).map((r: any) => ({
+              title: r.title || query,
+              imageUrl: r.imageUrl || r.thumbnailUrl || '',
+              sourceUrl: r.link,
+              width: r.imageWidth,
+              height: r.imageHeight,
+            })).filter((h: ImageSearchHit) => /^https?:\/\//i.test(h.imageUrl));
+          },
+        });
+        if (!exec.error && exec.result && exec.result.length > 0) {
+          return {
+            success: true,
+            data: { query, images: exec.result.slice(0, limit), provider: 'serper' },
+            activitySummary: `Found ${Math.min(limit, exec.result.length)} web images for "${query}"`,
+          };
+        }
+        if (exec.error) lastErr = exec.error;
+      }
+
+      if (p === 'tavily' && tavilyKey) {
+        const exec = await executeWithKeyRotation({
+          providerId: 'tavily',
+          rawKeys: tavilyKey,
+          runner: async (key) => {
+            const res = await fetch('https://api.tavily.com/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ api_key: key, query, max_results: limit, include_images: true }),
+              signal: AbortSignal.timeout(9000),
+            });
+            if (!res.ok) throw Object.assign(new Error(`Tavily Image Search HTTP ${res.status}`), { status: res.status });
+            const json = await res.json();
+            return (json.images || []).map((img: any) => {
+              const url = typeof img === 'string' ? img : img?.url || '';
+              return { title: typeof img === 'object' ? img?.description || query : query, imageUrl: url };
+            }).filter((h: ImageSearchHit) => /^https?:\/\//i.test(h.imageUrl));
+          },
+        });
+        if (!exec.error && exec.result && exec.result.length > 0) {
+          return {
+            success: true,
+            data: { query, images: exec.result.slice(0, limit), provider: 'tavily' },
+            activitySummary: `Found ${Math.min(limit, exec.result.length)} web images for "${query}"`,
+          };
+        }
+        if (exec.error) lastErr = exec.error;
+      }
+
+      if (p === 'searxng') {
+        const base = (context.apiKeys?.['searxngBaseUrl'] || 'http://localhost:8080').replace(/\/+$/, '');
+        try {
+          const res = await fetch(`${base}/search?q=${encodeURIComponent(query)}&categories=images&format=json`, {
+            signal: AbortSignal.timeout(9000),
+          });
+          if (res.ok) {
+            const json = await res.json();
+            const hits: ImageSearchHit[] = (json.results || [])
+              .map((r: any) => ({
+                title: r.title || query,
+                imageUrl: r.img_src || r.thumbnail_src || r.url || '',
+                sourceUrl: r.url,
+              }))
+              .filter((h: ImageSearchHit) => /^https?:\/\//i.test(h.imageUrl));
+            if (hits.length > 0) {
+              return {
+                success: true,
+                data: { query, images: hits.slice(0, limit), provider: 'searxng' },
+                activitySummary: `Found ${Math.min(limit, hits.length)} web images for "${query}"`,
+              };
+            }
+          }
+        } catch {
+          lastErr = `SearXNG image search failed at ${base}`;
+        }
+      }
+    }
+
+    return {
+      success: false,
+      error: lastErr || `No usable images found for "${query}".`,
+    };
+  },
+};
+
+export const webTools = [webSearchTool, searchWebImagesTool, openWebPageTool];
 

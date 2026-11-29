@@ -4,6 +4,7 @@ import React, { useState, useRef } from 'react';
 import { CellData, NumberFormat, SheetData } from '@/lib/types';
 import { Dropdown, DropdownItem } from '@/components/ui/Dropdown';
 import { Select, SelectOption } from '@/components/ui/Select';
+import { Popover } from '@/components/ui/Popover';
 import { ColorPickerPopover } from '@/components/editor/ribbon/ColorPickerPopover';
 import {
   FONT_FAMILY_SELECT_OPTIONS,
@@ -482,8 +483,8 @@ export function SpreadsheetRibbon({
       />
 
       {/* Ribbon Tab Header Row */}
-      <div className="flex h-9 items-center justify-between border-b border-[var(--border-subtle)] px-3">
-        <div className="flex items-center gap-1 overflow-x-auto">
+      <div className="flex min-h-9 items-center justify-between border-b border-[var(--border-subtle)] px-3">
+        <div className="flex flex-wrap items-center gap-1">
           {TABS.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -518,7 +519,7 @@ export function SpreadsheetRibbon({
 
       {/* Ribbon Content */}
       {!isCollapsed && (
-        <div className="bg-[var(--surface)] min-h-[44px] flex items-center gap-1 px-3 py-1.5 text-xs text-[var(--text)] overflow-x-auto">
+        <div className="bg-[var(--surface)] min-h-[44px] flex flex-wrap items-center gap-x-1 gap-y-1.5 px-3 py-1.5 text-xs text-[var(--text)] overflow-visible">
           {activeTab === 'home' && (
             <>
               {/* Clipboard */}
@@ -634,51 +635,53 @@ export function SpreadsheetRibbon({
                 />
 
                 {/* Fill Color */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => { setShowFillColor((v) => !v); setShowTextColor(false); }}
-                    className="flex h-7 items-center gap-0.5 rounded px-1.5 hover:bg-[var(--accent)] cursor-pointer"
-                    title="Fill Color"
-                  >
-                    <PaintBucket className="h-3.5 w-3.5" />
-                    <span className="h-1 w-3 rounded-xs border border-black/15" style={{ backgroundColor: activeCellData?.bg || '#FEF08A' }} />
-                  </button>
-                  {showFillColor && (
-                    <div className="absolute left-0 top-8 z-50">
-                      <ColorPickerPopover
-                        title="Cell Fill Color"
-                        isHighlight
-                        currentColor={activeCellData?.bg}
-                        onSelectColor={(c) => { onUpdateSelectionStyle({ bg: c }); setShowFillColor(false); }}
-                        onClear={() => { onUpdateSelectionStyle({ bg: undefined }); setShowFillColor(false); }}
-                      />
-                    </div>
-                  )}
-                </div>
+                <Popover
+                  isOpen={showFillColor}
+                  onClose={() => setShowFillColor(false)}
+                  trigger={
+                    <button
+                      type="button"
+                      onClick={() => { setShowFillColor((v) => !v); setShowTextColor(false); }}
+                      className="flex h-7 items-center gap-0.5 rounded px-1.5 hover:bg-[var(--accent)] cursor-pointer"
+                      title="Fill Color"
+                    >
+                      <PaintBucket className="h-3.5 w-3.5" />
+                      <span className="h-1 w-3 rounded-xs border border-black/15" style={{ backgroundColor: activeCellData?.bg || '#FEF08A' }} />
+                    </button>
+                  }
+                >
+                  <ColorPickerPopover
+                    title="Cell Fill Color"
+                    isHighlight
+                    currentColor={activeCellData?.bg}
+                    onSelectColor={(c) => { onUpdateSelectionStyle({ bg: c }); setShowFillColor(false); }}
+                    onClear={() => { onUpdateSelectionStyle({ bg: undefined }); setShowFillColor(false); }}
+                  />
+                </Popover>
 
                 {/* Font Color */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => { setShowTextColor((v) => !v); setShowFillColor(false); }}
-                    className="flex h-7 items-center gap-0.5 rounded px-1.5 hover:bg-[var(--accent)] cursor-pointer"
+                <Popover
+                  isOpen={showTextColor}
+                  onClose={() => setShowTextColor(false)}
+                  trigger={
+                    <button
+                      type="button"
+                      onClick={() => { setShowTextColor((v) => !v); setShowFillColor(false); }}
+                      className="flex h-7 items-center gap-0.5 rounded px-1.5 hover:bg-[var(--accent)] cursor-pointer"
+                      title="Font Color"
+                    >
+                      <Baseline className="h-3.5 w-3.5" />
+                      <span className="h-1 w-3 rounded-xs border border-black/15" style={{ backgroundColor: activeCellData?.color || '#171C19' }} />
+                    </button>
+                  }
+                >
+                  <ColorPickerPopover
                     title="Font Color"
-                  >
-                    <Baseline className="h-3.5 w-3.5" />
-                    <span className="h-1 w-3 rounded-xs border border-black/15" style={{ backgroundColor: activeCellData?.color || '#171C19' }} />
-                  </button>
-                  {showTextColor && (
-                    <div className="absolute left-0 top-8 z-50">
-                      <ColorPickerPopover
-                        title="Font Color"
-                        currentColor={activeCellData?.color}
-                        onSelectColor={(c) => { onUpdateSelectionStyle({ color: c }); setShowTextColor(false); }}
-                        onClear={() => { onUpdateSelectionStyle({ color: undefined }); setShowTextColor(false); }}
-                      />
-                    </div>
-                  )}
-                </div>
+                    currentColor={activeCellData?.color}
+                    onSelectColor={(c) => { onUpdateSelectionStyle({ color: c }); setShowTextColor(false); }}
+                    onClear={() => { onUpdateSelectionStyle({ color: undefined }); setShowTextColor(false); }}
+                  />
+                </Popover>
               </div>
 
               {/* Alignment */}
@@ -859,7 +862,7 @@ export function SpreadsheetRibbon({
                   trigger={
                     <div className="flex h-7 items-center gap-1 rounded px-2 hover:bg-[var(--accent)] cursor-pointer" title="Conditional Formatting">
                       <Sparkles className="h-3.5 w-3.5 text-[var(--primary)]" />
-                      <span className="hidden xl:inline">Conditional</span>
+                      <span>Conditional</span>
                       <ChevronDown className="h-2.5 w-2.5 opacity-60" />
                     </div>
                   }
@@ -881,7 +884,7 @@ export function SpreadsheetRibbon({
                   title="Format Selection as Table"
                 >
                   <Table className="h-3.5 w-3.5 text-[var(--primary)]" />
-                  <span className="hidden 2xl:inline">Format Table</span>
+                  <span>Format Table</span>
                 </button>
               </div>
 
@@ -893,7 +896,7 @@ export function SpreadsheetRibbon({
                   trigger={
                     <div className="flex h-7 items-center gap-1 rounded px-2 hover:bg-[var(--accent)] cursor-pointer" title="Insert Rows / Columns / Sheet">
                       <Plus className="h-3.5 w-3.5 text-emerald-600" />
-                      <span className="hidden xl:inline">Insert</span>
+                      <span>Insert</span>
                     </div>
                   }
                 />
@@ -903,7 +906,7 @@ export function SpreadsheetRibbon({
                   trigger={
                     <div className="flex h-7 items-center gap-1 rounded px-2 hover:bg-[var(--accent)] cursor-pointer" title="Delete Rows / Columns">
                       <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-                      <span className="hidden xl:inline">Delete</span>
+                      <span>Delete</span>
                     </div>
                   }
                 />
@@ -913,7 +916,7 @@ export function SpreadsheetRibbon({
                   trigger={
                     <div className="flex h-7 items-center gap-1 rounded px-2 hover:bg-[var(--accent)] cursor-pointer" title="Row Height, Column Width & Cell Format">
                       <SlidersHorizontal className="h-3.5 w-3.5" />
-                      <span className="hidden xl:inline">Format</span>
+                      <span>Format</span>
                     </div>
                   }
                 />
@@ -927,7 +930,7 @@ export function SpreadsheetRibbon({
                   trigger={
                     <div className="flex h-7 items-center gap-1 rounded px-2 hover:bg-[var(--accent)] cursor-pointer" title="AutoSum & Quick Formulas">
                       <Sigma className="h-3.5 w-3.5 text-[var(--primary)]" />
-                      <span className="hidden lg:inline">AutoSum</span>
+                      <span>AutoSum</span>
                       <ChevronDown className="h-2.5 w-2.5 opacity-60" />
                     </div>
                   }
@@ -957,7 +960,7 @@ export function SpreadsheetRibbon({
                   trigger={
                     <div className="flex h-7 items-center gap-1 rounded px-2 hover:bg-[var(--accent)] cursor-pointer" title="Sort & Filter">
                       <ArrowUpDown className="h-3.5 w-3.5 text-[var(--primary)]" />
-                      <span className="hidden lg:inline">Sort & Filter</span>
+                      <span>Sort &amp; Filter</span>
                     </div>
                   }
                 />
@@ -968,7 +971,7 @@ export function SpreadsheetRibbon({
                   title="Find & Replace (Ctrl+F / Ctrl+H)"
                 >
                   <Search className="h-3.5 w-3.5" />
-                  <span className="hidden xl:inline">Find</span>
+                  <span>Find</span>
                 </button>
                 <button
                   type="button"

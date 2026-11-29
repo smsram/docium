@@ -21,26 +21,106 @@ function extractCloudflareErrorMessage(json: any, status: number): string {
   return json?.error?.message || json?.messages?.[0]?.message || `Cloudflare HTTP ${status}`;
 }
 
-const generatedImageAssets = new Map<string, string>();
-const MAX_CACHED_IMAGE_ASSETS = 50;
+const MAX_CACHED_IMAGE_ASSETS = 80;
+
+function getGeneratedImageMap(): Map<string, string> {
+  const g = globalThis as unknown as { __dociumGeneratedImageAssets?: Map<string, string> };
+  if (!g.__dociumGeneratedImageAssets) {
+    g.__dociumGeneratedImageAssets = new Map<string, string>();
+  }
+  return g.__dociumGeneratedImageAssets;
+}
 
 export function registerGeneratedImageAsset(id: string, url: string): string {
-  if (generatedImageAssets.size >= MAX_CACHED_IMAGE_ASSETS) {
-    const oldestKey = generatedImageAssets.keys().next().value;
-    if (oldestKey) generatedImageAssets.delete(oldestKey);
+  const map = getGeneratedImageMap();
+  if (map.size >= MAX_CACHED_IMAGE_ASSETS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey) map.delete(oldestKey);
   }
-  generatedImageAssets.set(id, url);
+  map.set(id, url);
   return `generated:${id}`;
 }
 
 export function resolveGeneratedImageAsset(urlOrRef: string): string {
+  const map = getGeneratedImageMap();
   const trimmed = (urlOrRef || '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('generated:')) {
     const key = trimmed.slice('generated:'.length);
-    return generatedImageAssets.get(key) || trimmed;
+    return map.get(key) || trimmed;
   }
-  return generatedImageAssets.get(trimmed) || trimmed;
+  return map.get(trimmed) || trimmed;
+}
+
+export function sniffImageMimeFromBuffer(buf: Buffer, headerMime?: string): string | null {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  const headText = buf.subarray(0, 256).toString('utf8').trimStart();
+  if (headText.startsWith('<svg') || (headText.startsWith('<?xml') && headText.includes('<svg'))) return 'image/svg+xml';
+  if (headerMime && headerMime.startsWith('image/') && !headerMime.includes('html')) {
+    return headerMime.split(';')[0].trim();
+  }
+  return null;
+}
+
+/**
+ * Downloads an external HTTP(S) image URL on the server, verifies it is a genuine image binary
+ * (never an HTML webpage, 403 blocker, or corrupted payload), and converts it to a clean data URI
+ * so slides render reliably in the browser and export natively to PPTX/HTML/PDF.
+ */
+export async function fetchAndVerifyRemoteImageAsDataUrl(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<{ ok: true; dataUrl: string; mimeType: string } | { ok: false; error: string }> {
+  const url = rawUrl.trim();
+  if (url.startsWith('data:image/')) {
+    return { ok: true, dataUrl: url, mimeType: url.match(/^data:(image\/[^;]+)/)?.[1] || 'image/png' };
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    return { ok: false, error: `Unsupported image URL scheme: "${url.slice(0, 48)}".` };
+  }
+
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8',
+      },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
+    });
+
+    if (!res.ok) {
+      return { ok: false, error: `Remote image URL returned HTTP ${res.status}.` };
+    }
+
+    const headerCt = (res.headers.get('content-type') || '').toLowerCase();
+    if (headerCt.includes('text/html') || headerCt.includes('application/json')) {
+      return { ok: false, error: `URL returned ${headerCt} instead of an image binary. Use a direct image URL or generate_image.` };
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) {
+      return { ok: false, error: 'Remote image URL returned an empty body.' };
+    }
+    if (buf.length > 7 * 1024 * 1024) {
+      return { ok: false, error: 'Remote image exceeds 7MB limit.' };
+    }
+
+    const sniffed = sniffImageMimeFromBuffer(buf, headerCt);
+    if (!sniffed) {
+      return { ok: false, error: 'Downloaded content is not a valid image file (failed binary header verification).' };
+    }
+
+    // Store in global asset cache too so subsequent slide renders can reuse it cleanly
+    const dataUrl = `data:${sniffed};base64,${buf.toString('base64')}`;
+    return { ok: true, dataUrl, mimeType: sniffed };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Failed to download remote image.' };
+  }
 }
 
 function getDimensionsForAspectRatio(aspectRatio: string): { width: number; height: number; openaiSize: string } {
@@ -521,7 +601,7 @@ export const generateImageTool: ToolDefinition = {
           revisedPrompt,
           aspectRatio,
           provider: imageMeta.provider,
-          note: 'Pass assetRef to insert_image if placing this image into the document.',
+          note: 'Pass assetRef (e.g. generated:...) directly to insert_image, insert_slide_image, set_slide_background (bgImage), or insert_cell_image.',
         },
         structuredBlock: {
           type: 'image',

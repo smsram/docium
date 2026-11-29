@@ -391,17 +391,235 @@ export interface SpreadsheetItem extends BaseItem {
   versionHistory?: SheetVersionSnapshot[];
 }
 
+export type SlideAspectRatio = '16:9' | '4:3' | '16:10';
+export type SlideThemeId =
+  | 'docium_emerald'
+  | 'clean_light'
+  | 'midnight_slate'
+  | 'warm_editorial'
+  | 'royal_indigo'
+  | 'amber_horizon'
+  | 'monochrome_noir';
+
+export type SlideLayoutType =
+  | 'title'
+  | 'title_content'
+  | 'section_header'
+  | 'two_content'
+  | 'comparison'
+  | 'title_only'
+  | 'blank'
+  | 'caption_picture'
+  | 'big_number';
+
+export type SlideShapeKind =
+  | 'rectangle'
+  | 'rounded_rect'
+  | 'ellipse'
+  | 'triangle'
+  | 'right_triangle'
+  | 'diamond'
+  | 'pentagon'
+  | 'hexagon'
+  | 'octagon'
+  | 'cross'
+  | 'heart'
+  | 'cloud'
+  | 'star'
+  | 'star_4'
+  | 'banner'
+  | 'callout'
+  | 'oval_callout'
+  | 'line'
+  | 'line_arrow'
+  | 'line_left_arrow'
+  | 'line_double_arrow'
+  | 'arrow_right'
+  | 'arrow_left'
+  | 'arrow_up'
+  | 'arrow_down'
+  | 'connector'
+  | 'process'
+  | 'decision'
+  | 'terminator'
+  | 'document'
+  | 'data'
+  | 'database'
+  | 'badge';
+
+export interface SlideNumberConfig {
+  enabled: boolean;
+  position?: 'bottom-right' | 'bottom-left' | 'bottom-center' | 'top-right' | 'top-left';
+  format?: 'number' | 'number_of_total' | 'slide_n' | 'slide_n_of_total' | 'custom';
+  customTemplate?: string;
+  startFrom?: number;
+  skipTitleSlide?: boolean;
+  fontSize?: number;
+  color?: string;
+}
+
+export type SlideAnimationCategory = 'entrance' | 'emphasis' | 'exit' | 'motion';
+
+export type SlideAnimationEffect =
+  // Entrance (16)
+  | 'appear'
+  | 'fade'
+  | 'fly_in'
+  | 'float_in'
+  | 'split'
+  | 'wipe'
+  | 'shape'
+  | 'wheel'
+  | 'random_bars'
+  | 'grow_turn'
+  | 'zoom'
+  | 'swivel'
+  | 'bounce'
+  | 'expand'
+  | 'rise_up'
+  | 'drop'
+  // Emphasis (11)
+  | 'pulse'
+  | 'color_pulse'
+  | 'teeter'
+  | 'spin'
+  | 'grow_shrink'
+  | 'desaturate'
+  | 'darken'
+  | 'lighten'
+  | 'transparency'
+  | 'object_color'
+  | 'wave'
+  // Exit (12)
+  | 'disappear'
+  | 'fade_out'
+  | 'fly_out'
+  | 'float_out'
+  | 'split_out'
+  | 'wipe_out'
+  | 'shape_out'
+  | 'wheel_out'
+  | 'shrink_turn'
+  | 'zoom_out'
+  | 'swivel_out'
+  | 'bounce_out'
+  // Motion Paths (8)
+  | 'path_right'
+  | 'path_left'
+  | 'path_up'
+  | 'path_down'
+  | 'path_diagonal'
+  | 'path_arc'
+  | 'path_loop'
+  | 'path_custom';
+
+export type SlideAnimationDirection =
+  | 'from_bottom'
+  | 'from_top'
+  | 'from_left'
+  | 'from_right'
+  | 'from_bottom_left'
+  | 'from_bottom_right'
+  | 'horizontal_in'
+  | 'vertical_in';
+
+export interface SlideAnimationConfig {
+  id: string;
+  category: SlideAnimationCategory;
+  effect: SlideAnimationEffect;
+  direction?: SlideAnimationDirection;
+  trigger: 'on_click' | 'with_previous' | 'after_previous';
+  durationMs: number;
+  delayMs: number;
+  repeatCount?: number | 'until_next_click';
+  motionX?: number; // target % delta X for motion paths
+  motionY?: number; // target % delta Y for motion paths
+  order: number;
+}
+
+export type SlideTransitionType =
+  | 'none'
+  | 'cut'
+  | 'fade'
+  | 'push'
+  | 'wipe'
+  | 'split'
+  | 'reveal'
+  | 'random_bars'
+  | 'shape'
+  | 'uncover'
+  | 'cover'
+  | 'flash'
+  | 'morph'
+  | 'zoom'
+  | 'flip'
+  | 'cube'
+  | 'dissolve'
+  | 'blinds'
+  | 'clock';
+
+export interface SlideTransitionConfig {
+  type: SlideTransitionType;
+  direction?: 'left' | 'right' | 'top' | 'bottom';
+  durationMs: number;
+  advanceOnClick?: boolean;
+  advanceAfterMs?: number;
+}
+
+export interface SlideTableData {
+  rows: string[][];
+  headerRow?: boolean;
+  accentColor?: string;
+  striped?: boolean;
+}
+
+export interface SlideChartData {
+  chartType: 'bar' | 'line' | 'pie' | 'area';
+  title?: string;
+  categories: string[];
+  series: { name: string; values: number[]; color?: string }[];
+}
+
 export interface SlideElement {
   id: string;
-  type: 'title' | 'text' | 'image' | 'shape' | 'table';
+  type: 'title' | 'subtitle' | 'text' | 'image' | 'shape' | 'table' | 'chart' | 'equation' | 'link' | 'code';
   content: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  rotation?: number;
+  zIndex?: number;
+  opacity?: number;
   color?: string;
   bgColor?: string;
+  gradient?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  borderStyle?: 'solid' | 'dashed' | 'dotted';
+  borderRadius?: number;
+  shadow?: 'none' | 'sm' | 'md' | 'lg' | 'glow';
+  fontFamily?: string;
   fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  lineHeight?: number;
+  letterSpacing?: number;
+  listType?: 'none' | 'bullet' | 'numbered';
+  shapeKind?: SlideShapeKind;
+  imageAlt?: string;
+  imageFit?: 'contain' | 'cover' | 'fill';
+  tableData?: SlideTableData;
+  chartData?: SlideChartData;
+  href?: string;
+  locked?: boolean;
+  hidden?: boolean;
+  animation?: SlideAnimationConfig;
+  animations?: SlideAnimationConfig[];
 }
 
 export interface SlidePage {
@@ -410,13 +628,36 @@ export interface SlidePage {
   notes?: string;
   elements: SlideElement[];
   bgColor?: string;
-  theme?: string;
-  layout?: string;
+  bgGradient?: string;
+  bgImage?: string;
+  bgImageFit?: 'cover' | 'contain';
+  bgImageOpacity?: number;
+  bgOverlayColor?: string;
+  theme?: SlideThemeId | string;
+  layout?: SlideLayoutType | string;
+  transition?: SlideTransitionConfig;
+  hidden?: boolean;
+  showSlideNumber?: boolean;
+  footerText?: string;
+  sectionName?: string;
+}
+
+export interface SlideVersionSnapshot {
+  id: string;
+  timestamp: string;
+  author: string;
+  label?: string;
+  slideCount: number;
+  slides: SlidePage[];
 }
 
 export interface PresentationItem extends BaseItem {
   type: 'slide';
+  aspectRatio?: SlideAspectRatio;
+  theme?: SlideThemeId;
+  slideNumberConfig?: SlideNumberConfig;
   slides: SlidePage[];
+  versionHistory?: SlideVersionSnapshot[];
 }
 
 export interface PdfAnnotation {
@@ -646,6 +887,12 @@ export interface AiChatMessage {
     preSheets: SheetData[];
     postSheets: SheetData[];
     activeSheetId?: string;
+  };
+  /** Presentation deck snapshots captured before & after this AI turn for safe undo */
+  slideUndo?: {
+    slideDocId: string;
+    preSlides: SlidePage[];
+    postSlides: SlidePage[];
   };
   /** Unix ms timestamp when generation began — used for elapsed-time display */
   generationStartTime?: number;
