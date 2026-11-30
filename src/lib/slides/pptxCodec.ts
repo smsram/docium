@@ -323,6 +323,15 @@ function mapTransitionTag(slide: SlidePage): string {
   const tr = slide.transition;
   if (!tr || tr.type === 'none') return '';
   const spd = tr.durationMs <= 300 ? 'fast' : tr.durationMs <= 600 ? 'med' : 'slow';
+  // PowerPoint OOXML side direction: push dir="r" pushes FROM right (content moves left), dir="d" pushes FROM bottom (content scrolls up)
+  const ooxmlDir =
+    tr.direction === 'right'
+      ? 'l'
+      : tr.direction === 'top'
+      ? 'd'
+      : tr.direction === 'bottom'
+      ? 'u'
+      : 'r';
   switch (tr.type) {
     case 'cut': return `<p:transition spd="${spd}"><p:cut/></p:transition>`;
     case 'morph':
@@ -330,16 +339,16 @@ function mapTransitionTag(slide: SlidePage): string {
     case 'fade':
     case 'flash':
       return `<p:transition spd="${spd}"><p:fade/></p:transition>`;
-    case 'push': return `<p:transition spd="${spd}"><p:push dir="r"/></p:transition>`;
-    case 'wipe': return `<p:transition spd="${spd}"><p:wipe dir="r"/></p:transition>`;
+    case 'push': return `<p:transition spd="${spd}"><p:push dir="${ooxmlDir}"/></p:transition>`;
+    case 'wipe': return `<p:transition spd="${spd}"><p:wipe dir="${ooxmlDir}"/></p:transition>`;
     case 'split':
     case 'curtain':
     case 'door':
       return `<p:transition spd="${spd}"><p:split/></p:transition>`;
     case 'reveal':
     case 'uncover':
-      return `<p:transition spd="${spd}"><p:pull dir="l"/></p:transition>`;
-    case 'cover': return `<p:transition spd="${spd}"><p:cover dir="r"/></p:transition>`;
+      return `<p:transition spd="${spd}"><p:pull dir="${ooxmlDir}"/></p:transition>`;
+    case 'cover': return `<p:transition spd="${spd}"><p:cover dir="${ooxmlDir}"/></p:transition>`;
     case 'random_bars': return `<p:transition spd="${spd}"><p:randomBar/></p:transition>`;
     case 'shape':
     case 'circular_reveal':

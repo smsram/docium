@@ -247,10 +247,13 @@ function RenderSlideStage({
   const transType = slide.transition?.type || 'fade';
   const transDur = slide.transition?.durationMs ?? 700;
 
+  const isDualPush = Boolean(prevSlide && prevSlide.id !== slide.id && transType === 'push');
+  const pushDir = slide.transition?.direction || 'left';
+
   // Detect true cross-slide or in-slide virtual object Morph when prevSlide shares morphId keys
   const morphPairs = useMemo(() => {
     const map = new Map<string, SlideElement>();
-    if (!prevSlide) return map;
+    if (!prevSlide || isDualPush) return map;
     const isMorphLike = transType === 'morph' || Boolean(slide.motionStyle);
     if (!isMorphLike) return map;
     for (const pel of prevSlide.elements) {
@@ -259,15 +262,52 @@ function RenderSlideStage({
       }
     }
     return map;
-  }, [prevSlide, slide, transType]);
+  }, [prevSlide, slide, transType, isDualPush]);
 
-  const hasLiveObjectMorph = morphPairs.size > 0;
+  const hasLiveObjectMorph = !isDualPush && morphPairs.size > 0;
   const transClass =
-    hasLiveObjectMorph
+    isDualPush || hasLiveObjectMorph
       ? ''
       : transType && transType !== 'none'
       ? `ppt-trans-${transType}`
       : '';
+
+  // Run true 4-way dual-slide WAAPI Push (outgoing prevSlide + incoming curSlide move together as one connected canvas)
+  useLayoutEffect(() => {
+    if (!isDualPush || !stageNodeRef.current) return;
+    const stageEl = stageNodeRef.current;
+    const prevLayer = stageEl.querySelector<HTMLElement>('[data-push-prev="true"]');
+    const currLayer = stageEl.querySelector<HTMLElement>('[data-push-curr="true"]');
+    if (!prevLayer || !currLayer) return;
+
+    const dur = Math.max(420, transDur);
+    const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    let prevTo = 'translate3d(-100%, 0, 0)';
+    let currFrom = 'translate3d(100%, 0, 0)';
+    if (pushDir === 'right') {
+      prevTo = 'translate3d(100%, 0, 0)';
+      currFrom = 'translate3d(-100%, 0, 0)';
+    } else if (pushDir === 'top') {
+      prevTo = 'translate3d(0, -100%, 0)';
+      currFrom = 'translate3d(0, 100%, 0)';
+    } else if (pushDir === 'bottom') {
+      prevTo = 'translate3d(0, 100%, 0)';
+      currFrom = 'translate3d(0, -100%, 0)';
+    }
+
+    const a1 = prevLayer.animate(
+      [{ transform: 'translate3d(0, 0, 0)' }, { transform: prevTo }],
+      { duration: dur, easing, fill: 'forwards' }
+    );
+    const a2 = currLayer.animate(
+      [{ transform: currFrom }, { transform: 'translate3d(0, 0, 0)' }],
+      { duration: dur, easing, fill: 'backwards' }
+    );
+    return () => {
+      a1.cancel();
+      a2.cancel();
+    };
+  }, [isDualPush, pushDir, transDur, morphTick, slide.id]);
 
   // Run GPU-accelerated WAAPI FLIP Morph interpolation on matched morphId elements
   useLayoutEffect(() => {
@@ -418,10 +458,12 @@ function RenderSlideStage({
       ? 'top-2.5 right-4'
       : 'bottom-2.5 right-4';
 
+  const prevIdx = prevSlide ? Math.max(0, doc.slides.findIndex((s) => s.id === prevSlide.id)) : 0;
+
   return (
     <div
       ref={stageNodeRef}
-      key={hasLiveObjectMorph ? `${slide.id}-m-${morphTick || 0}` : slide.id}
+      key={isDualPush || hasLiveObjectMorph ? `${slide.id}-m-${morphTick || 0}` : slide.id}
       onClick={onClickStage}
       onMouseMove={(e) => {
         if (!onLaserMove) return;
@@ -438,6 +480,16 @@ function RenderSlideStage({
       }}
       className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
     >
+      {isDualPush && prevSlide && (
+        <div data-push-prev="true" className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
+          <SlideThumbnailPreview doc={doc} slide={prevSlide} slideIndex={prevIdx} />
+        </div>
+      )}
+      <div
+        data-push-curr={isDualPush ? 'true' : undefined}
+        style={{ background: bg }}
+        className="absolute inset-0 z-[2] overflow-hidden"
+      >
       {slide.bgImage && (
         <>
           {hasLiveObjectMorph && prevSlide?.bgImage && prevSlide.bgImage !== slide.bgImage && (
@@ -726,6 +778,7 @@ function RenderSlideStage({
           className="pointer-events-none fixed sm:absolute -translate-x-1/2 -translate-y-1/2 h-3.5 w-3.5 rounded-full bg-rose-500 shadow-[0_0_12px_4px_rgba(244,63,94,0.75)] z-50"
         />
       )}
+      </div>
     </div>
   );
 }

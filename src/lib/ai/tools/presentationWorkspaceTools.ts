@@ -1700,7 +1700,7 @@ export const composeMotionDeckTool: ToolCatalogEntry = {
               type: 'string',
               enum: [...MOTION_SCENE_ARCHETYPES],
               description:
-                'Designer scene archetype: "cinematic_opener" (full-bleed photo + bold editorial title), "vertical_image_slider" (scenic backdrop + left circular thumbnails + tall rounded vertical photo strips), "rotating_wheel_scene" (concentric counter-rotating hollow rings + circular masked hub photo + orbiting experience badges), "shape_mask_editorial" (magazine arch/slant/circle masked photo collage), "layer_reveal_scene" (diagonal parting geometric curtains), "parallax_showcase" (3-layer depth stage), "photo_crop_zoom" (dynamic photo zoom/crop transformation), "split_merge_diagram" (central visual + split component callouts), "cinematic_closing" (full-screen closing photo + circular reveal ring + bold closing statement).',
+                'Designer scene archetype (13 total): "cinematic_opener", "vertical_image_slider", "rotating_wheel_scene", "shape_mask_editorial", "layer_reveal_scene", "parallax_showcase", "photo_crop_zoom", "split_merge_diagram", "cinematic_closing", PLUS 4 directional Push-Pan continuous-canvas styles: "horizontal_timeline_pan" (horizontal track + numbered circles panning left), "vertical_scroll_canvas" (single tall photo scrolling upward with peeking bottom headline), "split_object_pan" (high-contrast Pro\'s yellow -> Cons dark with shared image across the slide seam), "winding_roadmap_path" (dark charcoal + continuous white path line & glowing yellow dots turning Down -> Right -> Down).',
             },
             eyebrow: { type: 'string' },
             title: { type: 'string' },
@@ -1724,8 +1724,15 @@ export const composeMotionDeckTool: ToolCatalogEntry = {
             expandStates: {
               type: 'boolean',
               description:
-                'Set true on "vertical_image_slider" or "rotating_wheel_scene" to automatically expand each panel/experience into its own linked Morph continuation slide (e.g. Patagonia → Kyoto → Amalfi with smooth background crossfade, active card expansion & counter-rotating wheel steps in both Docium & exported .pptx!). Leave false/omitted ONLY when the user strictly locks the exact total slide count.',
+                'Set true on "vertical_image_slider", "rotating_wheel_scene", "horizontal_timeline_pan", "vertical_scroll_canvas", "split_object_pan", or "winding_roadmap_path" to automatically expand each state/panel into its own linked Morph or directional Push continuation slide (in both Docium Presenter & exported .pptx!). Leave false/omitted ONLY when the user strictly locks the exact total slide count.',
             },
+            splitSide: { type: 'string', enum: ['left_pros', 'right_cons'], description: 'For split_object_pan when specifying slides manually.' },
+            pathTurnMode: {
+              type: 'string',
+              enum: ['opener_down', 'top_to_right', 'left_to_down', 'top_to_finish'],
+              description: 'For winding_roadmap_path when specifying turns manually.',
+            },
+            peekNextHeading: { type: 'string', description: 'For vertical_scroll_canvas: next section heading peeking at bottom edge.' },
             panels: {
               type: 'array',
               description: '2–5 structured visual panels/destinations/experiences (with per-panel imageUrl for vertical_image_slider, rotating_wheel_scene, shape_mask_editorial, layer_reveal_scene, or split_merge_diagram).',

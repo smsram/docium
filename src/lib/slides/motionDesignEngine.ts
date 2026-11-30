@@ -28,7 +28,11 @@ export type MotionSceneArchetype =
   | 'parallax_showcase'
   | 'photo_crop_zoom'
   | 'split_merge_diagram'
-  | 'cinematic_closing';
+  | 'cinematic_closing'
+  | 'horizontal_timeline_pan'
+  | 'vertical_scroll_canvas'
+  | 'split_object_pan'
+  | 'winding_roadmap_path';
 
 export const MOTION_SCENE_ARCHETYPES: MotionSceneArchetype[] = [
   'cinematic_opener',
@@ -40,6 +44,10 @@ export const MOTION_SCENE_ARCHETYPES: MotionSceneArchetype[] = [
   'photo_crop_zoom',
   'split_merge_diagram',
   'cinematic_closing',
+  'horizontal_timeline_pan',
+  'vertical_scroll_canvas',
+  'split_object_pan',
+  'winding_roadmap_path',
 ];
 
 export interface MotionScenePanelItem {
@@ -76,6 +84,11 @@ export interface MotionSceneSlideInput {
   activePanelIndex?: number;
   activeNodeIndex?: number;
   expandStates?: boolean;
+  /** Internal/optional metadata for continuous-canvas Push scenes */
+  splitSide?: 'left_pros' | 'right_cons';
+  pathTurnMode?: 'opener_down' | 'top_to_right' | 'left_to_down' | 'top_to_finish';
+  peekNextHeading?: string;
+  timelineOffset?: number;
   panels?: MotionScenePanelItem[];
   transition?: SlideTransitionType;
   transitionDirection?: 'left' | 'right' | 'top' | 'bottom';
@@ -132,6 +145,12 @@ function mapSceneToMotionStyle(sceneType: MotionSceneArchetype): SlideMotionStyl
       return 'circular_reveal';
     case 'shape_mask_editorial':
       return 'morph';
+    case 'horizontal_timeline_pan':
+    case 'winding_roadmap_path':
+      return 'timeline_sweep';
+    case 'vertical_scroll_canvas':
+    case 'split_object_pan':
+      return 'pan_scroll';
     case 'cinematic_opener':
     default:
       return 'kinetic_typography';
@@ -155,6 +174,20 @@ function defaultTransitionForScene(
     return { type: 'fade', durationMs: 650, advanceOnClick: true };
   }
   switch (scene.sceneType) {
+    case 'horizontal_timeline_pan':
+    case 'split_object_pan':
+      return { type: 'push', direction: scene.transitionDirection || 'left', durationMs: Math.min(850, durationMs), advanceOnClick: true };
+    case 'vertical_scroll_canvas':
+      return { type: 'push', direction: scene.transitionDirection || 'top', durationMs: Math.min(900, durationMs), advanceOnClick: true };
+    case 'winding_roadmap_path':
+      return {
+        type: 'push',
+        direction:
+          scene.transitionDirection ||
+          (scene.pathTurnMode === 'left_to_down' ? 'left' : 'top'),
+        durationMs: Math.min(850, durationMs),
+        advanceOnClick: true,
+      };
     case 'vertical_image_slider':
     case 'rotating_wheel_scene':
     case 'parallax_showcase':
@@ -196,11 +229,11 @@ export function compileMotionSceneSlide(
 
   let bgImage: string | undefined;
   let bgOverlayGradient: string | undefined;
-  const bgColor = theme.bgColor;
+  let bgColor = theme.bgColor;
   const ambientGlow = theme.isDark
     ? `radial-gradient(circle at 82% 18%, ${theme.accentColor}26 0%, transparent 48%), radial-gradient(circle at 14% 86%, ${theme.chartPalette[1] || theme.accentColor}1c 0%, transparent 46%)`
     : `radial-gradient(circle at 84% 16%, ${theme.accentColor}16 0%, transparent 46%)`;
-  const bgGradient = theme.bgGradient
+  let bgGradient: string | undefined = theme.bgGradient
     ? `${ambientGlow}, ${theme.bgGradient}`
     : `${ambientGlow}, linear-gradient(135deg, ${theme.bgColor} 0%, ${theme.bgColor} 100%)`;
 
@@ -1480,6 +1513,722 @@ export function compileMotionSceneSlide(
       }
       break;
     }
+
+    // ── 10. HORIZONTAL TIMELINE PAN (Continuous horizontal track + alternating numbered circles panning left via Push) ──
+    case 'horizontal_timeline_pan': {
+      const startNum = (scene.timelineOffset ?? 0) + 1;
+      const trackNodes: MotionScenePanelItem[] =
+        panels.length >= 1
+          ? panels.slice(0, 3)
+          : [
+              { label: 'Discovery', sublabel: 'Define user insights & core requirements' },
+              { label: 'Architecture', sublabel: 'Build scalable core systems & prototypes' },
+              { label: 'Launch', sublabel: 'Ship globally with continuous telemetry' },
+            ];
+      const accentClr = theme.isDark ? '#F5B700' : theme.accentColor;
+      const lineClr = theme.isDark ? 'rgba(226,232,240,0.45)' : '#1E293B';
+
+      // Centered header + accent pill badge
+      els.push({
+        id: uid('tl-title'),
+        type: 'title',
+        content: (scene.title || 'TIMELINE').toUpperCase(),
+        x: 20,
+        y: 6,
+        width: 60,
+        height: 11,
+        fontSize: clampFont(scene.title, 34, 24, 24),
+        bold: true,
+        color: theme.titleColor,
+        textAlign: 'center',
+        padding: 0,
+        zIndex: 6,
+      });
+
+      if (scene.eyebrow?.trim() || scene.subtitle?.trim()) {
+        els.push({
+          id: uid('tl-badge'),
+          type: 'shape',
+          shapeKind: 'rounded_rect',
+          content: (scene.eyebrow?.trim() || scene.subtitle!.trim()).toUpperCase(),
+          x: 40,
+          y: 17.5,
+          width: 20,
+          height: 5.5,
+          bgColor: accentClr,
+          color: '#111827',
+          fontSize: 11.5,
+          bold: true,
+          letterSpacing: 1.4,
+          textAlign: 'center',
+          verticalAlign: 'middle',
+          zIndex: 6,
+        });
+      }
+
+      // Continuous horizontal track line extending edge-to-edge so Push Left connects seamlessly!
+      const lineStartX = startNum > 1 ? 0 : 18;
+      els.push({
+        id: uid('tl-track'),
+        type: 'shape',
+        shapeKind: 'line',
+        content: '',
+        x: lineStartX,
+        y: 52,
+        width: 100 - lineStartX,
+        height: 1,
+        bgColor: lineClr,
+        borderColor: lineClr,
+        borderWidth: 1.6,
+        zIndex: 3,
+      });
+
+      const nodeXs = trackNodes.length === 1 ? [50] : trackNodes.length === 2 ? [30, 70] : [20, 50, 80];
+      trackNodes.forEach((node, idx) => {
+        const cx = nodeXs[idx];
+        const isAbove = idx % 2 === 0;
+        const numTxt = node.eyebrow || String(startNum + idx);
+
+        // Outer crisp ring + inner accent circle (exact 16:9 aspect circle: w=5.6, h=10)
+        els.push({
+          id: uid(`tl-ring-${idx + 1}`),
+          type: 'shape',
+          shapeKind: 'ellipse',
+          content: '',
+          x: cx - 3.3,
+          y: 46.5,
+          width: 6.6,
+          height: 11.8,
+          bgColor: theme.bgColor,
+          borderColor: lineClr,
+          borderWidth: 2,
+          zIndex: 5,
+        });
+        els.push({
+          id: uid(`tl-dot-${idx + 1}`),
+          type: 'shape',
+          shapeKind: 'ellipse',
+          content: numTxt,
+          x: cx - 2.4,
+          y: 48.1,
+          width: 4.8,
+          height: 8.6,
+          bgColor: node.accentColor || accentClr,
+          color: '#111827',
+          fontSize: 15,
+          bold: true,
+          textAlign: 'center',
+          verticalAlign: 'middle',
+          zIndex: 6,
+          animation: makeAnim(uid(`a-tld-${idx}`), 'zoom', 'entrance', 'with_previous', 450, idx * 100, nextOrder()),
+        });
+
+        // Alternating label + description above / below the track
+        els.push({
+          id: uid(`tl-lbl-${idx + 1}`),
+          type: 'text',
+          content: node.label.toUpperCase(),
+          x: cx - 13,
+          y: isAbove ? 38.5 : 62,
+          width: 26,
+          height: 6,
+          fontSize: 14,
+          bold: true,
+          color: theme.titleColor,
+          textAlign: 'center',
+          padding: 0,
+          zIndex: 6,
+        });
+        if (node.sublabel || node.body) {
+          els.push({
+            id: uid(`tl-desc-${idx + 1}`),
+            type: 'text',
+            content: node.sublabel || node.body || '',
+            x: cx - 13,
+            y: isAbove ? 26.5 : 68.5,
+            width: 26,
+            height: 11.5,
+            fontSize: 12,
+            color: theme.mutedColor,
+            textAlign: 'center',
+            lineHeight: 1.4,
+            padding: 0,
+            zIndex: 6,
+          });
+        }
+      });
+      break;
+    }
+
+    // ── 11. VERTICAL SCROLL CANVAS (Single continuous photo scrolling upward via Push Up with peeking bottom headline!) ──
+    case 'vertical_scroll_canvas': {
+      const scrollPhoto = primaryBg || heroPhoto;
+      if (scrollPhoto) {
+        // Place photo as an image element with controlled vertical offset so consecutive slides pan down one image!
+        els.push({
+          id: uid('scroll-bg-photo'),
+          type: 'image',
+          content: scrollPhoto,
+          imageAlt: scene.title,
+          imageFit: 'cover',
+          imageZoom: scene.imageZoom ?? 1.28,
+          imageOffsetX: scene.imageOffsetX ?? 50,
+          imageOffsetY: scene.imageOffsetY ?? 20,
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 100,
+          zIndex: 1,
+        });
+        bgOverlayGradient =
+          'linear-gradient(180deg, rgba(6,10,16,0.52) 0%, rgba(6,10,16,0.68) 55%, rgba(6,10,16,0.82) 100%)';
+      }
+
+      els.push({
+        id: uid('scroll-title'),
+        type: 'title',
+        content: (scene.title || 'SCROLLING EFFECT').toUpperCase(),
+        x: 10,
+        y: 24,
+        width: 80,
+        height: 18,
+        fontSize: clampFont(scene.title, 54, 34, 22),
+        bold: true,
+        letterSpacing: 2.5,
+        color: '#FFFFFF',
+        textAlign: 'center',
+        padding: 0,
+        zIndex: 7,
+      });
+
+      if (scene.subtitle?.trim() || scene.eyebrow?.trim()) {
+        els.push({
+          id: uid('scroll-sub'),
+          type: 'subtitle',
+          content: (scene.subtitle?.trim() || scene.eyebrow!.trim()).toUpperCase(),
+          x: 16,
+          y: 44,
+          width: 68,
+          height: 12,
+          fontSize: 22,
+          letterSpacing: 3.5,
+          color: '#F5B700',
+          textAlign: 'center',
+          padding: 0,
+          zIndex: 7,
+        });
+      }
+
+      if (scene.body?.trim()) {
+        els.push({
+          id: uid('scroll-body'),
+          type: 'text',
+          content: scene.body.trim(),
+          x: 20,
+          y: 59,
+          width: 60,
+          height: 16,
+          fontSize: 15,
+          color: '#E2E8F0',
+          textAlign: 'center',
+          lineHeight: 1.5,
+          padding: 0,
+          zIndex: 7,
+        });
+      }
+
+      // Peeking next section headline at the very bottom edge (invites vertical Push Up scroll!)
+      if (scene.peekNextHeading?.trim()) {
+        els.push({
+          id: uid('scroll-peek'),
+          type: 'title',
+          content: scene.peekNextHeading.trim().toUpperCase(),
+          x: 10,
+          y: 91.5,
+          width: 45,
+          height: 12,
+          fontSize: 34,
+          bold: true,
+          letterSpacing: 1.5,
+          color: '#FFFFFF',
+          textAlign: 'left',
+          padding: 0,
+          zIndex: 8,
+        });
+      }
+      break;
+    }
+
+    // ── 12. SPLIT OBJECT PAN (Pro's Yellow -> Cons Dark with shared showcase frame panning seamlessly across slide seam!) ──
+    case 'split_object_pan': {
+      const isCons = scene.splitSide === 'right_cons';
+      const brandYellow = '#F5B700';
+      const darkCharcoal = '#181A1F';
+      bgColor = isCons ? darkCharcoal : brandYellow;
+      bgGradient = undefined;
+
+      if (isCons) {
+        // Left yellow continuation edge band so Push Left seam matches Slide 1's yellow background!
+        els.push({
+          id: uid('split-seam-bar'),
+          type: 'shape',
+          shapeKind: 'rectangle',
+          content: '',
+          x: 0,
+          y: 0,
+          width: 22,
+          height: 100,
+          bgColor: brandYellow,
+          zIndex: 2,
+        });
+      }
+
+      // Shared showcase photo anchored across the right seam (Pro's) or left seam (Cons)
+      const showcaseImg = heroPhoto || primaryBg;
+      if (showcaseImg) {
+        els.push({
+          id: uid('split-frame-bezel'),
+          type: 'shape',
+          shapeKind: 'rounded_rect',
+          content: '',
+          x: isCons ? -10 : 66,
+          y: 18,
+          width: 62,
+          height: 64,
+          bgColor: '#22262E',
+          borderColor: '#3B4252',
+          borderWidth: 2,
+          borderRadius: 16,
+          shadow: 'lg',
+          zIndex: 4,
+        });
+        els.push({
+          id: uid('split-showcase-img'),
+          type: 'image',
+          content: showcaseImg,
+          imageAlt: scene.title,
+          imageFit: 'cover',
+          x: isCons ? -8 : 68,
+          y: 20.5,
+          width: 58,
+          height: 57,
+          borderRadius: 10,
+          zIndex: 5,
+        });
+      }
+
+      if (!isCons) {
+        // Left check circle badge on Pro's slide
+        els.push({
+          id: uid('split-check'),
+          type: 'shape',
+          shapeKind: 'ellipse',
+          content: '✓',
+          x: 8.5,
+          y: 38,
+          width: 13.5,
+          height: 24,
+          bgColor: darkCharcoal,
+          color: brandYellow,
+          fontSize: 44,
+          bold: true,
+          textAlign: 'center',
+          verticalAlign: 'middle',
+          zIndex: 6,
+        });
+      }
+
+      const textX = isCons ? 64 : 28;
+      const textW = isCons ? 31 : 34;
+      const headingClr = isCons ? brandYellow : '#111827';
+      const itemTitleClr = isCons ? brandYellow : '#1F2937';
+      const itemBodyClr = isCons ? '#CBD5E1' : '#374151';
+
+      els.push({
+        id: uid('split-heading'),
+        type: 'title',
+        content: (scene.title || (isCons ? 'CONS' : "PRO'S")).toUpperCase(),
+        x: textX,
+        y: 12,
+        width: textW,
+        height: 11,
+        fontSize: 34,
+        bold: true,
+        color: headingClr,
+        textAlign: isCons ? 'left' : 'right',
+        padding: 0,
+        zIndex: 7,
+      });
+
+      const listPoints = (panels.length ? panels : [{ label: 'Key Advantage', sublabel: 'High velocity & seamless integration' }]).slice(0, 4);
+      listPoints.forEach((pt, idx) => {
+        const py = 26 + idx * 16;
+        els.push({
+          id: uid(`split-pt-t-${idx + 1}`),
+          type: 'text',
+          content: pt.label.toUpperCase(),
+          x: textX,
+          y: py,
+          width: textW,
+          height: 5,
+          fontSize: 13.5,
+          bold: true,
+          color: itemTitleClr,
+          textAlign: isCons ? 'left' : 'right',
+          padding: 0,
+          zIndex: 7,
+        });
+        if (pt.sublabel || pt.body) {
+          els.push({
+            id: uid(`split-pt-b-${idx + 1}`),
+            type: 'text',
+            content: pt.sublabel || pt.body || '',
+            x: textX,
+            y: py + 5.2,
+            width: textW,
+            height: 9,
+            fontSize: 11.5,
+            color: itemBodyClr,
+            textAlign: isCons ? 'left' : 'right',
+            lineHeight: 1.38,
+            padding: 0,
+            zIndex: 7,
+          });
+        }
+      });
+      break;
+    }
+
+    // ── 13. WINDING ROADMAP PATH (Dark charcoal + crisp continuous white path line + glowing yellow node turning Down/Right/Down!) ──
+    case 'winding_roadmap_path': {
+      const turnMode = scene.pathTurnMode || 'opener_down';
+      const roadYellow = '#F5B700';
+      const roadBg = '#181A1F';
+      bgColor = roadBg;
+      bgGradient = undefined;
+
+      const dotW = 3.8;
+      const dotH = 6.8;
+
+      if (turnMode === 'opener_down') {
+        els.push({
+          id: uid('rm-title'),
+          type: 'title',
+          content: (scene.title || 'ROADMAP').toUpperCase(),
+          x: 15,
+          y: 34,
+          width: 70,
+          height: 15,
+          fontSize: clampFont(scene.title, 54, 34, 20),
+          bold: true,
+          letterSpacing: 1.5,
+          color: roadYellow,
+          textAlign: 'center',
+          padding: 0,
+          zIndex: 6,
+        });
+        if (scene.subtitle?.trim() || scene.body?.trim()) {
+          els.push({
+            id: uid('rm-sub'),
+            type: 'subtitle',
+            content: scene.subtitle?.trim() || scene.body!.trim(),
+            x: 22,
+            y: 50,
+            width: 56,
+            height: 12,
+            fontSize: 15,
+            color: '#CBD5E1',
+            textAlign: 'center',
+            lineHeight: 1.45,
+            padding: 0,
+            zIndex: 6,
+          });
+        }
+        // Vertical line dropping straight from dot to bottom edge (y=72..100)
+        els.push({
+          id: uid('rm-line-down'),
+          type: 'shape',
+          shapeKind: 'rectangle',
+          content: '',
+          x: 49.9,
+          y: 72,
+          width: 0.25,
+          height: 28,
+          bgColor: '#E2E8F0',
+          zIndex: 4,
+        });
+        els.push({
+          id: uid('rm-dot'),
+          type: 'shape',
+          shapeKind: 'ellipse',
+          content: '',
+          x: 50 - dotW / 2,
+          y: 72 - dotH / 2,
+          width: dotW,
+          height: dotH,
+          bgColor: roadYellow,
+          shadow: 'glow',
+          zIndex: 6,
+        });
+      } else if (turnMode === 'top_to_right') {
+        // Line enters from top (x=50, y=0..52), hits dot, turns 90° right (x=50..100, y=52)
+        els.push(
+          {
+            id: uid('rm-line-in'),
+            type: 'shape',
+            shapeKind: 'rectangle',
+            content: '',
+            x: 49.9,
+            y: 0,
+            width: 0.25,
+            height: 52,
+            bgColor: '#E2E8F0',
+            zIndex: 4,
+          },
+          {
+            id: uid('rm-line-out'),
+            type: 'shape',
+            shapeKind: 'rectangle',
+            content: '',
+            x: 50,
+            y: 51.8,
+            width: 50,
+            height: 0.4,
+            bgColor: '#E2E8F0',
+            zIndex: 4,
+          },
+          {
+            id: uid('rm-dot'),
+            type: 'shape',
+            shapeKind: 'ellipse',
+            content: '',
+            x: 50 - dotW / 2,
+            y: 52 - dotH / 2,
+            width: dotW,
+            height: dotH,
+            bgColor: roadYellow,
+            shadow: 'glow',
+            zIndex: 6,
+          }
+        );
+        // Step content positioned cleanly on left of vertical line
+        els.push({
+          id: uid('rm-step-kicker'),
+          type: 'text',
+          content: (scene.eyebrow || 'STEP 1').toUpperCase(),
+          x: 8,
+          y: 34,
+          width: 36,
+          height: 6,
+          fontSize: 20,
+          bold: true,
+          color: roadYellow,
+          textAlign: 'right',
+          padding: 0,
+          zIndex: 6,
+        });
+        els.push({
+          id: uid('rm-step-title'),
+          type: 'title',
+          content: scene.title.toUpperCase(),
+          x: 8,
+          y: 41,
+          width: 36,
+          height: 16,
+          fontSize: clampFont(scene.title, 28, 20, 22),
+          bold: true,
+          color: '#FFFFFF',
+          textAlign: 'right',
+          lineHeight: 1.15,
+          padding: 0,
+          zIndex: 6,
+        });
+        if (scene.subtitle?.trim() || scene.body?.trim()) {
+          els.push({
+            id: uid('rm-step-body'),
+            type: 'text',
+            content: scene.subtitle?.trim() || scene.body!.trim(),
+            x: 8,
+            y: 59,
+            width: 36,
+            height: 18,
+            fontSize: 13.5,
+            color: '#CBD5E1',
+            textAlign: 'right',
+            lineHeight: 1.5,
+            padding: 0,
+            zIndex: 6,
+          });
+        }
+      } else if (turnMode === 'left_to_down') {
+        // Line enters from left edge (x=0..50, y=52), hits dot at center, turns 90° downward (x=50, y=52..100) — exact Image 6!
+        els.push(
+          {
+            id: uid('rm-line-in'),
+            type: 'shape',
+            shapeKind: 'rectangle',
+            content: '',
+            x: 0,
+            y: 51.8,
+            width: 50,
+            height: 0.4,
+            bgColor: '#E2E8F0',
+            zIndex: 4,
+          },
+          {
+            id: uid('rm-line-out'),
+            type: 'shape',
+            shapeKind: 'rectangle',
+            content: '',
+            x: 49.9,
+            y: 52,
+            width: 0.25,
+            height: 48,
+            bgColor: '#E2E8F0',
+            zIndex: 4,
+          },
+          {
+            id: uid('rm-dot'),
+            type: 'shape',
+            shapeKind: 'ellipse',
+            content: '',
+            x: 50 - dotW / 2,
+            y: 52 - dotH / 2,
+            width: dotW,
+            height: dotH,
+            bgColor: roadYellow,
+            shadow: 'glow',
+            zIndex: 6,
+          }
+        );
+        els.push({
+          id: uid('rm-step-kicker'),
+          type: 'text',
+          content: (scene.eyebrow || 'STEP 2').toUpperCase(),
+          x: 58,
+          y: 34,
+          width: 35,
+          height: 6,
+          fontSize: 20,
+          bold: true,
+          color: roadYellow,
+          textAlign: 'left',
+          padding: 0,
+          zIndex: 6,
+        });
+        els.push({
+          id: uid('rm-step-title'),
+          type: 'title',
+          content: scene.title.toUpperCase(),
+          x: 58,
+          y: 41,
+          width: 35,
+          height: 16,
+          fontSize: clampFont(scene.title, 28, 20, 22),
+          bold: true,
+          color: '#FFFFFF',
+          textAlign: 'left',
+          lineHeight: 1.15,
+          padding: 0,
+          zIndex: 6,
+        });
+        if (scene.subtitle?.trim() || scene.body?.trim()) {
+          els.push({
+            id: uid('rm-step-body'),
+            type: 'text',
+            content: scene.subtitle?.trim() || scene.body!.trim(),
+            x: 58,
+            y: 59,
+            width: 35,
+            height: 18,
+            fontSize: 13.5,
+            color: '#CBD5E1',
+            textAlign: 'left',
+            lineHeight: 1.5,
+            padding: 0,
+            zIndex: 6,
+          });
+        }
+      } else {
+        // top_to_finish: Line enters from top (x=50, y=0..38), lands on final glowing dot + centered closing message
+        els.push(
+          {
+            id: uid('rm-line-in'),
+            type: 'shape',
+            shapeKind: 'rectangle',
+            content: '',
+            x: 49.9,
+            y: 0,
+            width: 0.25,
+            height: 36,
+            bgColor: '#E2E8F0',
+            zIndex: 4,
+          },
+          {
+            id: uid('rm-dot'),
+            type: 'shape',
+            shapeKind: 'ellipse',
+            content: '',
+            x: 50 - dotW / 2,
+            y: 36 - dotH / 2,
+            width: dotW,
+            height: dotH,
+            bgColor: roadYellow,
+            shadow: 'glow',
+            zIndex: 6,
+          }
+        );
+        els.push({
+          id: uid('rm-fin-kicker'),
+          type: 'text',
+          content: (scene.eyebrow || 'DESTINATION').toUpperCase(),
+          x: 20,
+          y: 45,
+          width: 60,
+          height: 6,
+          fontSize: 16,
+          bold: true,
+          letterSpacing: 2,
+          color: roadYellow,
+          textAlign: 'center',
+          padding: 0,
+          zIndex: 6,
+        });
+        els.push({
+          id: uid('rm-fin-title'),
+          type: 'title',
+          content: scene.title.toUpperCase(),
+          x: 15,
+          y: 52,
+          width: 70,
+          height: 16,
+          fontSize: clampFont(scene.title, 42, 28, 24),
+          bold: true,
+          color: '#FFFFFF',
+          textAlign: 'center',
+          padding: 0,
+          zIndex: 6,
+        });
+        if (scene.subtitle?.trim() || scene.body?.trim()) {
+          els.push({
+            id: uid('rm-fin-body'),
+            type: 'subtitle',
+            content: scene.subtitle?.trim() || scene.body!.trim(),
+            x: 22,
+            y: 70,
+            width: 56,
+            height: 14,
+            fontSize: 15,
+            color: '#CBD5E1',
+            textAlign: 'center',
+            lineHeight: 1.5,
+            padding: 0,
+            zIndex: 6,
+          });
+        }
+      }
+      break;
+    }
   }
 
   return {
@@ -1664,7 +2413,106 @@ function expandMotionDeckScenes(rawSlides: MotionSceneSlideInput[]): MotionScene
   const out: MotionSceneSlideInput[] = [];
 
   for (const scene of rawSlides) {
-    const panels = (scene.panels || []).slice(0, 4);
+    const allPanels = scene.panels || [];
+
+    // 1. Horizontal Timeline Pan (chunks 4–9 milestones into 3-per-slide Push Left continuous track frames!)
+    if (scene.sceneType === 'horizontal_timeline_pan' && scene.expandStates === true && allPanels.length > 3) {
+      for (let offset = 0; offset < allPanels.length; offset += 3) {
+        if (out.length >= 20) break;
+        out.push({
+          ...scene,
+          timelineOffset: offset,
+          panels: allPanels.slice(offset, offset + 3),
+          transition: offset === 0 ? scene.transition : 'push',
+          transitionDirection: offset === 0 ? scene.transitionDirection : 'left',
+          sectionName: offset === 0 ? scene.sectionName : undefined,
+        });
+      }
+      continue;
+    }
+
+    // 2. Vertical Scroll Canvas (scrolls down one continuous scenic photo via Push Up with peeking bottom headlines!)
+    if (scene.sceneType === 'vertical_scroll_canvas' && scene.expandStates === true && allPanels.length >= 2) {
+      const steps = allPanels.slice(0, 4);
+      steps.forEach((st, idx) => {
+        if (out.length >= 20) return;
+        const nextStep = steps[idx + 1];
+        const yOff = steps.length <= 1 ? 50 : Math.round(15 + (idx / (steps.length - 1)) * 70);
+        out.push({
+          ...scene,
+          title: st.label || scene.title,
+          subtitle: st.sublabel || (idx === 0 ? scene.subtitle : undefined),
+          body: st.body,
+          bgImage: st.imageUrl || scene.bgImage,
+          heroImage: st.imageUrl || scene.heroImage,
+          imageOffsetY: yOff,
+          peekNextHeading: nextStep ? nextStep.label : undefined,
+          transition: idx === 0 ? scene.transition : 'push',
+          transitionDirection: idx === 0 ? scene.transitionDirection : 'top',
+          sectionName: idx === 0 ? scene.sectionName : undefined,
+        });
+      });
+      continue;
+    }
+
+    // 3. Split Object Pan (auto-expands Pro's Yellow -> Cons Dark across seamless Push Left seam!)
+    if (scene.sceneType === 'split_object_pan' && scene.expandStates === true && allPanels.length >= 2) {
+      const mid = Math.ceil(allPanels.length / 2);
+      const leftPts = allPanels.slice(0, mid);
+      const rightPts = allPanels.slice(mid);
+      out.push({
+        ...scene,
+        splitSide: 'left_pros',
+        title: scene.eyebrow?.trim() || "PRO'S",
+        panels: leftPts,
+      });
+      if (out.length < 20) {
+        out.push({
+          ...scene,
+          splitSide: 'right_cons',
+          title: scene.ctaText?.trim() || 'CONS',
+          panels: rightPts,
+          transition: 'push',
+          transitionDirection: 'left',
+          sectionName: undefined,
+        });
+      }
+      continue;
+    }
+
+    // 4. Winding Roadmap Path (Down -> Right -> Down -> Finish with matching multi-directional Push transitions!)
+    if (scene.sceneType === 'winding_roadmap_path' && scene.expandStates === true && allPanels.length >= 2) {
+      const steps = allPanels.slice(0, 4);
+      out.push({
+        ...scene,
+        pathTurnMode: 'opener_down',
+        title: scene.title || 'ROADMAP',
+      });
+      steps.forEach((st, idx) => {
+        if (out.length >= 20) return;
+        const isLast = idx === steps.length - 1;
+        const turnMode = isLast
+          ? 'top_to_finish'
+          : idx % 2 === 0
+          ? 'top_to_right'
+          : 'left_to_down';
+        const pushDir: 'top' | 'left' = turnMode === 'left_to_down' ? 'left' : 'top';
+        out.push({
+          ...scene,
+          pathTurnMode: turnMode,
+          eyebrow: st.eyebrow || `STEP ${idx + 1}`,
+          title: st.label,
+          subtitle: st.sublabel || st.body,
+          transition: 'push',
+          transitionDirection: pushDir,
+          sectionName: undefined,
+        });
+      });
+      continue;
+    }
+
+    // 5. Vertical Image Slider & Rotating Wheel multi-state Morph expansion
+    const panels = allPanels.slice(0, 4);
     const canExpand =
       scene.expandStates === true &&
       panels.length >= 2 &&

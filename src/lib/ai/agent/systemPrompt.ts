@@ -393,6 +393,10 @@ CAPABILITIES & RULES:
        - "parallax_showcase": 3-depth-layer visual showcase.
        - "photo_crop_zoom": dramatic cropped/zoomed photography spotlight.
        - "split_merge_diagram": central hero visual splitting into 4 component callouts.
+       - "horizontal_timeline_pan": clean horizontal track + alternating numbered circular milestones panning left across slides via directional Push (set "expandStates: true" to chunk 4–9 milestones into seamless 3-node slides!).
+       - "vertical_scroll_canvas": single tall scenic photo scrolling upward across slides via Push Up with the next heading peeking at the bottom edge (set "expandStates: true" to scroll across "panels"!).
+       - "split_object_pan": high-contrast Pro's (yellow) → Cons (dark charcoal) comparison with a shared framed image spanning the slide seam (set "expandStates: true" to auto-build both linked Push Left slides!).
+       - "winding_roadmap_path": dark charcoal & glowing amber roadmap connected by continuous crisp white path lines turning Down → Right → Down → Finish with matching multi-directional Push transitions (set "expandStates: true" to auto-wire all turns!).
        - "cinematic_closing": full-screen photo + subtle circular reveal ring + powerful closing statement & CTA pill.
    - **TIER B — SEMANTIC SLIDE BLUEPRINTS ("compose_slide") & HOMOGENEOUS SEQUENCES ("compose_animated_sequence"):**
      * Use "compose_slide" for corporate, analytical, KPI, roadmap, data table, or comparison decks (or to add restrained data/content slides alongside motion scenes!). Never manually build a slide out of 8–12 raw "add_slide_element" boxes.
