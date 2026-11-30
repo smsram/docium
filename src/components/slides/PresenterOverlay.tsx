@@ -46,6 +46,177 @@ function getOrderedAnimations(slide?: SlidePage): OrderedAnimStep[] {
   return steps.sort((a, b) => (a.anim.order || 0) - (b.anim.order || 0));
 }
 
+function countVirtualSceneStates(baseSlide?: SlidePage): { kind: 'slider' | 'wheel' | 'none'; count: number } {
+  if (!baseSlide) return { kind: 'none', count: 1 };
+  const sliderPanels = baseSlide.elements.filter(
+    (e) => !e.hidden && e.opacity !== 0 && /^slider-panel-\d+$/.test(e.morphId || '')
+  );
+  if (sliderPanels.length >= 2 && !sliderPanels.some((p) => typeof p.slideJumpIndex === 'number')) {
+    return { kind: 'slider', count: sliderPanels.length };
+  }
+  const hasVisibleWheel = baseSlide.elements.some(
+    (e) => !e.hidden && e.opacity !== 0 && e.morphId === 'wheel-outer-ring'
+  );
+  const wheelNodes = baseSlide.elements.filter(
+    (e) => !e.hidden && e.opacity !== 0 && /^wheel-node-\d+$/.test(e.morphId || '')
+  );
+  if (hasVisibleWheel && wheelNodes.length >= 2 && !wheelNodes.some((n) => typeof n.slideJumpIndex === 'number')) {
+    return { kind: 'wheel', count: wheelNodes.length };
+  }
+  return { kind: 'none', count: 1 };
+}
+
+function buildVirtualSceneSlide(baseSlide: SlidePage, stateIdx: number, docTheme?: string): SlidePage {
+  if (stateIdx <= 0) return baseSlide;
+  const info = countVirtualSceneStates(baseSlide);
+  if (info.kind === 'none' || stateIdx >= info.count) return baseSlide;
+  const theme = getThemeDefinition(baseSlide.theme || docTheme);
+
+  if (info.kind === 'slider') {
+    const panelEls = baseSlide.elements
+      .filter((e) => !e.hidden && e.opacity !== 0 && /^slider-panel-\d+$/.test(e.morphId || ''))
+      .sort((a, b) => Number(a.morphId!.split('-').pop()) - Number(b.morphId!.split('-').pop()));
+    const nPanels = panelEls.length;
+    const activePanelEl = panelEls[stateIdx] || panelEls[0];
+    const activeCard = activePanelEl?.cardData || {};
+    const nextBg = activeCard.imageUrl || baseSlide.bgImage;
+
+    const areaX = 46.5;
+    const areaW = 48.5;
+    const pGap = 1.6;
+    const activeW = nPanels <= 2 ? 29 : nPanels === 3 ? 23.5 : 20.5;
+    const passiveW = (areaW - activeW - pGap * (nPanels - 1)) / Math.max(1, nPanels - 1);
+
+    const panelGeom = new Map<string, { x: number; y: number; w: number; h: number; isAct: boolean; idx: number }>();
+    let cursorX = areaX;
+    panelEls.forEach((pe, idx) => {
+      const isAct = idx === stateIdx;
+      const pw = Math.round((isAct ? activeW : passiveW) * 10) / 10;
+      const py = isAct ? 10 : 14 + (idx % 2) * 2.5;
+      const ph = isAct ? 80 : 72 - (idx % 2) * 3;
+      panelGeom.set(pe.id, { x: Math.round(cursorX * 10) / 10, y: py, w: pw, h: ph, isAct, idx });
+      cursorX += pw + pGap;
+    });
+
+    const cleanEye = (activeCard.eyebrow || `0${stateIdx + 1}`).replace(/\s*[·•|]\s*/g, ' & ').trim();
+    const pillLabel = `${cleanEye} — ${activeCard.title || `Destination ${stateIdx + 1}`}`;
+
+    return {
+      ...baseSlide,
+      bgImage: nextBg,
+      transition: { type: 'morph', durationMs: baseSlide.transition?.durationMs || 850, advanceOnClick: true },
+      elements: baseSlide.elements.map((el) => {
+        const stripped = el.animation?.category === 'entrance' ? { ...el, animation: undefined, animations: undefined } : { ...el };
+        if (panelGeom.has(el.id)) {
+          const g = panelGeom.get(el.id)!;
+          const accent = el.cardData?.accentColor || theme.chartPalette[g.idx % theme.chartPalette.length];
+          return {
+            ...stripped,
+            x: g.x,
+            y: g.y,
+            width: g.w,
+            height: g.h,
+            borderColor: g.isAct ? accent : 'rgba(255,255,255,0.22)',
+            borderWidth: g.isAct ? 2 : 1,
+            opacity: g.isAct ? 1 : 0.9,
+            shadow: g.isAct ? 'lg' : 'md',
+            padding: g.isAct ? 18 : 14,
+            zIndex: g.isAct ? 8 : 6,
+            cardData: el.cardData
+              ? { ...el.cardData, badge: g.isAct ? el.cardData.badge || 'FEATURED' : undefined }
+              : undefined,
+          };
+        }
+        const thumbMatch = el.morphId?.match(/^slider-thumb-(\d+)$/);
+        if (thumbMatch && el.opacity !== 0) {
+          const tIdx = Number(thumbMatch[1]);
+          const isAct = tIdx === stateIdx;
+          return {
+            ...stripped,
+            x: isAct ? 3.8 : 4.2,
+            width: isAct ? 6.2 : 5.4,
+            height: isAct ? 11 : 9.6,
+            borderColor: isAct ? theme.accentColor : 'rgba(255,255,255,0.35)',
+            borderWidth: isAct ? 3 : 1.5,
+            opacity: isAct ? 1 : 0.72,
+            shadow: isAct ? 'glow' : 'sm',
+            zIndex: isAct ? 9 : 7,
+          };
+        }
+        if (el.morphId === 'scene-meta' && el.cardData?.variant === 'pill') {
+          return {
+            ...stripped,
+            content: pillLabel,
+            cardData: { ...el.cardData, title: pillLabel },
+          };
+        }
+        return stripped;
+      }),
+    };
+  }
+
+  // Rotating wheel virtual state continuation
+  const nodeEls = baseSlide.elements
+    .filter((e) => !e.hidden && e.opacity !== 0 && /^wheel-node-\d+$/.test(e.morphId || ''))
+    .sort((a, b) => Number(a.morphId!.split('-').pop()) - Number(b.morphId!.split('-').pop()));
+  const activeNodeEl = nodeEls[stateIdx] || nodeEls[0];
+  const activeNodeCard = activeNodeEl?.cardData || {};
+  const nextPhoto = activeNodeCard.imageUrl;
+
+  return {
+    ...baseSlide,
+    bgImage: nextPhoto || baseSlide.bgImage,
+    transition: { type: 'morph', durationMs: baseSlide.transition?.durationMs || 900, advanceOnClick: true },
+    elements: baseSlide.elements.map((el) => {
+      const stripped = el.animation?.category === 'entrance' ? { ...el, animation: undefined, animations: undefined } : { ...el };
+      if (el.opacity === 0) return stripped;
+      if (el.morphId === 'wheel-outer-ring') {
+        return { ...stripped, rotation: (el.rotation || 0) - stateIdx * 90 };
+      }
+      if (el.morphId === 'wheel-arc-highlight') {
+        return { ...stripped, rotation: (el.rotation || 0) - stateIdx * 90 };
+      }
+      if (el.morphId === 'wheel-mid-ring') {
+        return { ...stripped, rotation: (el.rotation || 0) + stateIdx * 120 };
+      }
+      if (el.morphId === 'wheel-hub-photo' && nextPhoto && el.type === 'image') {
+        return { ...stripped, content: nextPhoto };
+      }
+      const nodeMatch = el.morphId?.match(/^wheel-node-(\d+)$/);
+      if (nodeMatch) {
+        const nIdx = Number(nodeMatch[1]);
+        const isAct = nIdx === stateIdx;
+        const accent = el.cardData?.accentColor || theme.chartPalette[nIdx % theme.chartPalette.length];
+        return {
+          ...stripped,
+          width: isAct ? 22 : 20.5,
+          height: isAct ? 14.8 : 13.8,
+          borderColor: isAct ? accent : `${accent}66`,
+          borderWidth: isAct ? 2 : 1.2,
+          opacity: isAct ? 1 : 0.86,
+          shadow: isAct ? 'glow' : 'md',
+          zIndex: isAct ? 9 : 8,
+        };
+      }
+      if (el.morphId === 'scene-meta' && el.cardData) {
+        return {
+          ...stripped,
+          content: `${activeNodeCard.title || ''}\n${activeNodeCard.body || ''}`,
+          borderColor: `${activeNodeCard.accentColor || theme.accentColor}77`,
+          cardData: {
+            ...el.cardData,
+            eyebrow: activeNodeCard.eyebrow || `0${stateIdx + 1}`,
+            title: activeNodeCard.title,
+            body: activeNodeCard.body,
+            accentColor: activeNodeCard.accentColor || theme.accentColor,
+          },
+        };
+      }
+      return stripped;
+    }),
+  };
+}
+
 function RenderSlideStage({
   slide,
   prevSlide,
@@ -56,6 +227,7 @@ function RenderSlideStage({
   onLaserMove,
   onClickStage,
   onJumpToSlide,
+  onSelectVirtualState,
 }: {
   slide: SlidePage;
   prevSlide?: SlidePage | null;
@@ -66,6 +238,7 @@ function RenderSlideStage({
   onLaserMove?: (pos: { x: number; y: number } | null) => void;
   onClickStage?: () => void;
   onJumpToSlide?: (idx: number) => void;
+  onSelectVirtualState?: (stateIdx: number) => void;
 }) {
   const stageNodeRef = useRef<HTMLDivElement>(null);
   const theme = getThemeDefinition(slide.theme || doc.theme);
@@ -74,10 +247,10 @@ function RenderSlideStage({
   const transType = slide.transition?.type || 'fade';
   const transDur = slide.transition?.durationMs ?? 700;
 
-  // Detect true cross-slide object Morph when prevSlide shares morphId keys with current slide
+  // Detect true cross-slide or in-slide virtual object Morph when prevSlide shares morphId keys
   const morphPairs = useMemo(() => {
     const map = new Map<string, SlideElement>();
-    if (!prevSlide || prevSlide.id === slide.id) return map;
+    if (!prevSlide) return map;
     const isMorphLike = transType === 'morph' || Boolean(slide.motionStyle);
     if (!isMorphLike) return map;
     for (const pel of prevSlide.elements) {
@@ -180,6 +353,31 @@ function RenderSlideStage({
       }
     });
 
+    // Parallel Scenic Background Crossfade + Ken Burns Zoom synchronized with object Morph!
+    const prevBgNode = stageEl.querySelector<HTMLImageElement>('img[data-bg-prev="true"]');
+    const currBgNode = stageEl.querySelector<HTMLImageElement>('img[data-bg-curr="true"]');
+    if (prevBgNode && currBgNode) {
+      const morphDur = Math.max(520, transDur);
+      anims.push(
+        prevBgNode.animate(
+          [
+            { opacity: prevSlide?.bgImageOpacity ?? 1, transform: 'scale(1)' },
+            { opacity: 0, transform: 'scale(1.04)' },
+          ],
+          { duration: morphDur, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+        )
+      );
+      anims.push(
+        currBgNode.animate(
+          [
+            { opacity: 0, transform: 'scale(1.05)' },
+            { opacity: slide.bgImageOpacity ?? 1, transform: 'scale(1)' },
+          ],
+          { duration: morphDur, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
+        )
+      );
+    }
+
     // Smoothly fade in unmatched visible elements during object Morph (skipping opacity-0 ghosts)
     const enterNodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-enter="true"]');
     enterNodes.forEach((node, idx) => {
@@ -242,8 +440,19 @@ function RenderSlideStage({
     >
       {slide.bgImage && (
         <>
+          {hasLiveObjectMorph && prevSlide?.bgImage && prevSlide.bgImage !== slide.bgImage && (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              data-bg-prev="true"
+              src={prevSlide.bgImage}
+              alt=""
+              style={{ objectFit: prevSlide.bgImageFit || 'cover', opacity: 0 }}
+              className="pointer-events-none absolute inset-0 w-full h-full z-0"
+            />
+          )}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
+            data-bg-curr="true"
             src={slide.bgImage}
             alt="Slide background"
             style={{ objectFit: slide.bgImageFit || 'cover', opacity: slide.bgImageOpacity ?? 1 }}
@@ -306,8 +515,15 @@ function RenderSlideStage({
           if (el.rotateX) elTransformParts.push(`rotateX(${el.rotateX}deg)`);
           if (el.rotateY) elTransformParts.push(`rotateY(${el.rotateY}deg)`);
 
+          const virtualMatch =
+            !isGhost && typeof el.slideJumpIndex !== 'number' && onSelectVirtualState
+              ? el.morphId?.match(/^(?:slider-thumb|slider-panel|wheel-node)-(\d+)$/)
+              : null;
+          const virtualTargetIdx = virtualMatch ? Number(virtualMatch[1]) : null;
           const isJumpClickable =
-            typeof el.slideJumpIndex === 'number' && !isGhost && Boolean(onJumpToSlide);
+            !isGhost &&
+            ((typeof el.slideJumpIndex === 'number' && Boolean(onJumpToSlide)) ||
+              virtualTargetIdx !== null);
 
           return (
             <div
@@ -319,7 +535,11 @@ function RenderSlideStage({
                 isJumpClickable
                   ? (e) => {
                       e.stopPropagation();
-                      onJumpToSlide!(el.slideJumpIndex!);
+                      if (typeof el.slideJumpIndex === 'number' && onJumpToSlide) {
+                        onJumpToSlide(el.slideJumpIndex);
+                      } else if (virtualTargetIdx !== null && onSelectVirtualState) {
+                        onSelectVirtualState(virtualTargetIdx);
+                      }
                     }
                   : undefined
               }
@@ -518,6 +738,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
 
   const startIdx = Math.max(0, Math.min(visibleSlides.length - 1, initialSlideIndex));
   const [slideIdx, setSlideIdx] = useState(startIdx);
+  const [virtualStateIdx, setVirtualStateIdx] = useState(0);
   const [prevSlideSnapshot, setPrevSlideSnapshot] = useState<SlidePage | null>(null);
   const [morphTick, setMorphTick] = useState(0);
   const [revealedCount, setRevealedCount] = useState(0);
@@ -526,9 +747,14 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   const [screenMask, setScreenMask] = useState<'none' | 'black' | 'white'>('none');
   const [elapsedSec, setElapsedSec] = useState(0);
 
-  const curSlide = visibleSlides[slideIdx];
+  const baseSlide = visibleSlides[slideIdx];
+  const virtualInfo = useMemo(() => countVirtualSceneStates(baseSlide), [baseSlide]);
+  const curSlide = useMemo(
+    () => buildVirtualSceneSlide(baseSlide, virtualStateIdx, doc.theme),
+    [baseSlide, virtualStateIdx, doc.theme]
+  );
   const nextSlide = visibleSlides[slideIdx + 1];
-  const steps = useMemo(() => getOrderedAnimations(curSlide), [curSlide]);
+  const steps = useMemo(() => getOrderedAnimations(baseSlide), [baseSlide]);
 
   // Persistent background audio tracks configured with playAcrossSlides
   const deckWideAudios = useMemo(
@@ -546,9 +772,18 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
 
   const goToSlide = (nextIndex: number) => {
     if (nextIndex === slideIdx || nextIndex < 0 || nextIndex >= visibleSlides.length) return;
-    setPrevSlideSnapshot(visibleSlides[slideIdx] || null);
+    setPrevSlideSnapshot(curSlide || null);
     setSlideIdx(nextIndex);
+    setVirtualStateIdx(0);
     setRevealedCount(0);
+    setMorphTick((t) => t + 1);
+  };
+
+  const selectVirtualState = (targetStateIdx: number) => {
+    if (targetStateIdx < 0 || targetStateIdx >= virtualInfo.count || targetStateIdx === virtualStateIdx) return;
+    setPrevSlideSnapshot(curSlide);
+    setVirtualStateIdx(targetStateIdx);
+    setRevealedCount(steps.length);
     setMorphTick((t) => t + 1);
   };
 
@@ -595,6 +830,10 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       setRevealedCount((c) => c + 1);
       return;
     }
+    if (virtualInfo.count > 1 && virtualStateIdx < virtualInfo.count - 1) {
+      selectVirtualState(virtualStateIdx + 1);
+      return;
+    }
     if (slideIdx < visibleSlides.length - 1) {
       goToSlide(slideIdx + 1);
     }
@@ -603,6 +842,10 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   const handlePrev = () => {
     if (screenMask !== 'none') {
       setScreenMask('none');
+      return;
+    }
+    if (virtualInfo.count > 1 && virtualStateIdx > 0) {
+      selectVirtualState(virtualStateIdx - 1);
       return;
     }
     if (revealedCount > 0) {
@@ -681,6 +924,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
                 onLaserMove={laserEnabled ? setLaserPos : undefined}
                 onClickStage={handleNext}
                 onJumpToSlide={(targetIdx) => goToSlide(targetIdx)}
+                onSelectVirtualState={virtualInfo.count > 1 ? selectVirtualState : undefined}
               />
             </div>
             <div className="flex items-center gap-3 text-xs">
@@ -691,7 +935,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
                 Slide {slideIdx + 1} of {visibleSlides.length}
                 {steps.length > 0 ? ` • Step ${Math.min(revealedCount, steps.length)}/${steps.length}` : ''}
               </span>
-              <button onClick={handleNext} disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length} className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold hover:bg-emerald-500 disabled:opacity-30 cursor-pointer flex items-center gap-1 transition-colors">
+              <button onClick={handleNext} disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length && virtualStateIdx >= virtualInfo.count - 1} className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold hover:bg-emerald-500 disabled:opacity-30 cursor-pointer flex items-center gap-1 transition-colors">
                 Next <ChevronRight className="h-4 w-4" />
               </button>
             </div>
@@ -765,6 +1009,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
             onLaserMove={laserEnabled ? setLaserPos : undefined}
             onClickStage={handleNext}
             onJumpToSlide={(targetIdx) => goToSlide(targetIdx)}
+            onSelectVirtualState={virtualInfo.count > 1 ? selectVirtualState : undefined}
           />
         </div>
       </div>
@@ -789,7 +1034,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
         <button
           type="button"
           onClick={handleNext}
-          disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length}
+          disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length && virtualStateIdx >= virtualInfo.count - 1}
           className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
           title="Next Slide (Space / Right Arrow)"
         >

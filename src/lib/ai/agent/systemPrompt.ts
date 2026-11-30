@@ -386,8 +386,8 @@ CAPABILITIES & RULES:
      * "compose_motion_deck" builds an entire connected multi-slide deck in ONE call with automatic cross-slide Morph continuity (off-canvas entry/exit staging + shared morphIds), hollow counter-rotating rings, vertical rounded photo sliders + circular left thumbnails, custom shape-masked photography, and native PowerPoint <p16:morph> + <p:timing> animation export!
      * Mix scene archetypes intentionally across the deck:
        - "cinematic_opener": full-screen breathtaking photo + bold editorial display typography.
-       - "vertical_image_slider": scenic backdrop + left vertical strip of circular destination thumbnails + tall rounded vertical photo panels with active spotlight & labels (pass 3–4 items in "panels", each with its own verified "imageUrl").
-       - "rotating_wheel_scene": full-screen scrimmed photo + concentric counter-rotating hollow outer ring & dashed inner ring + circular masked hub photo ("heroImage") + 3–4 orbiting experience cards ("panels").
+       - "vertical_image_slider": scenic backdrop + left vertical strip of circular destination thumbnails + tall rounded vertical photo panels with active spotlight & labels (pass 3–4 items in "panels", each with its own verified "imageUrl"; set "expandStates: true" whenever the user wants the slider to smoothly step/Morph through every destination in sequence in both Presenter & exported .pptx, or omit if a strict exact total slide count is required — Presenter still morphs all panels interactively!).
+       - "rotating_wheel_scene": full-screen scrimmed photo + concentric counter-rotating hollow outer ring & dashed inner ring + circular masked hub photo ("heroImage") + 3–4 orbiting experience cards ("panels"; set "expandStates: true" to generate linked counter-rotating Morph steps across experiences!).
        - "shape_mask_editorial": magazine collage with arch, slant_right & circle masked photos + editorial copy.
        - "layer_reveal_scene": diagonal geometric parting bands + revealed highlights.
        - "parallax_showcase": 3-depth-layer visual showcase.

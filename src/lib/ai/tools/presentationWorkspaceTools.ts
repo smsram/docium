@@ -1721,6 +1721,11 @@ export const composeMotionDeckTool: ToolCatalogEntry = {
             imageOffsetY: { type: 'number' },
             wheelAngleOffset: { type: 'number', description: 'Optional rotation angle offset in degrees for consecutive rotating wheels.' },
             activePanelIndex: { type: 'number', description: '0-based active spotlight panel index for vertical_image_slider.' },
+            expandStates: {
+              type: 'boolean',
+              description:
+                'Set true on "vertical_image_slider" or "rotating_wheel_scene" to automatically expand each panel/experience into its own linked Morph continuation slide (e.g. Patagonia → Kyoto → Amalfi with smooth background crossfade, active card expansion & counter-rotating wheel steps in both Docium & exported .pptx!). Leave false/omitted ONLY when the user strictly locks the exact total slide count.',
+            },
             panels: {
               type: 'array',
               description: '2–5 structured visual panels/destinations/experiences (with per-panel imageUrl for vertical_image_slider, rotating_wheel_scene, shape_mask_editorial, layer_reveal_scene, or split_merge_diagram).',

@@ -388,8 +388,8 @@ export function SlideShapeSvg({
       case 'donut_ring':
         return (
           <>
-            <circle cx="50" cy="50" r="44" fill="none" stroke={sc !== 'none' ? sc : fill} strokeWidth={Math.max(3.5, sw * 1.4)} />
-            <circle cx="50" cy="50" r="36" fill="none" stroke={sc !== 'none' ? sc : fill} strokeWidth="0.9" strokeOpacity="0.45" />
+            <circle cx="50" cy="50" r="45" fill="none" stroke={sc !== 'none' ? sc : fill} strokeWidth={Math.min(2.4, Math.max(1.2, sw * 0.7))} />
+            <circle cx="50" cy="50" r="38.5" fill="none" stroke={sc !== 'none' ? sc : fill} strokeWidth="0.65" strokeOpacity="0.4" />
           </>
         );
       case 'dashed_ring':
@@ -397,11 +397,11 @@ export function SlideShapeSvg({
           <circle
             cx="50"
             cy="50"
-            r="44"
+            r="44.5"
             fill="none"
             stroke={sc !== 'none' ? sc : fill}
-            strokeWidth={Math.max(2.6, sw * 1.1)}
-            strokeDasharray="9 6"
+            strokeWidth={Math.min(2.0, Math.max(1.1, sw * 0.65))}
+            strokeDasharray="5.5 4.5"
             strokeLinecap="round"
           />
         );
@@ -409,17 +409,17 @@ export function SlideShapeSvg({
         return (
           <>
             <path
-              d="M 50 7 A 43 43 0 0 1 93 50"
+              d="M 50 5 A 45 45 0 0 1 95 50"
               fill="none"
               stroke={sc !== 'none' ? sc : fill}
-              strokeWidth={Math.max(5.5, sw * 1.8)}
+              strokeWidth={Math.min(3.2, Math.max(1.8, sw * 0.85))}
               strokeLinecap="round"
             />
             <path
-              d="M 50 93 A 43 43 0 0 1 7 50"
+              d="M 50 95 A 45 45 0 0 1 5 50"
               fill="none"
               stroke={sc !== 'none' ? sc : fill}
-              strokeWidth={Math.max(3.2, sw)}
+              strokeWidth={Math.min(1.8, Math.max(1.0, sw * 0.5))}
               strokeOpacity="0.45"
               strokeLinecap="round"
             />

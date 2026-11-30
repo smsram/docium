@@ -1087,13 +1087,13 @@ function renderShapeSvgMarkup(el: SlideElement, accentFallback: string): string 
     inner = `<polygon points="50,2 98,50 50,98 2,50" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
   } else if (kind === 'donut_ring') {
     const ringClr = escapeXml(el.borderColor || fill);
-    inner = `<circle cx="50" cy="50" r="44" fill="none" stroke="${ringClr}" stroke-width="${Math.max(3.5, sw * 1.4)}"/><circle cx="50" cy="50" r="36" fill="none" stroke="${ringClr}" stroke-width="0.9" stroke-opacity="0.45"/>`;
+    inner = `<circle cx="50" cy="50" r="45" fill="none" stroke="${ringClr}" stroke-width="${Math.min(2.4, Math.max(1.2, sw * 0.7))}"/><circle cx="50" cy="50" r="38.5" fill="none" stroke="${ringClr}" stroke-width="0.65" stroke-opacity="0.4"/>`;
   } else if (kind === 'dashed_ring') {
     const ringClr = escapeXml(el.borderColor || fill);
-    inner = `<circle cx="50" cy="50" r="44" fill="none" stroke="${ringClr}" stroke-width="${Math.max(2.6, sw * 1.1)}" stroke-dasharray="9 6" stroke-linecap="round"/>`;
+    inner = `<circle cx="50" cy="50" r="44.5" fill="none" stroke="${ringClr}" stroke-width="${Math.min(2.0, Math.max(1.1, sw * 0.65))}" stroke-dasharray="5.5 4.5" stroke-linecap="round"/>`;
   } else if (kind === 'arc_segment') {
     const ringClr = escapeXml(el.borderColor || fill);
-    inner = `<path d="M 50 7 A 43 43 0 0 1 93 50" fill="none" stroke="${ringClr}" stroke-width="${Math.max(5.5, sw * 1.8)}" stroke-linecap="round"/><path d="M 50 93 A 43 43 0 0 1 7 50" fill="none" stroke="${ringClr}" stroke-width="${Math.max(3.2, sw)}" stroke-opacity="0.45" stroke-linecap="round"/>`;
+    inner = `<path d="M 50 5 A 45 45 0 0 1 95 50" fill="none" stroke="${ringClr}" stroke-width="${Math.min(3.2, Math.max(1.8, sw * 0.85))}" stroke-linecap="round"/><path d="M 50 95 A 45 45 0 0 1 5 50" fill="none" stroke="${ringClr}" stroke-width="${Math.min(1.8, Math.max(1.0, sw * 0.5))}" stroke-opacity="0.45" stroke-linecap="round"/>`;
   } else if (kind === 'diagonal_band') {
     inner = `<polygon points="14,0 100,0 86,100 0,100" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
   }

@@ -74,6 +74,8 @@ export interface MotionSceneSlideInput {
   imageOffsetY?: number;
   wheelAngleOffset?: number;
   activePanelIndex?: number;
+  activeNodeIndex?: number;
+  expandStates?: boolean;
   panels?: MotionScenePanelItem[];
   transition?: SlideTransitionType;
   transitionDirection?: 'left' | 'right' | 'top' | 'bottom';
@@ -506,15 +508,19 @@ export function compileMotionSceneSlide(
         animation: makeAnim(uid('a-sl-sub'), 'fade', 'entrance', 'after_previous', 550, 80, nextOrder()),
       });
 
-      // Active destination badge pill
+      // Active destination badge pill (clean single separator, zero double middots)
+      const cleanEye = (activePanel.eyebrow || `0${activeIdx + 1}`)
+        .replace(/\s*[·•|]\s*/g, ' & ')
+        .trim();
+      const pillLabel = `${cleanEye} — ${activePanel.label}`;
       els.push({
         id: uid('active-pill'),
         morphId: 'scene-meta',
         type: 'card',
-        content: `${activePanel.eyebrow || `0${activeIdx + 1}`} · ${activePanel.label}`,
+        content: pillLabel,
         x: 13.5,
         y: 72,
-        width: 26,
+        width: 28,
         height: 9,
         bgColor: 'rgba(15, 23, 42, 0.72)',
         borderColor: `${theme.accentColor}88`,
@@ -525,7 +531,7 @@ export function compileMotionSceneSlide(
         zIndex: 7,
         cardData: {
           variant: 'pill',
-          title: `${activePanel.eyebrow || `0${activeIdx + 1}`} · ${activePanel.label}`,
+          title: pillLabel,
           accentColor: theme.accentColor,
           accentPosition: 'none',
           align: 'center',
@@ -548,6 +554,10 @@ export function compileMotionSceneSlide(
         const ph = isAct ? 80 : 72 - (idx % 2) * 3;
         const pImg = validPhoto(panel.imageUrl) || backdropImg;
         const accent = panel.accentColor || theme.chartPalette[idx % theme.chartPalette.length];
+        const jumpIdx =
+          typeof panel.jumpToSlideNumber === 'number' && panel.jumpToSlideNumber >= 1
+            ? panel.jumpToSlideNumber - 1
+            : undefined;
 
         els.push({
           id: uid(`panel-${idx + 1}`),
@@ -564,7 +574,8 @@ export function compileMotionSceneSlide(
           borderRadius: 26,
           opacity: isAct ? 1 : 0.9,
           shadow: isAct ? 'lg' : 'md',
-          padding: isAct ? 18 : 12,
+          padding: isAct ? 18 : 14,
+          slideJumpIndex: jumpIdx,
           zIndex: isAct ? 8 : 6,
           cardData: {
             variant: 'feature',
@@ -688,8 +699,18 @@ export function compileMotionSceneSlide(
               { eyebrow: '04', label: 'Culinary Journeys', sublabel: 'Regional flavors' },
             ];
 
-      // Subtle active experience card on lower-left
-      const leadExp = expNodes[0];
+      const activeNodeIdx =
+        typeof scene.activeNodeIndex === 'number'
+          ? Math.max(0, Math.min(expNodes.length - 1, scene.activeNodeIndex))
+          : 0;
+
+      // Subtle active experience card on lower-left (tracks activeNodeIdx across wheel rotations!)
+      const leadExp = expNodes[activeNodeIdx] || expNodes[0];
+      if (validPhoto(leadExp.imageUrl) && !validPhoto(scene.bgImage)) {
+        bgImage = validPhoto(leadExp.imageUrl);
+        bgOverlayGradient =
+          'linear-gradient(105deg, rgba(5,10,22,0.92) 0%, rgba(5,10,22,0.8) 52%, rgba(5,10,22,0.68) 100%)';
+      }
       els.push({
         id: uid('wheel-summary'),
         morphId: 'scene-meta',
@@ -699,19 +720,19 @@ export function compileMotionSceneSlide(
         y: 71,
         width: 34,
         height: 17,
-        bgColor: primaryBg ? 'rgba(15, 23, 42, 0.72)' : theme.surfaceBg,
-        borderColor: `${theme.accentColor}55`,
+        bgColor: bgImage ? 'rgba(15, 23, 42, 0.72)' : theme.surfaceBg,
+        borderColor: `${leadExp.accentColor || theme.accentColor}77`,
         borderRadius: 14,
         backdropBlur: 10,
         padding: 14,
-        color: primaryBg ? '#FFFFFF' : theme.titleColor,
+        color: bgImage ? '#FFFFFF' : theme.titleColor,
         zIndex: 7,
         cardData: {
           variant: 'callout',
           eyebrow: leadExp.eyebrow || 'HIGHLIGHT',
           title: leadExp.label,
           body: leadExp.sublabel || leadExp.body,
-          accentColor: theme.accentColor,
+          accentColor: leadExp.accentColor || theme.accentColor,
           accentPosition: 'left',
         },
       });
@@ -726,7 +747,7 @@ export function compileMotionSceneSlide(
       const hubH = 40;
       const hubW = Math.round(hubH * (9 / 16) * 10) / 10; // ~22.5%
 
-      // 1. Outer hollow ring (Counter-clockwise group)
+      // 1. Outer hollow ring (Counter-clockwise group — crisp mechanical precision stroke)
       els.push({
         id: uid('wheel-outer'),
         morphId: 'wheel-outer-ring',
@@ -739,8 +760,8 @@ export function compileMotionSceneSlide(
         height: outerH,
         rotation: -35 - baseAngle,
         bgColor: 'transparent',
-        borderColor: `${theme.accentColor}77`,
-        borderWidth: 3,
+        borderColor: `${theme.accentColor}66`,
+        borderWidth: 2,
         zIndex: 4,
       });
 
@@ -758,7 +779,7 @@ export function compileMotionSceneSlide(
         rotation: -15 - baseAngle * 1.2,
         bgColor: 'transparent',
         borderColor: theme.accentColor,
-        borderWidth: 5,
+        borderWidth: 2.6,
         shadow: 'glow',
         zIndex: 5,
       });
@@ -777,12 +798,13 @@ export function compileMotionSceneSlide(
         rotation: 28 + baseAngle * 1.4,
         bgColor: 'transparent',
         borderColor: theme.chartPalette[1] || '#38BDF8',
-        borderWidth: 2.5,
+        borderWidth: 1.8,
         zIndex: 5,
       });
 
-      // 4. Circular masked hub photo (or glowing medallion if no photo)
+      // 4. Circular masked hub photo (tracks active experience photo if provided)
       const hubImg =
+        validPhoto(leadExp.imageUrl) ||
         validPhoto(scene.heroImage) ||
         validPhoto(expNodes.find((n) => n.imageUrl)?.imageUrl) ||
         primaryBg;
@@ -834,9 +856,14 @@ export function compileMotionSceneSlide(
         { x: 46, y: 78 },
       ];
       expNodes.forEach((node, idx) => {
+        const isActNode = idx === activeNodeIdx;
         const slot = orbitSlots[idx % orbitSlots.length];
         const accent = node.accentColor || theme.chartPalette[idx % theme.chartPalette.length];
         const nodeImg = validPhoto(node.imageUrl);
+        const jumpIdx =
+          typeof node.jumpToSlideNumber === 'number' && node.jumpToSlideNumber >= 1
+            ? node.jumpToSlideNumber - 1
+            : undefined;
         els.push({
           id: uid(`wheel-node-${idx + 1}`),
           morphId: `wheel-node-${idx}`,
@@ -844,17 +871,19 @@ export function compileMotionSceneSlide(
           content: `${node.label}${node.sublabel ? `\n${node.sublabel}` : ''}`,
           x: slot.x,
           y: slot.y,
-          width: 21,
-          height: 14,
-          bgColor: primaryBg ? 'rgba(10, 17, 34, 0.86)' : theme.surfaceBg,
-          borderColor: `${accent}88`,
-          borderWidth: 1.5,
+          width: isActNode ? 22 : 20.5,
+          height: isActNode ? 14.8 : 13.8,
+          bgColor: bgImage ? 'rgba(10, 17, 34, 0.88)' : theme.surfaceBg,
+          borderColor: isActNode ? accent : `${accent}66`,
+          borderWidth: isActNode ? 2 : 1.2,
           borderRadius: 14,
           backdropBlur: 10,
+          opacity: isActNode ? 1 : 0.86,
           padding: 10,
-          color: primaryBg ? '#FFFFFF' : theme.titleColor,
-          shadow: 'md',
-          zIndex: 8,
+          color: bgImage ? '#FFFFFF' : theme.titleColor,
+          shadow: isActNode ? 'glow' : 'md',
+          slideJumpIndex: jumpIdx,
+          zIndex: isActNode ? 9 : 8,
           cardData: {
             variant: 'callout',
             eyebrow: node.eyebrow || `0${idx + 1}`,
@@ -1627,6 +1656,63 @@ function applyCrossSlideMorphContinuity(slides: SlidePage[], elementIdPrefix: st
 }
 
 /**
+ * Expands multi-state interactive scenes (`expandStates: true` on `vertical_image_slider`
+ * or `rotating_wheel_scene`) into consecutive linked Morph state slides, automatically
+ * wiring `jumpToSlideNumber` across all circular thumbnails, vertical panels, and wheel nodes!
+ */
+function expandMotionDeckScenes(rawSlides: MotionSceneSlideInput[]): MotionSceneSlideInput[] {
+  const out: MotionSceneSlideInput[] = [];
+
+  for (const scene of rawSlides) {
+    const panels = (scene.panels || []).slice(0, 4);
+    const canExpand =
+      scene.expandStates === true &&
+      panels.length >= 2 &&
+      (scene.sceneType === 'vertical_image_slider' || scene.sceneType === 'rotating_wheel_scene');
+
+    if (!canExpand) {
+      out.push(scene);
+      continue;
+    }
+
+    const baseSlideNumber = out.length + 1;
+    const wiredPanels: MotionScenePanelItem[] = panels.map((p, idx) => ({
+      ...p,
+      active: false,
+      jumpToSlideNumber: p.jumpToSlideNumber ?? baseSlideNumber + idx,
+    }));
+
+    panels.forEach((p, stateIdx) => {
+      if (out.length >= 20) return;
+      if (scene.sceneType === 'vertical_image_slider') {
+        out.push({
+          ...scene,
+          activePanelIndex: stateIdx,
+          bgImage: p.imageUrl || scene.bgImage,
+          subtitle: p.body?.trim() || scene.subtitle,
+          transition: stateIdx === 0 ? scene.transition : 'morph',
+          sectionName: stateIdx === 0 ? scene.sectionName : undefined,
+          panels: wiredPanels.map((wp, idx) => ({ ...wp, active: idx === stateIdx })),
+        });
+      } else {
+        out.push({
+          ...scene,
+          activeNodeIndex: stateIdx,
+          wheelAngleOffset: (scene.wheelAngleOffset ?? 0) + stateIdx * 90,
+          heroImage: p.imageUrl || scene.heroImage,
+          bgImage: p.imageUrl || scene.bgImage,
+          transition: stateIdx === 0 ? scene.transition : 'morph',
+          sectionName: stateIdx === 0 ? scene.sectionName : undefined,
+          panels: wiredPanels.map((wp, idx) => ({ ...wp, active: idx === stateIdx })),
+        });
+      }
+    });
+  }
+
+  return out.slice(0, 20);
+}
+
+/**
  * Compiles a complete multi-slide Professional Motion-Design Deck with cross-slide
  * Morph continuity, counter-rotating rings, vertical image sliders, and coordinated animations.
  */
@@ -1634,7 +1720,7 @@ export function compileMotionDeck(input: MotionDeckInput): SlidePage[] {
   const theme = getThemeDefinition(input.theme);
   const sPrefix = input.slideIdPrefix?.trim() || `sp-mot-${Date.now()}`;
   const ePrefix = input.elementIdPrefix?.trim() || `el-mot-${Date.now()}`;
-  const slideInputs = (input.slides || []).slice(0, 12);
+  const slideInputs = expandMotionDeckScenes(input.slides || []);
   if (slideInputs.length === 0) return [];
 
   const compiled = slideInputs.map((sc, idx) =>
