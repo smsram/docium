@@ -445,7 +445,12 @@ export type SlideShapeKind =
   | 'document'
   | 'data'
   | 'database'
-  | 'badge';
+  | 'badge'
+  | 'donut_ring'
+  | 'dashed_ring'
+  | 'arc_segment'
+  | 'diagonal_band'
+  | 'gradient_scrim';
 
 export interface SlideNumberConfig {
   enabled: boolean;
@@ -556,13 +561,16 @@ export type SlideMotionStyle =
 
 export type SlideClipShape =
   | 'none'
+  | 'rounded'
   | 'circle'
   | 'pill'
   | 'arch'
   | 'diamond'
   | 'hexagon'
   | 'strip'
-  | 'rounded_frame';
+  | 'rounded_frame'
+  | 'slant_right'
+  | 'slant_left';
 
 export interface SlideMediaData {
   kind: 'video' | 'audio';
@@ -660,6 +668,9 @@ export interface SlideElement {
   width: number;
   height: number;
   rotation?: number;
+  rotateX?: number;
+  rotateY?: number;
+  perspective?: number;
   zIndex?: number;
   opacity?: number;
   color?: string;
@@ -695,6 +706,7 @@ export interface SlideElement {
   cardData?: SlideCardData;
   mediaData?: SlideMediaData;
   href?: string;
+  slideJumpIndex?: number;
   locked?: boolean;
   hidden?: boolean;
   animation?: SlideAnimationConfig;

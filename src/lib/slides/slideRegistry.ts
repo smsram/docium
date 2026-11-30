@@ -32,6 +32,7 @@ import {
   compileSlideBlueprint,
   SlideBlueprintInput,
 } from './slideComposer';
+import { compileMotionDeck, MotionDeckInput } from './motionDesignEngine';
 
 export interface SlideLiveHooks {
   onBeforeMutation?: () => void;
@@ -369,6 +370,72 @@ export function executeSlideActionOnDoc(
           success: true,
           summary: `Renamed presentation deck to "${nextTitle}".`,
           data: { title: nextTitle },
+        };
+      }
+
+      case 'compose_motion_deck': {
+        beforeMutate?.();
+        const themeId = (typeof payload.theme === 'string' && payload.theme.trim()
+          ? payload.theme.trim()
+          : doc.theme || 'midnight_slate') as SlideThemeId;
+
+        const deckInput: MotionDeckInput = {
+          ...(payload as unknown as MotionDeckInput),
+          theme: themeId,
+        };
+        const generatedSlides = compileMotionDeck(deckInput);
+        if (generatedSlides.length === 0) {
+          return { success: false, error: 'Motion deck generated zero slides. Provide at least 1 slide in "slides".' };
+        }
+
+        const nextSlides = [...doc.slides];
+        let startIdx = 0;
+
+        if (payload.replaceDeck === true || (payload.replaceFromSlideNumber === 1 && doc.slides.length <= 1)) {
+          nextSlides.splice(0, nextSlides.length, ...generatedSlides);
+          startIdx = 0;
+        } else if (typeof payload.replaceFromSlideNumber === 'number' && payload.replaceFromSlideNumber >= 1) {
+          startIdx = Math.max(0, Math.min(nextSlides.length, payload.replaceFromSlideNumber - 1));
+          const replaceCount = Math.min(generatedSlides.length, Math.max(0, nextSlides.length - startIdx));
+          nextSlides.splice(startIdx, replaceCount, ...generatedSlides);
+        } else if (typeof payload.position === 'number') {
+          startIdx = Math.max(0, Math.min(nextSlides.length, payload.position - 1));
+          nextSlides.splice(startIdx, 0, ...generatedSlides);
+        } else {
+          startIdx = nextSlides.length;
+          nextSlides.push(...generatedSlides);
+        }
+
+        const docUpdates: Partial<PresentationItem> = { slides: nextSlides };
+        if (payload.applyThemeToDeck !== false) {
+          docUpdates.theme = themeId;
+        }
+        if (typeof payload.deckTitle === 'string' && payload.deckTitle.trim()) {
+          docUpdates.title = payload.deckTitle.trim();
+        }
+        onCommitDoc(docUpdates);
+        hook?.onSelectSlide?.(startIdx);
+        hook?.onAfterMutation?.();
+
+        return {
+          success: true,
+          summary: `Choreographed ${generatedSlides.length}-slide motion-designed deck (${deckInput.slides.map((s) => s.sceneType).join(' → ')}) with cross-slide Morph continuity and native animations.`,
+          data: {
+            deckTitle: docUpdates.title || doc.title,
+            theme: themeId,
+            startSlideNumber: startIdx + 1,
+            endSlideNumber: startIdx + generatedSlides.length,
+            slideCount: nextSlides.length,
+            slides: generatedSlides.map((s, idx) => ({
+              slideId: s.id,
+              slideNumber: startIdx + idx + 1,
+              title: s.title,
+              motionStyle: s.motionStyle,
+              transition: s.transition?.type,
+              elementCount: s.elements.length,
+              morphIds: Array.from(new Set(s.elements.map((e) => e.morphId).filter(Boolean))),
+            })),
+          },
         };
       }
 

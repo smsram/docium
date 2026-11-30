@@ -274,6 +274,29 @@ async function drawSlideElement(
       ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
       ctx.fill();
       if (el.borderWidth) ctx.stroke();
+    } else if (el.shapeKind === 'donut_ring' || el.shapeKind === 'dashed_ring' || el.shapeKind === 'arc_segment') {
+      const r = Math.min(w, h) * 0.44;
+      ctx.strokeStyle = el.borderColor || fill;
+      ctx.lineWidth = Math.max(3, el.borderWidth || 4);
+      if (el.shapeKind === 'dashed_ring' && ctx.setLineDash) {
+        ctx.setLineDash([12, 8]);
+      }
+      ctx.beginPath();
+      if (el.shapeKind === 'arc_segment') {
+        ctx.arc(x + w / 2, y + h / 2, r, -Math.PI / 2, 0);
+      } else {
+        ctx.arc(x + w / 2, y + h / 2, r, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+      if (ctx.setLineDash) ctx.setLineDash([]);
+    } else if (el.shapeKind === 'diagonal_band') {
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.14, y);
+      ctx.lineTo(x + w, y);
+      ctx.lineTo(x + w * 0.86, y + h);
+      ctx.lineTo(x, y + h);
+      ctx.closePath();
+      ctx.fill();
     } else if (el.shapeKind === 'line' || el.shapeKind === 'line_arrow' || el.shapeKind === 'connector') {
       ctx.strokeStyle = el.borderColor || fill;
       ctx.lineWidth = Math.max(2, el.borderWidth || 3);

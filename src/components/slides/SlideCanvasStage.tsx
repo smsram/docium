@@ -309,9 +309,9 @@ export function SlideCanvasStage({
           </div>
         )}
 
-        {/* Slide Elements */}
+        {/* Slide Elements (invisible opacity-0 Morph staging ghosts stay hidden in editor so they never block selection) */}
         {slide.elements
-          .filter((el) => !el.hidden)
+          .filter((el) => !el.hidden && el.opacity !== 0)
           .map((el) => {
             const isSelected = selectedElementId === el.id;
             const isEditing = editingElementId === el.id;
@@ -810,7 +810,7 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
         )}
 
         {slide.elements
-          .filter((el) => !el.hidden)
+          .filter((el) => !el.hidden && el.opacity !== 0)
           .map((el) => {
             const boxStyle = getElementBoxStyle(el, theme);
             const vAlignClass =

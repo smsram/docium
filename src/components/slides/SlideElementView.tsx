@@ -24,8 +24,13 @@ export function getClipShapeStyle(
       return { clipPath: 'polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0% 50%)' };
     case 'strip':
       return { borderRadius: `${borderRadius ?? 28}px` };
+    case 'rounded':
     case 'rounded_frame':
       return { borderRadius: `${borderRadius ?? 22}px` };
+    case 'slant_right':
+      return { clipPath: 'polygon(10% 0%, 100% 0%, 90% 100%, 0% 100%)' };
+    case 'slant_left':
+      return { clipPath: 'polygon(0% 0%, 90% 0%, 100% 100%, 10% 100%)' };
     default:
       return borderRadius ? { borderRadius: `${borderRadius}px` } : {};
   }
@@ -380,13 +385,63 @@ export function SlideShapeSvg({
             <polygon points="82,68 97,82 82,96" fill={lineClr} />
           </>
         );
+      case 'donut_ring':
+        return (
+          <>
+            <circle cx="50" cy="50" r="44" fill="none" stroke={sc !== 'none' ? sc : fill} strokeWidth={Math.max(3.5, sw * 1.4)} />
+            <circle cx="50" cy="50" r="36" fill="none" stroke={sc !== 'none' ? sc : fill} strokeWidth="0.9" strokeOpacity="0.45" />
+          </>
+        );
+      case 'dashed_ring':
+        return (
+          <circle
+            cx="50"
+            cy="50"
+            r="44"
+            fill="none"
+            stroke={sc !== 'none' ? sc : fill}
+            strokeWidth={Math.max(2.6, sw * 1.1)}
+            strokeDasharray="9 6"
+            strokeLinecap="round"
+          />
+        );
+      case 'arc_segment':
+        return (
+          <>
+            <path
+              d="M 50 7 A 43 43 0 0 1 93 50"
+              fill="none"
+              stroke={sc !== 'none' ? sc : fill}
+              strokeWidth={Math.max(5.5, sw * 1.8)}
+              strokeLinecap="round"
+            />
+            <path
+              d="M 50 93 A 43 43 0 0 1 7 50"
+              fill="none"
+              stroke={sc !== 'none' ? sc : fill}
+              strokeWidth={Math.max(3.2, sw)}
+              strokeOpacity="0.45"
+              strokeLinecap="round"
+            />
+          </>
+        );
+      case 'diagonal_band':
+        return <polygon points="14,0 100,0 86,100 0,100" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'gradient_scrim':
+        return <rect x="0" y="0" width="100" height="100" fill={fill} />;
       default:
         return <rect x="2" y="2" width="96" height="96" fill={fill} stroke={sc} strokeWidth={sw} />;
     }
   };
 
+  const keepCircular = kind === 'donut_ring' || kind === 'dashed_ring' || kind === 'arc_segment';
+
   return (
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full pointer-events-none">
+    <svg
+      viewBox="0 0 100 100"
+      preserveAspectRatio={keepCircular ? 'xMidYMid meet' : 'none'}
+      className="w-full h-full pointer-events-none"
+    >
       {renderShape()}
     </svg>
   );

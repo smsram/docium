@@ -21,8 +21,13 @@ function getClipShapeCss(clipShape?: SlideElement['clipShape'], borderRadius?: n
       return 'clip-path:polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0% 50%)';
     case 'strip':
       return `border-radius:${borderRadius ?? 28}px`;
+    case 'rounded':
     case 'rounded_frame':
       return `border-radius:${borderRadius ?? 22}px`;
+    case 'slant_right':
+      return 'clip-path:polygon(10% 0%, 100% 0%, 90% 100%, 0% 100%)';
+    case 'slant_left':
+      return 'clip-path:polygon(0% 0%, 90% 0%, 100% 100%, 10% 100%)';
     default:
       return borderRadius ? `border-radius:${borderRadius}px` : '';
   }
@@ -40,7 +45,11 @@ function mapClipShapeToOoxmlGeom(clipShape?: SlideElement['clipShape'], borderRa
       return '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>';
     case 'arch':
       return '<a:prstGeom prst="round2SameRect"><a:avLst><a:gd name="adj1" fmla="val 50000"/><a:gd name="adj2" fmla="val 4000"/></a:avLst></a:prstGeom>';
+    case 'slant_right':
+    case 'slant_left':
+      return '<a:prstGeom prst="parallelogram"><a:avLst><a:gd name="adj" fmla="val 12000"/></a:avLst></a:prstGeom>';
     case 'strip':
+    case 'rounded':
     case 'rounded_frame':
       return '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 12000"/></a:avLst></a:prstGeom>';
     default:
@@ -201,9 +210,113 @@ function mapShapeToOoxmlPreset(kind?: SlideElement['shapeKind']): string {
       return 'line';
     case 'connector':
       return 'bentConnector3';
+    case 'donut_ring':
+      return 'donut';
+    case 'dashed_ring':
+      return 'ellipse';
+    case 'arc_segment':
+      return 'blockArc';
+    case 'diagonal_band':
+      return 'parallelogram';
+    case 'gradient_scrim':
+      return 'rect';
     default:
       return 'rect';
   }
+}
+
+interface SlideAnimBinding {
+  spId: number;
+  anim: NonNullable<SlideElement['animation']>;
+}
+
+function mapAnimationPresetToOoxml(anim: NonNullable<SlideElement['animation']>): {
+  presetClass: 'entr' | 'emph' | 'exit' | 'path';
+  presetID: number;
+  presetSubtype: number;
+  filter?: string;
+} {
+  const dirSub =
+    anim.direction === 'from_left' ? 8 : anim.direction === 'from_right' ? 2 : anim.direction === 'from_top' ? 1 : 4;
+  if (anim.category === 'emphasis') {
+    if (anim.effect === 'spin') return { presetClass: 'emph', presetID: 8, presetSubtype: 0 };
+    if (anim.effect === 'grow_shrink') return { presetClass: 'emph', presetID: 6, presetSubtype: 0 };
+    return { presetClass: 'emph', presetID: 26, presetSubtype: 0 }; // Pulse
+  }
+  if (anim.category === 'exit') {
+    if (anim.effect === 'fly_out') return { presetClass: 'exit', presetID: 2, presetSubtype: dirSub };
+    if (anim.effect === 'zoom_out') return { presetClass: 'exit', presetID: 53, presetSubtype: 16 };
+    return { presetClass: 'exit', presetID: 10, presetSubtype: 0, filter: 'fade' };
+  }
+  if (anim.category === 'motion') {
+    return { presetClass: 'path', presetID: 0, presetSubtype: 0 };
+  }
+  // Entrance presets (native PowerPoint presetIDs)
+  switch (anim.effect) {
+    case 'appear': return { presetClass: 'entr', presetID: 1, presetSubtype: 0 };
+    case 'fly_in':
+    case 'float_in':
+    case 'rise_up':
+      return { presetClass: 'entr', presetID: 2, presetSubtype: dirSub };
+    case 'wipe': return { presetClass: 'entr', presetID: 22, presetSubtype: dirSub, filter: 'wipe(right)' };
+    case 'zoom':
+    case 'expand':
+      return { presetClass: 'entr', presetID: 53, presetSubtype: 16 };
+    case 'wheel': return { presetClass: 'entr', presetID: 21, presetSubtype: 1, filter: 'wheel(1)' };
+    case 'bounce': return { presetClass: 'entr', presetID: 26, presetSubtype: 0 };
+    default:
+      return { presetClass: 'entr', presetID: 10, presetSubtype: 0, filter: 'fade' };
+  }
+}
+
+/**
+ * Generates native PowerPoint OOXML <p:timing> XML for animated elements on a slide,
+ * preserving on_click / with_previous / after_previous triggers, delays, durations,
+ * Entrance/Emphasis/Exit presets, and Motion Paths inside exported .pptx files.
+ */
+function buildOoxmlTimingXml(bindings: SlideAnimBinding[]): string {
+  if (!bindings.length) return '';
+  const ordered = [...bindings].sort((a, b) => (a.anim.order || 0) - (b.anim.order || 0));
+  let tnId = 2;
+
+  const effectPars = ordered.map((b, idx) => {
+    const info = mapAnimationPresetToOoxml(b.anim);
+    const dur = Math.max(150, Math.round(b.anim.durationMs || 550));
+    const delay = Math.max(0, Math.round(b.anim.delayMs || 0));
+    const nodeType =
+      idx === 0 && b.anim.trigger === 'on_click'
+        ? 'clickEffect'
+        : b.anim.trigger === 'on_click'
+        ? 'clickEffect'
+        : b.anim.trigger === 'after_previous'
+        ? 'afterEffect'
+        : 'withEffect';
+
+    const outerParId = tnId++;
+    const innerParId = tnId++;
+    const effParId = tnId++;
+    const setId = tnId++;
+    const animId = tnId++;
+
+    let behaviorXml = '';
+    if (info.presetClass === 'path') {
+      const dx = ((b.anim.motionX ?? 18) / 100).toFixed(3);
+      const dy = ((b.anim.motionY ?? 0) / 100).toFixed(3);
+      behaviorXml = `<p:animMotion origin="layout" path="M 0 0 L ${dx} ${dy} " pathEditMode="relative"><p:cBhvr><p:cTn id="${animId}" dur="${dur}" fill="hold"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr></p:animMotion>`;
+    } else if (info.presetClass === 'entr') {
+      behaviorXml = `<p:set><p:cBhvr><p:cTn id="${setId}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set><p:animEffect transition="in" filter="${info.filter || 'fade'}"><p:cBhvr><p:cTn id="${animId}" dur="${dur}"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr></p:animEffect>`;
+    } else if (info.presetClass === 'exit') {
+      behaviorXml = `<p:animEffect transition="out" filter="${info.filter || 'fade'}"><p:cBhvr><p:cTn id="${animId}" dur="${dur}"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr></p:animEffect>`;
+    } else {
+      behaviorXml = `<p:animScale><p:cBhvr><p:cTn id="${animId}" dur="${dur}" autoRev="1"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr><p:by x="106000" y="106000"/></p:animScale>`;
+    }
+
+    const stDelay = nodeType === 'clickEffect' ? 'indefinite' : String(delay);
+    return `<p:par><p:cTn id="${outerParId}" fill="hold"><p:stCondLst><p:cond delay="${stDelay}"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${innerParId}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${effParId}" presetID="${info.presetID}" presetClass="${info.presetClass}" presetSubtype="${info.presetSubtype}" fill="hold" nodeType="${nodeType}"><p:stCondLst><p:cond delay="${delay}"/></p:stCondLst><p:childTnLst>${behaviorXml}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
+  });
+
+  const seqId = tnId++;
+  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="${seqId}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${effectPars.join('')}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`;
 }
 
 function mapTransitionTag(slide: SlidePage): string {
@@ -308,6 +421,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
     const orderedElements = [...slide.elements]
       .filter((e) => !e.hidden)
       .sort((a, b) => (a.zIndex ?? 2) - (b.zIndex ?? 2));
+    const animBindings: SlideAnimBinding[] = [];
 
     orderedElements.forEach((el) => {
       // Preserve off-canvas negative coordinates for Morph slides (Dream Liu / Parallax scenes)
@@ -316,6 +430,17 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
       const cx = Math.max(91440, Math.round((Math.max(1, el.width) / 100) * dims.cx));
       const cy = Math.max(32000, Math.round((Math.max(0.5, el.height) / 100) * dims.cy));
       const spId = nextSpId++;
+      if (el.animation && el.opacity !== 0) {
+        animBindings.push({ spId, anim: el.animation });
+      }
+      let jumpLinkXml = '';
+      if (typeof el.slideJumpIndex === 'number' && el.slideJumpIndex >= 0 && el.slideJumpIndex < doc.slides.length) {
+        const jRelId = `rId${nextRelId++}`;
+        relsForSlide.push(
+          `<Relationship Id="${jRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide${el.slideJumpIndex + 1}.xml"/>`
+        );
+        jumpLinkXml = `<a:hlinkClick r:id="${jRelId}" action="ppaction://hlinksldjump"/>`;
+      }
       const rotAttr = el.rotation ? ` rot="${Math.round(el.rotation * 60000)}"` : '';
       const shapeName = (fallback: string) =>
         el.morphId ? `!!${escapeXml(el.morphId)}` : escapeXml(fallback);
@@ -334,7 +459,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
           );
           const geom = mapClipShapeToOoxmlGeom(el.clipShape, el.borderRadius);
           shapesXml.push(`<p:pic>
-            <p:nvPicPr><p:cNvPr id="${spId}" name="${shapeName(`Picture ${spId}`)}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+            <p:nvPicPr><p:cNvPr id="${spId}" name="${shapeName(`Picture ${spId}`)}">${jumpLinkXml}</p:cNvPr><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
             <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
             <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>${geom}</p:spPr>
           </p:pic>`);
@@ -613,12 +738,18 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
       // Text boxes, Titles, Subtitles, Shapes, Equations, Code
       const isShape = el.type === 'shape';
       const prst = isShape ? mapShapeToOoxmlPreset(el.shapeKind) : 'rect';
-      const fillXml = el.bgColor
+      const isHollowRing =
+        isShape &&
+        (el.shapeKind === 'donut_ring' || el.shapeKind === 'dashed_ring' || el.shapeKind === 'arc_segment');
+      const fillXml = isHollowRing
+        ? '<a:noFill/>'
+        : el.bgColor && el.bgColor !== 'transparent'
         ? buildOoxmlSolidFill(el.bgColor, toHex6(theme.accentColor))
         : '<a:noFill/>';
+      const dashTag = el.shapeKind === 'dashed_ring' ? '<a:prstDash val="dash"/>' : '';
       const lineXml =
-        el.borderColor && (el.borderWidth ?? 0) > 0
-          ? `<a:ln w="${Math.round((el.borderWidth || 1) * 12700)}">${buildOoxmlSolidFill(el.borderColor, toHex6(theme.accentColor))}</a:ln>`
+        (el.borderColor && (el.borderWidth ?? 0) > 0) || isHollowRing
+          ? `<a:ln w="${Math.round((el.borderWidth || (isHollowRing ? 3 : 1)) * 12700)}">${buildOoxmlSolidFill(el.borderColor || el.bgColor || theme.accentColor, toHex6(theme.accentColor))}${dashTag}</a:ln>`
           : '<a:ln><a:noFill/></a:ln>';
 
       const fontName = (resolveFontFamilyValue(el.fontFamily || (el.type === 'title' ? theme.fontTitle : theme.fontBody)).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
@@ -641,7 +772,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
         .join('');
 
       shapesXml.push(`<p:sp>
-        <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Object ${spId}`)}"/><p:cNvSpPr${isShape ? '' : ' txBox="1"'}/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Object ${spId}`)}">${jumpLinkXml}</p:cNvPr><p:cNvSpPr${isShape ? '' : ' txBox="1"'}/><p:nvPr/></p:nvSpPr>
         <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}${lineXml}</p:spPr>
         <p:txBody><a:bodyPr anchor="${vAnch}" wrap="square" lIns="${el.padding === 0 ? 0 : 91440}" rIns="${el.padding === 0 ? 0 : 91440}" tIns="45720" bIns="45720"/><a:lstStyle/>${paras}</p:txBody>
       </p:sp>`);
@@ -696,6 +827,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
 
     slideRels.push(relsForSlide);
     const transXml = mapTransitionTag(slide);
+    const timingXml = buildOoxmlTimingXml(animBindings);
 
     const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"${slide.hidden ? ' show="0"' : ''}>
@@ -709,6 +841,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
   </p:cSld>
   <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
   ${transXml}
+  ${timingXml}
 </p:sld>`;
 
     zip.file(`ppt/slides/slide${sIdx + 1}.xml`, slideXml);
@@ -952,11 +1085,23 @@ function renderShapeSvgMarkup(el: SlideElement, accentFallback: string): string 
     inner = `<polygon points="50,3 97,95 3,95" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
   } else if (kind === 'diamond' || kind === 'decision') {
     inner = `<polygon points="50,2 98,50 50,98 2,50" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  } else if (kind === 'donut_ring') {
+    const ringClr = escapeXml(el.borderColor || fill);
+    inner = `<circle cx="50" cy="50" r="44" fill="none" stroke="${ringClr}" stroke-width="${Math.max(3.5, sw * 1.4)}"/><circle cx="50" cy="50" r="36" fill="none" stroke="${ringClr}" stroke-width="0.9" stroke-opacity="0.45"/>`;
+  } else if (kind === 'dashed_ring') {
+    const ringClr = escapeXml(el.borderColor || fill);
+    inner = `<circle cx="50" cy="50" r="44" fill="none" stroke="${ringClr}" stroke-width="${Math.max(2.6, sw * 1.1)}" stroke-dasharray="9 6" stroke-linecap="round"/>`;
+  } else if (kind === 'arc_segment') {
+    const ringClr = escapeXml(el.borderColor || fill);
+    inner = `<path d="M 50 7 A 43 43 0 0 1 93 50" fill="none" stroke="${ringClr}" stroke-width="${Math.max(5.5, sw * 1.8)}" stroke-linecap="round"/><path d="M 50 93 A 43 43 0 0 1 7 50" fill="none" stroke="${ringClr}" stroke-width="${Math.max(3.2, sw)}" stroke-opacity="0.45" stroke-linecap="round"/>`;
+  } else if (kind === 'diagonal_band') {
+    inner = `<polygon points="14,0 100,0 86,100 0,100" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
   }
+  const keepCirc = kind === 'donut_ring' || kind === 'dashed_ring' || kind === 'arc_segment';
   const textOverlay = el.content
     ? `<div style="position:absolute;inset:8px;display:flex;align-items:center;justify-content:center;color:${escapeXml(el.color || '#FFFFFF')};font-size:${el.fontSize || 15}px;font-weight:${el.bold ? 700 : 500};text-align:${el.textAlign || 'center'};white-space:pre-wrap;line-height:1.3">${escapeXml(el.content)}</div>`
     : '';
-  return `<div style="position:relative;width:100%;height:100%"><svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:100%;display:block">${inner}</svg>${textOverlay}</div>`;
+  return `<div style="position:relative;width:100%;height:100%"><svg viewBox="0 0 100 100" preserveAspectRatio="${keepCirc ? 'xMidYMid meet' : 'none'}" style="width:100%;height:100%;display:block">${inner}</svg>${textOverlay}</div>`;
 }
 
 function renderChartSvgMarkup(el: SlideElement, theme: ReturnType<typeof getThemeDefinition>): string {
@@ -1045,8 +1190,9 @@ function renderSlideCanvasHtml(doc: PresentationItem, slide: SlidePage, idx: num
   const t = getThemeDefinition(slide.theme || doc.theme);
   const bg = slide.bgGradient || slide.bgColor || t.bgGradient || t.bgColor;
 
+  // Omit hidden elements and invisible opacity-0 Morph staging ghosts from static PDF/Print/HTML output
   const sorted = [...slide.elements]
-    .filter((e) => !e.hidden)
+    .filter((e) => !e.hidden && e.opacity !== 0)
     .sort((a, b) => (a.zIndex ?? 2) - (b.zIndex ?? 2));
 
   const elsHtml = sorted

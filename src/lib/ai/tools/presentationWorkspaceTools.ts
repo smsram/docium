@@ -18,6 +18,7 @@ import {
 import { getOriginalFile } from '@/lib/storage/sourceStorage';
 import { renderActiveSlideToJpeg, estimateImageLuminance } from '@/lib/slides/slideCanvasRenderer';
 import { ANIMATED_SEQUENCE_KINDS, SLIDE_ARCHETYPE_IDS } from '@/lib/slides/slideComposer';
+import { MOTION_SCENE_ARCHETYPES } from '@/lib/slides/motionDesignEngine';
 import { executeVisionInspection, VisionImageInput } from '../vision/visionRunner';
 import type { PresentationItem, SlideElement, SlidePage } from '@/lib/types';
 
@@ -232,7 +233,7 @@ function buildDeterministicPayload(action: string, payload: Record<string, unkno
   if (action === 'add_slide' || action === 'compose_slide') {
     if (!next.slideId) next.slideId = `slide-${shortTag}`;
     if (!next.elementIdPrefix) next.elementIdPrefix = `el-${shortTag}`;
-  } else if (action === 'compose_animated_sequence') {
+  } else if (action === 'compose_animated_sequence' || action === 'compose_motion_deck') {
     if (!next.slideIdPrefix) next.slideIdPrefix = `slide-seq-${shortTag}`;
     if (!next.elementIdPrefix) next.elementIdPrefix = `el-seq-${shortTag}`;
   } else if (action === 'duplicate_slide') {
@@ -1660,11 +1661,157 @@ export const renamePresentationTool: ToolCatalogEntry = {
   execute: async (args, context) => dispatchSlideAction('rename_presentation', args, context),
 };
 
+export const composeMotionDeckTool: ToolCatalogEntry = {
+  id: 'compose_motion_deck',
+  name: 'compose_motion_deck',
+  label: 'Compose Motion-Designed Deck',
+  description:
+    'PRIMARY TOOL FOR CINEMATIC / MOTION-DESIGNER PRESENTATIONS. Compiles a complete mixed-archetype animated deck (2–12 slides) as a connected cross-slide scene graph with automatic Morph continuity, off-canvas entry/exit staging, concentric counter-rotating wheel rings, tall rounded vertical image-slider panels + circular destination thumbnails, custom shape-masked magazine photography, layer reveals, parallax depth stages, crop zooms, and native PowerPoint <p16:morph> + <p:timing> animation export. Use this whenever the user asks for cinematic Morph transitions, rotating circular compositions, creative vertical image sliders, layered photography, or motion-designer presentations!',
+  category: 'presentation',
+  workspace: ['slide'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      deckTitle: { type: 'string', description: 'Title of the presentation deck (renames the deck automatically).' },
+      theme: {
+        type: 'string',
+        enum: ['midnight_slate', 'amber_horizon', 'royal_indigo', 'docium_emerald', 'warm_editorial', 'clean_light', 'monochrome_noir'],
+        description: 'Cohesive deck visual theme (default: "midnight_slate" for cinematic dark decks).',
+      },
+      replaceDeck: {
+        type: 'boolean',
+        description: 'Set true when creating a fresh presentation from scratch so the default starter slide is cleanly replaced.',
+      },
+      replaceFromSlideNumber: { type: 'number', description: 'Optional 1-based slide index to start replacing existing slides.' },
+      position: { type: 'number', description: 'Optional 1-based insertion index when appending.' },
+      enableMorphContinuity: {
+        type: 'boolean',
+        description: 'Auto-inject off-canvas entry/exit Morph staging & shared morphIds across consecutive slides (default: true).',
+      },
+      slides: {
+        type: 'array',
+        description: 'Ordered array of mixed motion-designed scenes forming the deck.',
+        items: {
+          type: 'object',
+          properties: {
+            sceneType: {
+              type: 'string',
+              enum: [...MOTION_SCENE_ARCHETYPES],
+              description:
+                'Designer scene archetype: "cinematic_opener" (full-bleed photo + bold editorial title), "vertical_image_slider" (scenic backdrop + left circular thumbnails + tall rounded vertical photo strips), "rotating_wheel_scene" (concentric counter-rotating hollow rings + circular masked hub photo + orbiting experience badges), "shape_mask_editorial" (magazine arch/slant/circle masked photo collage), "layer_reveal_scene" (diagonal parting geometric curtains), "parallax_showcase" (3-layer depth stage), "photo_crop_zoom" (dynamic photo zoom/crop transformation), "split_merge_diagram" (central visual + split component callouts), "cinematic_closing" (full-screen closing photo + circular reveal ring + bold closing statement).',
+            },
+            eyebrow: { type: 'string' },
+            title: { type: 'string' },
+            subtitle: { type: 'string' },
+            body: { type: 'string' },
+            ctaText: { type: 'string' },
+            metadata: { type: 'string' },
+            bgImage: { type: 'string', description: 'Verified full-bleed background photo URL (from search_web_images) or generated:... ref.' },
+            bgImageSourceId: { type: 'string' },
+            heroImage: { type: 'string', description: 'Verified focal/hub photo URL (e.g. rotating wheel hub photo or parallax photo).' },
+            heroImageSourceId: { type: 'string' },
+            clipShape: {
+              type: 'string',
+              enum: ['none', 'rounded', 'circle', 'pill', 'arch', 'hexagon', 'diamond', 'strip', 'slant_right', 'slant_left'],
+            },
+            imageZoom: { type: 'number' },
+            imageOffsetX: { type: 'number' },
+            imageOffsetY: { type: 'number' },
+            wheelAngleOffset: { type: 'number', description: 'Optional rotation angle offset in degrees for consecutive rotating wheels.' },
+            activePanelIndex: { type: 'number', description: '0-based active spotlight panel index for vertical_image_slider.' },
+            panels: {
+              type: 'array',
+              description: '2–5 structured visual panels/destinations/experiences (with per-panel imageUrl for vertical_image_slider, rotating_wheel_scene, shape_mask_editorial, layer_reveal_scene, or split_merge_diagram).',
+              items: {
+                type: 'object',
+                properties: {
+                  eyebrow: { type: 'string' },
+                  label: { type: 'string' },
+                  sublabel: { type: 'string' },
+                  body: { type: 'string' },
+                  badge: { type: 'string' },
+                  imageUrl: { type: 'string' },
+                  imageSourceId: { type: 'string' },
+                  accentColor: { type: 'string' },
+                  active: { type: 'boolean' },
+                  jumpToSlideNumber: { type: 'number' },
+                },
+                required: ['label'],
+              },
+            },
+            transition: {
+              type: 'string',
+              enum: SLIDE_TRANSITION_CATALOG.map((t) => t.id),
+            },
+            transitionDirection: { type: 'string', enum: ['left', 'right', 'top', 'bottom'] },
+            durationMs: { type: 'number' },
+            notes: { type: 'string' },
+            sectionName: { type: 'string' },
+          },
+          required: ['sceneType', 'title'],
+        },
+      },
+    },
+    required: ['slides'],
+  },
+  execute: async (args, context) => {
+    const nextArgs: Record<string, unknown> = { ...args };
+    if (Array.isArray(args.slides)) {
+      const resolvedSlides = await Promise.all(
+        (args.slides as Record<string, unknown>[]).map(async (rawSlide) => {
+          const sl = { ...rawSlide };
+          const resolvePair = async (urlKey: string, srcKey: string) => {
+            const u = typeof sl[urlKey] === 'string' ? (sl[urlKey] as string).trim() : '';
+            const s = typeof sl[srcKey] === 'string' ? (sl[srcKey] as string).trim() : '';
+            if (!u && !s) return;
+            const res = await resolveImageForSlide(u, s, context);
+            if (res.ok) {
+              sl[urlKey] = res.dataUrl;
+            } else {
+              delete sl[urlKey];
+              delete sl[srcKey];
+            }
+          };
+
+          await Promise.all([resolvePair('bgImage', 'bgImageSourceId'), resolvePair('heroImage', 'heroImageSourceId')]);
+
+          if (Array.isArray(sl.panels)) {
+            sl.panels = await Promise.all(
+              (sl.panels as Record<string, unknown>[]).map(async (rawPanel) => {
+                const p = { ...rawPanel };
+                const pu = typeof p.imageUrl === 'string' ? p.imageUrl.trim() : '';
+                const ps = typeof p.imageSourceId === 'string' ? p.imageSourceId.trim() : '';
+                if (pu || ps) {
+                  const res = await resolveImageForSlide(pu, ps, context);
+                  if (res.ok) {
+                    p.imageUrl = res.dataUrl;
+                  } else {
+                    delete p.imageUrl;
+                    delete p.imageSourceId;
+                  }
+                }
+                return p;
+              })
+            );
+          }
+          return sl;
+        })
+      );
+      nextArgs.slides = resolvedSlides;
+    }
+
+    return dispatchSlideAction('compose_motion_deck', nextArgs, context);
+  },
+};
+
 export const PRESENTATION_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   getDeckOverviewTool,
   readSlideDetailsTool,
   inspectActiveSlideTool,
   renamePresentationTool,
+  composeMotionDeckTool,
   composeSlideTool,
   composeAnimatedSequenceTool,
   addSlideTool,

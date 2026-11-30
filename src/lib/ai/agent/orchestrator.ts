@@ -530,6 +530,8 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
     case 'read_slide_details':
     case 'inspect_active_slide':
       return 'Inspecting presentation slide';
+    case 'compose_motion_deck':
+      return 'Choreographing motion-designed presentation';
     case 'compose_slide':
       return 'Composing presentation slide';
     case 'compose_animated_sequence':
@@ -1855,6 +1857,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'read_slide_details',
       'inspect_active_slide',
       'rename_presentation',
+      'compose_motion_deck',
       'compose_slide',
       'compose_animated_sequence',
       'add_slide',
@@ -2699,6 +2702,7 @@ Report this exact API error to the user so they can verify their API key or prov
       // Prevents the agent from aborting after image search or reasoning repetition loops without creating slides.
       if (workspaceType === 'slide' && loopCount < dynamicBudget - 1) {
         const SLIDE_MUTATION_TOOLS = new Set([
+          'compose_motion_deck',
           'compose_slide',
           'compose_animated_sequence',
           'add_slide',
@@ -2751,12 +2755,10 @@ Report this exact API error to the user so they can verify their API key or prov
             role: 'user',
             content: slideMutationExecuted
               ? `/no_think\n[SYSTEM CONTINUATION] Your previous turn stopped before finishing the remaining slides/actions. Do NOT write lengthy reasoning. Immediately call "compose_slide" (or "compose_animated_sequence" / "set_slide_transition" / "export_presentation") for the REMAINING slides only, then summarize concisely when done. /no_think`
-              : `/no_think\n[SYSTEM ACTION ENFORCEMENT] Do NOT overthink or debate coordinates. Immediately call "compose_slide" (or "compose_animated_sequence") RIGHT NOW using the verified image URLs already retrieved! Remember:
-- Slide 1: mode "replace", slideNumber 1, applyThemeToDeck true, deckTitle set cleanly.
-- Multi-image Bento Grids: pass "imageUrl" directly inside each item of "items" on "compose_slide" (archetype "bento_grid") — ONE call renders all 4 photo panels automatically!
-- Before/After + Workflow diagrams: pass "items" + "transitionBadge" + "workflowNodes" directly to "compose_slide" (archetype "comparison_cards") — ONE call renders the full comparison + diagram!
-- Closing slides with takeaways: pass "items" (up to 3) + "ctaText" + "imageUrl" directly to "compose_slide" (archetype "closing_cta")!
-Execute the first slide tool calls now for: "${userPrompt.slice(0, 600)}" /no_think`,
+              : `/no_think\n[SYSTEM ACTION ENFORCEMENT] Do NOT overthink or debate coordinates. Immediately call "compose_motion_deck" (for cinematic Morph / rotating wheels / vertical image sliders / motion-designed decks) OR "compose_slide" RIGHT NOW using the verified image URLs already retrieved! Remember:
+- Cinematic / Morph / Rotating Wheel / Vertical Image Slider decks: call "compose_motion_deck" with replaceDeck: true, deckTitle, theme, and your mixed scenes ("cinematic_opener", "vertical_image_slider", "rotating_wheel_scene", "shape_mask_editorial", "cinematic_closing") in ONE call!
+- Standard / Corporate decks: call "compose_slide" (Slide 1: mode "replace", slideNumber 1, applyThemeToDeck true, deckTitle set).
+Execute the slide tool calls now for: "${userPrompt.slice(0, 600)}" /no_think`,
           });
           continue;
         }

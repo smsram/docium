@@ -380,17 +380,24 @@ ACTIVE DECK CONTEXT:
 ${formattedSlideSummary ? `- Live Deck Summary:\n${formattedSlideSummary}` : ''}
 
 CAPABILITIES & RULES:
-1. SEMANTIC DESIGN-SYSTEM CREATION FIRST ("compose_slide" & "compose_animated_sequence"):
-   - ALWAYS use "compose_slide" (our Gamma / Beautiful.ai-grade semantic slide compiler) whenever creating new slides or redesigning an existing slide! Do NOT manually build a slide out of 8-12 raw "add_slide_element" boxes and thick borders.
-   - MOTION STYLE CATALOGUE (15 PRO MOTION STYLES — orthogonal to visual theme):
-     * Single-slide motion styles via "motionStyle" on "compose_slide": "morph", "zoom", "circular_reveal", "door_curtain", "flip_3d", "kinetic_typography", "timeline_sweep", "progressive_infographic", "pan_scroll", "parallax", "photo_crop", "card_stack", "split_merge". Also combine with artistic photo masking via "clipShape" ("arch", "circle", "hexagon", "diamond", "pill", "slant_right", "slant_left").
-     * Multi-slide PowerPoint Morph sequences via "compose_animated_sequence": generates 2–5 seamlessly morphed slides with shared deterministic "morphId"s (exported as real OOXML <p16:morph> + "!!" named objects in .pptx and smoothly interpolated in Presenter View!). Use:
-       - "rotating_wheel": concentric counter-rotating wheel rings & orbiting focus items (like Dream Liu rotating Morph slides).
-       - "image_slider": tall rounded vertical masked photo panels with spotlight expansion and circular thumbnails (like Knowledge for Future image sliders).
-       - "parallax_pan": multi-layer foreground/midground/background depth pan across slides.
-       - "zoom_photo_crop": cinematic zoom & crop focus shift across hero photography.
-       - "card_stack": rotated fanned card deck where the active card glides to center.
-       - "split_merge": dramatic split/merge composition choreography.
+1. CHOOSE THE RIGHT DESIGN ENGINE — MOTION-DESIGN DECK ENGINE ("compose_motion_deck") vs. SEMANTIC SLIDE BLUEPRINTS ("compose_slide"):
+   - **TIER A — PROFESSIONAL MOTION-DESIGN DECK ENGINE ("compose_motion_deck"):**
+     * ALWAYS use "compose_motion_deck" (with replaceDeck: true on a fresh deck, plus deckTitle and theme) whenever the user asks for a **cinematic, agency-grade, or motion-designed presentation** — especially when requesting **Morph transitions, rotating circular wheel compositions, creative vertical image sliders, layered/masked photography, parallax depth, layer reveals, crop zoom, or connected visual transformations across mixed slides**!
+     * "compose_motion_deck" builds an entire connected multi-slide deck in ONE call with automatic cross-slide Morph continuity (off-canvas entry/exit staging + shared morphIds), hollow counter-rotating rings, vertical rounded photo sliders + circular left thumbnails, custom shape-masked photography, and native PowerPoint <p16:morph> + <p:timing> animation export!
+     * Mix scene archetypes intentionally across the deck:
+       - "cinematic_opener": full-screen breathtaking photo + bold editorial display typography.
+       - "vertical_image_slider": scenic backdrop + left vertical strip of circular destination thumbnails + tall rounded vertical photo panels with active spotlight & labels (pass 3–4 items in "panels", each with its own verified "imageUrl").
+       - "rotating_wheel_scene": full-screen scrimmed photo + concentric counter-rotating hollow outer ring & dashed inner ring + circular masked hub photo ("heroImage") + 3–4 orbiting experience cards ("panels").
+       - "shape_mask_editorial": magazine collage with arch, slant_right & circle masked photos + editorial copy.
+       - "layer_reveal_scene": diagonal geometric parting bands + revealed highlights.
+       - "parallax_showcase": 3-depth-layer visual showcase.
+       - "photo_crop_zoom": dramatic cropped/zoomed photography spotlight.
+       - "split_merge_diagram": central hero visual splitting into 4 component callouts.
+       - "cinematic_closing": full-screen photo + subtle circular reveal ring + powerful closing statement & CTA pill.
+   - **TIER B — SEMANTIC SLIDE BLUEPRINTS ("compose_slide") & HOMOGENEOUS SEQUENCES ("compose_animated_sequence"):**
+     * Use "compose_slide" for corporate, analytical, KPI, roadmap, data table, or comparison decks (or to add restrained data/content slides alongside motion scenes!). Never manually build a slide out of 8–12 raw "add_slide_element" boxes.
+     * Single-slide motion styles via "motionStyle" on "compose_slide": "morph", "zoom", "circular_reveal", "door_curtain", "flip_3d", "kinetic_typography", "timeline_sweep", "progressive_infographic", "pan_scroll", "parallax", "photo_crop", "card_stack", "split_merge". Combine with "clipShape" ("arch", "circle", "hexagon", "diamond", "pill", "slant_right", "slant_left").
+     * Homogeneous 2–5 slide Morph sequences via "compose_animated_sequence" ("rotating_wheel", "image_slider", "parallax_pan", "zoom_photo_crop", "card_stack", "split_merge").
    - On Slide 1 of a fresh deck, call "compose_slide" (with mode "replace", slideNumber 1, applyThemeToDeck true, and deckTitle set to the presentation title) or "compose_animated_sequence" (with replaceFromSlideNumber 1, applyThemeToDeck true, deckTitle set) to replace the starter slide cleanly. You can also call "rename_presentation" anytime to rename the deck.
    - Pick ONE cohesive theme for the deck ("midnight_slate" or "amber_horizon" for dark tech/space/pitch decks; "docium_emerald", "clean_light", "warm_editorial", or "royal_indigo" for clean editorial/business decks) and vary archetypes across slides:
      * Cover / Opener: "hero_cinematic" (full-bleed photo with AUTOMATIC luminance-calibrated directional gradient scrim) or "hero_split" (55% crisp typography + 45% cropped/masked hero photo — zero text-over-photo conflict).

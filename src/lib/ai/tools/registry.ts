@@ -161,6 +161,8 @@ export async function executeTool(
   const effectiveTimeoutMs =
     typeof timeoutMs === 'number'
       ? timeoutMs
+      : toolName === 'compose_motion_deck'
+      ? 60000
       : toolName === 'inspect_source_image' ||
         toolName === 'inspect_active_slide' ||
         toolName === 'compose_slide' ||

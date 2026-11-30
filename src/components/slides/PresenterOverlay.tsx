@@ -55,6 +55,7 @@ function RenderSlideStage({
   laserPos,
   onLaserMove,
   onClickStage,
+  onJumpToSlide,
 }: {
   slide: SlidePage;
   prevSlide?: SlidePage | null;
@@ -64,6 +65,7 @@ function RenderSlideStage({
   laserPos?: { x: number; y: number } | null;
   onLaserMove?: (pos: { x: number; y: number } | null) => void;
   onClickStage?: () => void;
+  onJumpToSlide?: (idx: number) => void;
 }) {
   const stageNodeRef = useRef<HTMLDivElement>(null);
   const theme = getThemeDefinition(slide.theme || doc.theme);
@@ -110,40 +112,78 @@ function RenderSlideStage({
       const toEl = slide.elements.find((e) => e.morphId === mId);
       if (!fromEl || !toEl) return;
 
-      const dxPx = ((fromEl.x - toEl.x) / 100) * stageRect.width;
-      const dyPx = ((fromEl.y - toEl.y) / 100) * stageRect.height;
-      const sx = toEl.width > 0 ? fromEl.width / toEl.width : 1;
-      const sy = toEl.height > 0 ? fromEl.height / toEl.height : 1;
+      // Exact center-pivot FLIP so concentric rotating wheels, cards, and images spin & scale around their true center
+      const fromCx = ((fromEl.x + fromEl.width / 2) / 100) * stageRect.width;
+      const fromCy = ((fromEl.y + fromEl.height / 2) / 100) * stageRect.height;
+      const toCx = ((toEl.x + toEl.width / 2) / 100) * stageRect.width;
+      const toCy = ((toEl.y + toEl.height / 2) / 100) * stageRect.height;
+      const dxPx = fromCx - toCx;
+      const dyPx = fromCy - toCy;
+      const sx = toEl.width > 0 ? Math.max(0.05, fromEl.width / toEl.width) : 1;
+      const sy = toEl.height > 0 ? Math.max(0.05, fromEl.height / toEl.height) : 1;
       const fromRot = fromEl.rotation || 0;
       const toRot = toEl.rotation || 0;
+      const fromRx = fromEl.rotateX || 0;
+      const toRx = toEl.rotateX || 0;
+      const fromRy = fromEl.rotateY || 0;
+      const toRy = toEl.rotateY || 0;
+      const has3d = fromRx !== 0 || toRx !== 0 || fromRy !== 0 || toRy !== 0;
+      const persp = has3d ? `perspective(${toEl.perspective || fromEl.perspective || 900}px) ` : '';
+      const rot3dFrom = has3d ? ` rotateX(${fromRx}deg) rotateY(${fromRy}deg)` : '';
+      const rot3dTo = has3d ? ` rotateX(${toRx}deg) rotateY(${toRy}deg)` : '';
       const fromOp = fromEl.opacity ?? 1;
       const toOp = toEl.opacity ?? 1;
 
       const anim = node.animate(
         [
           {
-            transform: `translate3d(${dxPx}px, ${dyPx}px, 0) scale(${sx}, ${sy}) rotate(${fromRot}deg)`,
-            transformOrigin: 'top left',
+            transform: `${persp}translate3d(${dxPx}px, ${dyPx}px, 0) scale(${sx}, ${sy}) rotate(${fromRot}deg)${rot3dFrom}`,
+            transformOrigin: 'center center',
             opacity: fromOp,
           },
           {
-            transform: `translate3d(0px, 0px, 0) scale(1, 1) rotate(${toRot}deg)`,
-            transformOrigin: 'top left',
+            transform: `${persp}translate3d(0px, 0px, 0) scale(1, 1) rotate(${toRot}deg)${rot3dTo}`,
+            transformOrigin: 'center center',
             opacity: toOp,
           },
         ],
         {
-          duration: Math.max(420, transDur),
+          duration: Math.max(460, transDur),
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
           fill: 'backwards',
         }
       );
       anims.push(anim);
+
+      // True Photo Crop & Zoom interpolation on morphed image elements
+      const imgNode = node.querySelector<HTMLImageElement>('img[data-morph-img="true"]');
+      if (imgNode && (fromEl.type === 'image' || toEl.type === 'image')) {
+        const fromZoom = fromEl.imageZoom ?? 1;
+        const toZoom = toEl.imageZoom ?? 1;
+        const fromPos = `${fromEl.imageOffsetX ?? 50}% ${fromEl.imageOffsetY ?? 50}%`;
+        const toPos = `${toEl.imageOffsetX ?? 50}% ${toEl.imageOffsetY ?? 50}%`;
+        if (fromZoom !== toZoom || fromPos !== toPos) {
+          anims.push(
+            imgNode.animate(
+              [
+                { transform: `scale(${fromZoom})`, objectPosition: fromPos },
+                { transform: `scale(${toZoom})`, objectPosition: toPos },
+              ],
+              {
+                duration: Math.max(460, transDur),
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                fill: 'backwards',
+              }
+            )
+          );
+        }
+      }
     });
 
-    // Smoothly fade in unmatched elements during object Morph
+    // Smoothly fade in unmatched visible elements during object Morph (skipping opacity-0 ghosts)
     const enterNodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-enter="true"]');
     enterNodes.forEach((node, idx) => {
+      if (node.dataset.morphGhost === 'true') return;
       const anim = node.animate(
         [
           { opacity: 0, transform: 'translate3d(0, 14px, 0) scale(0.98)' },
@@ -233,8 +273,14 @@ function RenderSlideStage({
             return null;
           }
 
+          const isMorphMatched = Boolean(hasLiveObjectMorph && el.morphId && morphPairs.has(el.morphId));
+          const isMorphEnter = Boolean(hasLiveObjectMorph && !isMorphMatched);
+          const isGhost = el.opacity === 0;
+
+          // Zero-conflict guarantee: actively morphed elements use WAAPI Morph instead of conflicting CSS entrance keyframes
+          const suppressEntranceCss = isMorphMatched && anim?.category === 'entrance';
           const animProps =
-            anim && isTriggered
+            anim && isTriggered && !suppressEntranceCss && !isGhost
               ? getAnimationCssProps(
                   anim.effect,
                   anim.direction || 'from_bottom',
@@ -253,14 +299,30 @@ function RenderSlideStage({
               ? 'justify-end'
               : 'justify-start';
 
-          const isMorphMatched = Boolean(hasLiveObjectMorph && el.morphId && morphPairs.has(el.morphId));
-          const isMorphEnter = Boolean(hasLiveObjectMorph && !isMorphMatched);
+          const has3dRot = Boolean(el.rotateX || el.rotateY);
+          const elTransformParts: string[] = [];
+          if (has3dRot) elTransformParts.push(`perspective(${el.perspective || 900}px)`);
+          if (el.rotation) elTransformParts.push(`rotate(${el.rotation}deg)`);
+          if (el.rotateX) elTransformParts.push(`rotateX(${el.rotateX}deg)`);
+          if (el.rotateY) elTransformParts.push(`rotateY(${el.rotateY}deg)`);
+
+          const isJumpClickable =
+            typeof el.slideJumpIndex === 'number' && !isGhost && Boolean(onJumpToSlide);
 
           return (
             <div
               key={`${el.id}-${isTriggered ? 'on' : 'off'}`}
               data-morph-id={isMorphMatched ? el.morphId : undefined}
               data-morph-enter={isMorphEnter ? 'true' : undefined}
+              data-morph-ghost={isGhost ? 'true' : undefined}
+              onClick={
+                isJumpClickable
+                  ? (e) => {
+                      e.stopPropagation();
+                      onJumpToSlide!(el.slideJumpIndex!);
+                    }
+                  : undefined
+              }
               style={{
                 position: 'absolute',
                 left: `${el.x}%`,
@@ -268,10 +330,14 @@ function RenderSlideStage({
                 width: `${el.width}%`,
                 height: `${el.height}%`,
                 zIndex: el.zIndex ?? 1,
-                transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                opacity: el.opacity ?? 1,
+                transform: elTransformParts.length ? elTransformParts.join(' ') : undefined,
+                transformOrigin: 'center center',
                 ...(animProps?.style || {}),
               }}
-              className={animProps?.className || ''}
+              className={`${animProps?.className || ''} ${isGhost ? 'pointer-events-none' : ''} ${
+                isJumpClickable ? 'cursor-pointer transition-transform hover:scale-105' : ''
+              }`}
             >
               {el.type === 'shape' ? (
                 <div className="relative w-full h-full flex items-center justify-center">
@@ -306,6 +372,7 @@ function RenderSlideStage({
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
+                    data-morph-img="true"
                     src={el.content}
                     alt={el.imageAlt || 'Slide media'}
                     style={{
@@ -613,6 +680,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
                 laserPos={laserEnabled ? laserPos : null}
                 onLaserMove={laserEnabled ? setLaserPos : undefined}
                 onClickStage={handleNext}
+                onJumpToSlide={(targetIdx) => goToSlide(targetIdx)}
               />
             </div>
             <div className="flex items-center gap-3 text-xs">
@@ -696,6 +764,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
             laserPos={laserEnabled ? laserPos : null}
             onLaserMove={laserEnabled ? setLaserPos : undefined}
             onClickStage={handleNext}
+            onJumpToSlide={(targetIdx) => goToSlide(targetIdx)}
           />
         </div>
       </div>
