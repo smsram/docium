@@ -10,6 +10,7 @@ import {
   slideRegistry,
   summarizePresentationDoc,
 } from '@/lib/slides/slideRegistry';
+import { slidesShareBackground } from '@/lib/slides/slideTransitionAnalyzer';
 import { SLIDE_ANIMATION_CATALOG, SLIDE_MOTION_STYLES, SLIDE_TRANSITION_CATALOG } from '@/lib/slides/slideCatalog';
 import {
   fetchAndVerifyRemoteImageAsDataUrl,
@@ -374,7 +375,7 @@ export const readSlideDetailsTool: ToolCatalogEntry = {
   name: 'read_slide_details',
   label: 'Read Slide Details',
   description:
-    'Read all elements (IDs, coordinates x/y/width/height, zIndex, typography, colors, shapes, animations), background, section, transition, and speaker notes of a specific slide (1-based slideNumber).',
+    'Read all elements (IDs, coordinates x/y/width/height, zIndex, typography, colors, shapes, animations), background, section, transition, and speaker notes of one or more slides. Pass slideNumbers (e.g. [1, 2]) or includeAll=true to inspect consecutive slides together before setting directional transitions.',
   category: 'presentation',
   workspace: ['slide'],
   risk: 'read_only',
@@ -383,24 +384,71 @@ export const readSlideDetailsTool: ToolCatalogEntry = {
     type: 'object',
     properties: {
       slideNumber: { type: 'number', description: '1-based slide number (default 1).' },
+      slideNumbers: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Optional list of 1-based slide numbers to read together in one call (e.g. [1, 2, 3]).',
+      },
+      includeAll: {
+        type: 'boolean',
+        description: 'Set true to inspect all slides in the deck at once.',
+      },
     },
   },
   execute: async (args, context) => {
-    const num = Math.max(1, Number(args.slideNumber || 1));
     const id = context.activeDocument?.id || context.workspaceId;
     const shadow = getOrHydrateShadowDeck(id, context);
-    const s = shadow?.slides[num - 1] || shadow?.slides[0];
-    if (s) {
-      const sanitized: SlidePage = {
-        ...s,
-        bgImage: s.bgImage?.startsWith('data:') ? `[embedded-bg-image:${s.bgImage.length}b]` : s.bgImage,
-        elements: s.elements.map((el) => ({
-          ...el,
-          content: el.type === 'image' && el.content?.startsWith('data:')
+    const total = shadow?.slides.length ?? 0;
+    if (!shadow || total === 0) {
+      return { success: false, error: 'No slides found in active presentation.' };
+    }
+
+    const sanitizeSlide = (s: SlidePage): SlidePage => ({
+      ...s,
+      bgImage: s.bgImage?.startsWith('data:') ? `[embedded-bg-image:${s.bgImage.length}b]` : s.bgImage,
+      elements: s.elements.map((el) => ({
+        ...el,
+        content:
+          el.type === 'image' && el.content?.startsWith('data:')
             ? `[embedded-image:${el.imageAlt || el.id}:${el.content.length}b]`
             : el.content,
-        })),
+      })),
+    });
+
+    const requestedNumbers = Array.isArray(args.slideNumbers)
+      ? args.slideNumbers.map((n) => Math.max(1, Math.min(total, Number(n) || 1)))
+      : [];
+
+    if (args.includeAll === true || requestedNumbers.length > 0) {
+      const targetNums =
+        args.includeAll === true
+          ? Array.from({ length: total }, (_, idx) => idx + 1)
+          : Array.from(new Set(requestedNumbers)).sort((a, b) => a - b);
+
+      const slides = targetNums.map((n) => {
+        const curr = shadow.slides[n - 1];
+        const prev = n > 1 ? shadow.slides[n - 2] : undefined;
+        return {
+          slideNumber: n,
+          sameBackgroundAsPrevious: prev ? slidesShareBackground(prev, curr) : false,
+          ...sanitizeSlide(curr),
+        };
+      });
+
+      return {
+        success: true,
+        data: {
+          slideCount: total,
+          slides,
+        },
+        activitySummary: `Read ${slides.length} slide${slides.length === 1 ? '' : 's'} (${targetNums.join(', ')})`,
       };
+    }
+
+    const num = Math.max(1, Number(args.slideNumber || 1));
+    const s = shadow.slides[num - 1] || shadow.slides[0];
+    if (s) {
+      const sanitized = sanitizeSlide(s);
       return {
         success: true,
         data: sanitized,
@@ -958,7 +1006,7 @@ export const setSlideTransitionTool: ToolCatalogEntry = {
   id: 'set_slide_transition',
   name: 'set_slide_transition',
   label: 'Set Slide Transition',
-  description: `Set MS PowerPoint slide transition effect (${SLIDE_TRANSITION_CATALOG.map((t) => t.id).join(', ')}), duration, direction, and auto-advance timing.`,
+  description: `Set MS PowerPoint slide transition effect (${SLIDE_TRANSITION_CATALOG.map((t) => t.id).join(', ')}), duration, direction, content-only push mode for shared backgrounds, and auto-advance timing. Automatically verifies directional continuity against the previous slide unless forceDirection=true.`,
   category: 'presentation',
   workspace: ['slide'],
   risk: 'modifying',
@@ -968,8 +1016,21 @@ export const setSlideTransitionTool: ToolCatalogEntry = {
     properties: {
       slideNumber: { type: 'number', description: '1-based slide number.' },
       transition: { type: 'string', description: 'Transition effect ID.' },
-      durationMs: { type: 'number', description: 'Duration in ms (e.g. 500).' },
+      durationMs: { type: 'number', description: 'Duration in ms (e.g. 500, 1200, 2000, 3000).' },
       direction: { type: 'string', enum: ['left', 'right', 'top', 'bottom'] },
+      contentOnly: {
+        type: 'boolean',
+        description:
+          'When true on push transitions, keeps the shared background static and slides only the foreground content. Leave omitted to auto-detect shared backgrounds.',
+      },
+      autoFixAll: {
+        type: 'boolean',
+        description: 'When true, also auto-reconciles directional transitions across all consecutive slides in the deck.',
+      },
+      forceDirection: {
+        type: 'boolean',
+        description: 'Set true to force the exact direction without element-continuity auto-correction.',
+      },
       advanceOnClick: { type: 'boolean', description: 'Advance slide on mouse click (default true).' },
       advanceAfterMs: { type: 'number', description: 'Optional auto-advance delay in ms (0 or omit to disable).' },
       applyToAll: { type: 'boolean', description: 'Apply transition to every slide in deck.' },
@@ -977,6 +1038,37 @@ export const setSlideTransitionTool: ToolCatalogEntry = {
     required: ['transition'],
   },
   execute: (args, context) => dispatchSlideAction('set_slide_transition', args, context),
+};
+
+export const analyzeSlideTransitionsTool: ToolCatalogEntry = {
+  id: 'analyze_slide_transitions',
+  name: 'analyze_slide_transitions',
+  label: 'Analyze Slide Transitions',
+  description:
+    'Analyze consecutive slide pairs (elements, edge continuity, matched-object motion, and shared backgrounds) to recommend or verify directional transitions (left/right/top/bottom) and whether push transitions should keep the background static (content_push vs slide_push).',
+  category: 'presentation',
+  workspace: ['slide'],
+  risk: 'read_only',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      slideNumber: {
+        type: 'number',
+        description: 'Optional 1-based target slide number (compares with previous slide). Omit to analyze the entire deck.',
+      },
+      slideNumbers: {
+        type: 'array',
+        items: { type: 'number' },
+        description: 'Optional list of 1-based slide numbers to analyze.',
+      },
+      autoFix: {
+        type: 'boolean',
+        description: 'Set true to automatically fix mismatched directional transitions across the analyzed slides.',
+      },
+    },
+  },
+  execute: (args, context) => dispatchSlideAction('analyze_slide_transitions', args, context),
 };
 
 export const setElementAnimationTool: ToolCatalogEntry = {
@@ -1840,6 +1932,7 @@ export const PRESENTATION_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   arrangeSlideElementsTool,
   decorateSlideTool,
   setSlideTransitionTool,
+  analyzeSlideTransitionsTool,
   setElementAnimationTool,
   insertSlideTableTool,
   insertSlideChartTool,

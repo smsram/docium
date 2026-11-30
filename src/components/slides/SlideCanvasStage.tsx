@@ -741,10 +741,13 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
   doc,
   slide,
   slideIndex,
+  hideBackground = false,
 }: {
   doc: PresentationItem;
   slide: SlidePage;
   slideIndex: number;
+  /** Render only the slide content (transparent backdrop) — used for stable-background content pushes. */
+  hideBackground?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canonicalW = doc.aspectRatio === '4:3' ? 800 : 960;
@@ -775,7 +778,7 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
   return (
     <div
       ref={containerRef}
-      style={{ background: bg }}
+      style={{ background: hideBackground ? 'transparent' : bg }}
       className={`relative w-full ${aspectClass} overflow-hidden select-none pointer-events-none`}
     >
       <div
@@ -784,11 +787,11 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
           height: `${canonicalH}px`,
           transform: `scale(${scale})`,
           transformOrigin: 'top left',
-          background: bg,
+          background: hideBackground ? 'transparent' : bg,
         }}
         className="relative overflow-hidden"
       >
-        {slide.bgImage && (
+        {!hideBackground && slide.bgImage && (
           <>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -805,7 +808,7 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
             )}
           </>
         )}
-        {!slide.bgImage && slide.bgOverlayGradient && (
+        {!hideBackground && !slide.bgImage && slide.bgOverlayGradient && (
           <div style={{ background: slide.bgOverlayGradient }} className="absolute inset-0 z-0" />
         )}
 

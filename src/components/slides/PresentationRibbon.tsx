@@ -184,6 +184,7 @@ interface PresentationRibbonProps {
       direction?: 'left' | 'right' | 'top' | 'bottom';
       advanceOnClick?: boolean;
       advanceAfterMs?: number;
+      contentOnly?: boolean;
     },
     applyToAll?: boolean
   ) => void;
@@ -1062,6 +1063,23 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
                   </select>
                 </label>
 
+                <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]" title="Push only: Auto keeps a shared background stable and moves just the content">
+                  <span>Motion:</span>
+                  <select
+                    value={currentSlide.transition?.contentOnly === undefined ? 'auto' : currentSlide.transition.contentOnly ? 'content' : 'slide'}
+                    onChange={(e) =>
+                      props.onUpdateTransition({
+                        contentOnly: e.target.value === 'auto' ? undefined : e.target.value === 'content',
+                      })
+                    }
+                    className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text)] outline-none"
+                  >
+                    <option value="auto">Auto (stable background)</option>
+                    <option value="content">Content only</option>
+                    <option value="slide">Whole slide</option>
+                  </select>
+                </label>
+
                 <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                   <span>Duration:</span>
                   <select
@@ -1074,6 +1092,9 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
                     <option value="750">0.75s</option>
                     <option value="1000">1.00s</option>
                     <option value="1500">1.50s</option>
+                    <option value="2000">2.00s</option>
+                    <option value="3000">3.00s</option>
+                    <option value="4000">4.00s</option>
                   </select>
                 </label>
 

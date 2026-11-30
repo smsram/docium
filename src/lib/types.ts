@@ -616,6 +616,12 @@ export interface SlideTransitionConfig {
   durationMs: number;
   advanceOnClick?: boolean;
   advanceAfterMs?: number;
+  /**
+   * Push/pan only: true = keep the shared background stable and move ONLY the slide content;
+   * false = move the whole slide (background included); undefined = auto (content-only when both
+   * slides share the same background).
+   */
+  contentOnly?: boolean;
 }
 
 export interface SlideTableData {

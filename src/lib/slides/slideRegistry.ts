@@ -33,6 +33,12 @@ import {
   SlideBlueprintInput,
 } from './slideComposer';
 import { compileMotionDeck, MotionDeckInput } from './motionDesignEngine';
+import {
+  analyzeSlidePair,
+  autoFixDeckTransitionDirections,
+  reconcileTransitionDirection,
+  slidesShareBackground,
+} from './slideTransitionAnalyzer';
 
 export interface SlideLiveHooks {
   onBeforeMutation?: () => void;
@@ -186,6 +192,9 @@ export function summarizePresentationDoc(doc: PresentationItem) {
       layout: s.layout || 'title_content',
       hasBgImage: Boolean(s.bgImage),
       transition: s.transition?.type || 'none',
+      transitionDirection: s.transition?.direction,
+      transitionContentOnly: s.transition?.contentOnly,
+      sameBackgroundAsPrevious: idx > 0 ? slidesShareBackground(doc.slides[idx - 1], s) : false,
       elementCount: s.elements.length,
       hasNotes: Boolean(s.notes?.trim()),
       elements: summarizeSlideElements(s.elements),
@@ -943,27 +952,70 @@ export function executeSlideActionOnDoc(
         const applyAll = Boolean(payload.applyToAll);
         const trType = String(payload.transition || 'fade') as SlideTransitionType;
         const durationMs = typeof payload.durationMs === 'number' ? payload.durationMs : 500;
-        const direction = payload.direction as 'left' | 'right' | 'top' | 'bottom' | undefined;
+        const requestedDirection = payload.direction as 'left' | 'right' | 'top' | 'bottom' | undefined;
+        const contentOnly =
+          typeof payload.contentOnly === 'boolean' ? (payload.contentOnly as boolean) : undefined;
+        const forceDirection = payload.forceDirection === true;
         beforeMutate?.();
-        const nextSlides = doc.slides.map((sl, i) =>
-          applyAll || i === idx
-            ? {
-                ...sl,
-                transition: {
-                  type: trType,
-                  durationMs,
-                  direction,
-                  advanceOnClick: payload.advanceOnClick !== undefined ? Boolean(payload.advanceOnClick) : true,
-                  advanceAfterMs: typeof payload.advanceAfterMs === 'number' ? payload.advanceAfterMs : undefined,
-                },
-              }
-            : sl
-        );
+
+        const notes: string[] = [];
+        let nextSlides = doc.slides.map((sl, i) => {
+          if (!(applyAll || i === idx)) return sl;
+          const candidate: SlidePage = {
+            ...sl,
+            transition: {
+              type: trType,
+              durationMs,
+              direction: requestedDirection,
+              contentOnly,
+              advanceOnClick: payload.advanceOnClick !== undefined ? Boolean(payload.advanceOnClick) : true,
+              advanceAfterMs: typeof payload.advanceAfterMs === 'number' ? payload.advanceAfterMs : undefined,
+            },
+          };
+          // Read the neighbouring slide before committing a direction (never apply blindly)
+          if (!forceDirection && i > 0) {
+            const res = reconcileTransitionDirection(doc.slides[i - 1], candidate, i, i + 1);
+            if (res.corrected && res.transition) {
+              notes.push(
+                `slide ${i + 1}: direction ${requestedDirection || 'unset'} → ${res.transition.direction} (${res.analysis?.reason})`
+              );
+              return { ...candidate, transition: res.transition };
+            }
+          }
+          return candidate;
+        });
+
+        // Optional deck-wide re-check of every directional transition against real slide layout
+        if (payload.autoFixAll === true) {
+          const fixed = autoFixDeckTransitionDirections(nextSlides);
+          nextSlides = fixed.slides;
+          fixed.fixes.forEach((f) =>
+            notes.push(`slide ${f.slideNumber}: direction ${f.from || 'unset'} → ${f.to} (${f.reason})`)
+          );
+        }
+
         onCommitDoc({ slides: nextSlides });
         hook?.onAfterMutation?.();
         return {
           success: true,
-          summary: `Set "${trType}" transition (${durationMs}ms)${applyAll ? ' across all slides' : ` on slide ${idx + 1}`}.`,
+          summary: `Set "${trType}" transition (${durationMs}ms)${applyAll ? ' across all slides' : ` on slide ${idx + 1}`}.${
+            notes.length ? ` Auto-corrected from slide layout: ${notes.join('; ')}` : ''
+          }`,
+          data: { autoCorrections: notes },
+        };
+      }
+
+      case 'analyze_slide_transitions': {
+        const analyses = doc.slides.slice(1).map((s, i) => ({
+          ...analyzeSlidePair(doc.slides[i], s, i + 1, i + 2),
+          currentTransition: s.transition?.type || 'none',
+          currentDirection: s.transition?.direction,
+          currentContentOnly: s.transition?.contentOnly,
+        }));
+        return {
+          success: true,
+          summary: `Analyzed ${analyses.length} slide transition(s) from actual element layout.`,
+          data: { analyses },
         };
       }
 

@@ -916,6 +916,7 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
                     advanceOnClick: patch.advanceOnClick ?? sl.transition?.advanceOnClick ?? true,
                     advanceAfterMs:
                       'advanceAfterMs' in patch ? patch.advanceAfterMs : sl.transition?.advanceAfterMs,
+                    contentOnly: 'contentOnly' in patch ? patch.contentOnly : sl.transition?.contentOnly,
                   },
                 }
               : sl

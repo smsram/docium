@@ -19,6 +19,7 @@ import {
   SlideShapeSvg,
 } from './SlideElementView';
 import { SlideThumbnailPreview } from './SlideCanvasStage';
+import { slidesShareBackground } from '@/lib/slides/slideTransitionAnalyzer';
 import { ChevronLeft, ChevronRight, X, Clock, Highlighter, Monitor, Square } from 'lucide-react';
 
 interface PresenterOverlayProps {
@@ -249,6 +250,11 @@ function RenderSlideStage({
 
   const isDualPush = Boolean(prevSlide && prevSlide.id !== slide.id && transType === 'push');
   const pushDir = slide.transition?.direction || 'left';
+  // Same background on both slides (or explicit override) => keep the backdrop perfectly stable
+  // and slide ONLY the content layers instead of dragging the whole slide (background included).
+  const isContentPush = Boolean(
+    isDualPush && (slide.transition?.contentOnly ?? slidesShareBackground(prevSlide, slide))
+  );
 
   // Detect true cross-slide or in-slide virtual object Morph when prevSlide shares morphId keys
   const morphPairs = useMemo(() => {
@@ -480,17 +486,40 @@ function RenderSlideStage({
       }}
       className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
     >
+      {isContentPush && slide.bgImage && (
+        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={slide.bgImage}
+            alt=""
+            style={{ objectFit: slide.bgImageFit || 'cover', opacity: slide.bgImageOpacity ?? 1 }}
+            className="absolute inset-0 w-full h-full"
+          />
+          {slide.bgOverlayColor && (
+            <div style={{ backgroundColor: slide.bgOverlayColor }} className="absolute inset-0" />
+          )}
+          {slide.bgOverlayGradient && (
+            <div style={{ background: slide.bgOverlayGradient }} className="absolute inset-0" />
+          )}
+        </div>
+      )}
+      {isContentPush && !slide.bgImage && slide.bgOverlayGradient && (
+        <div
+          style={{ background: slide.bgOverlayGradient }}
+          className="pointer-events-none absolute inset-0 z-0"
+        />
+      )}
       {isDualPush && prevSlide && (
         <div data-push-prev="true" className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
-          <SlideThumbnailPreview doc={doc} slide={prevSlide} slideIndex={prevIdx} />
+          <SlideThumbnailPreview doc={doc} slide={prevSlide} slideIndex={prevIdx} hideBackground={isContentPush} />
         </div>
       )}
       <div
         data-push-curr={isDualPush ? 'true' : undefined}
-        style={{ background: bg }}
+        style={{ background: isContentPush ? 'transparent' : bg }}
         className="absolute inset-0 z-[2] overflow-hidden"
       >
-      {slide.bgImage && (
+      {!isContentPush && slide.bgImage && (
         <>
           {hasLiveObjectMorph && prevSlide?.bgImage && prevSlide.bgImage !== slide.bgImage && (
             /* eslint-disable-next-line @next/next/no-img-element */
@@ -518,7 +547,7 @@ function RenderSlideStage({
           )}
         </>
       )}
-      {!slide.bgImage && slide.bgOverlayGradient && (
+      {!isContentPush && !slide.bgImage && slide.bgOverlayGradient && (
         <div style={{ background: slide.bgOverlayGradient }} className="pointer-events-none absolute inset-0 z-0" />
       )}
       {slide.elements

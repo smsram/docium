@@ -554,6 +554,7 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
     case 'arrange_slide_elements':
     case 'decorate_slide':
     case 'set_slide_transition':
+    case 'analyze_slide_transitions':
     case 'set_element_animation':
     case 'insert_slide_table':
     case 'insert_slide_chart':
@@ -1873,6 +1874,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'delete_slide_element',
       'arrange_slide_elements',
       'set_slide_transition',
+      'analyze_slide_transitions',
       'set_element_animation',
       'insert_slide_table',
       'insert_slide_chart',
