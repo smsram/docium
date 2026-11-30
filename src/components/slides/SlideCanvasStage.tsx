@@ -16,9 +16,12 @@ import {
 } from '@/lib/slides/slideCatalog';
 import {
   formatSlideListContent,
+  getClipShapeStyle,
   getElementBoxStyle,
+  SlideCardVisual,
   SlideChartVisual,
   SlideEquationVisual,
+  SlideMediaVisual,
   SlideShapeSvg,
 } from './SlideElementView';
 import type { ArrangeMode } from './PresentationRibbon';
@@ -47,6 +50,7 @@ interface SlideCanvasStageProps {
   editingElementId: string | null;
   zoomLevel: number;
   showGridlines: boolean;
+  showAnimationBadges?: boolean;
   previewTick: number;
   previewMode: 'none' | 'transition' | 'animations';
   onSelectElement: (id: string | null) => void;
@@ -64,6 +68,8 @@ interface SlideCanvasStageProps {
   onOpenAnimationTab: () => void;
   onOpenLinkModal: () => void;
   onInsertTextBoxAt: (x: number, y: number) => void;
+  onEditFooter?: () => void;
+  onClearFooter?: () => void;
 }
 
 export function SlideCanvasStage({
@@ -73,6 +79,7 @@ export function SlideCanvasStage({
   editingElementId,
   zoomLevel,
   showGridlines,
+  showAnimationBadges = false,
   previewTick,
   previewMode,
   onSelectElement,
@@ -90,6 +97,8 @@ export function SlideCanvasStage({
   onOpenAnimationTab,
   onOpenLinkModal,
   onInsertTextBoxAt,
+  onEditFooter,
+  onClearFooter,
 }: SlideCanvasStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [snapGuides, setSnapGuides] = useState<{ v?: boolean; h?: boolean }>({});
@@ -141,8 +150,8 @@ export function SlideCanvasStage({
         pushed = true;
         onBeforeDragOrResize();
       }
-      let nextX = Math.max(-10, Math.min(96, Math.round((origX + dxPct) * 10) / 10));
-      let nextY = Math.max(-10, Math.min(96, Math.round((origY + dyPct) * 10) / 10));
+      let nextX = Math.max(-65, Math.min(140, Math.round((origX + dxPct) * 10) / 10));
+      let nextY = Math.max(-65, Math.min(140, Math.round((origY + dyPct) * 10) / 10));
       const centerX = nextX + el.width / 2;
       const centerY = nextY + el.height / 2;
       const vSnap = Math.abs(centerX - 50) < 1.5;
@@ -221,7 +230,7 @@ export function SlideCanvasStage({
 
   return (
     <div
-      className="flex-1 overflow-auto bg-[var(--background)] p-6 sm:p-10 flex items-center justify-center relative"
+      className="flex-1 overflow-auto bg-[var(--background)] p-6 sm:p-10 flex relative"
       onMouseDown={() => {
         onSelectElement(null);
         onStopEditElement();
@@ -242,9 +251,9 @@ export function SlideCanvasStage({
           background: bg,
           ['--ppt-trans-dur' as any]: `${slide.transition?.durationMs ?? 500}ms`,
         }}
-        className={`relative ${aspectClass} shrink-0 rounded-xl border border-[var(--border)] shadow-2xl overflow-hidden select-none ${stageTransClass}`}
+        className={`relative m-auto ${aspectClass} shrink-0 rounded-xl border border-[var(--border)] shadow-2xl overflow-hidden select-none ${stageTransClass}`}
       >
-        {/* Optional Slide Background Picture Layer */}
+        {/* Optional Slide Background Picture Layer + Smart Scrim */}
         {slide.bgImage && (
           <>
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -263,7 +272,19 @@ export function SlideCanvasStage({
                 className="pointer-events-none absolute inset-0 z-0"
               />
             )}
+            {slide.bgOverlayGradient && (
+              <div
+                style={{ background: slide.bgOverlayGradient }}
+                className="pointer-events-none absolute inset-0 z-0"
+              />
+            )}
           </>
+        )}
+        {!slide.bgImage && slide.bgOverlayGradient && (
+          <div
+            style={{ background: slide.bgOverlayGradient }}
+            className="pointer-events-none absolute inset-0 z-0"
+          />
         )}
 
         {/* Optional Alignment Grid Overlay */}
@@ -324,7 +345,13 @@ export function SlideCanvasStage({
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  if (el.type !== 'image' && el.type !== 'chart' && el.type !== 'table') {
+                  if (
+                    el.type !== 'image' &&
+                    el.type !== 'chart' &&
+                    el.type !== 'table' &&
+                    el.type !== 'video' &&
+                    el.type !== 'audio'
+                  ) {
                     onStartEditElement(el.id);
                   }
                 }}
@@ -350,11 +377,15 @@ export function SlideCanvasStage({
                     : 'hover:ring-1 hover:ring-[var(--primary)]/45'
                 } ${isEditing ? 'cursor-text' : 'cursor-move'}`}
               >
-                {/* Animation Order Badge */}
-                {el.animation && (
+                {/* MS PowerPoint Animation Order Tag — shown ONLY on Animations tab or when Animation Pane is open */}
+                {showAnimationBadges && el.animation && (
                   <span
                     title={`Animation #${el.animation.order}: ${el.animation.effect}`}
-                    className="pointer-events-none absolute -top-2.5 -left-2.5 z-30 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white shadow-sm"
+                    className={`pointer-events-none absolute -top-2 -left-2 z-30 flex h-4 min-w-[18px] items-center justify-center rounded-[4px] px-1 text-[10px] font-bold shadow-xs transition-colors ${
+                      isSelected
+                        ? 'bg-amber-500 text-white ring-1 ring-amber-200'
+                        : 'bg-slate-700/90 text-white/95 border border-white/25'
+                    }`}
                   >
                     {el.animation.order}
                   </span>
@@ -402,59 +433,142 @@ export function SlideCanvasStage({
                     )}
                   </div>
                 ) : el.type === 'image' ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img
-                    src={el.content}
-                    alt={el.imageAlt || 'Slide media'}
+                  <div
                     style={{
-                      borderRadius: el.borderRadius ? `${el.borderRadius}px` : undefined,
-                      objectFit: el.imageFit || 'contain',
+                      ...getClipShapeStyle(el.clipShape, el.borderRadius),
+                      boxShadow: el.shadow === 'lg' ? '0 14px 32px rgba(0,0,0,0.22)' : el.shadow === 'md' ? '0 6px 18px rgba(0,0,0,0.14)' : undefined,
                     }}
-                    className="w-full h-full pointer-events-none"
-                  />
-                ) : el.type === 'table' && el.tableData ? (
-                  <table
-                    onMouseDown={(e) => e.stopPropagation()}
-                    className="w-full h-full border-collapse text-xs bg-white text-[#171C19] rounded overflow-hidden shadow-xs"
+                    className="w-full h-full overflow-hidden"
                   >
-                    <tbody>
-                      {el.tableData.rows.map((row, rIdx) => (
-                        <tr key={rIdx}>
-                          {row.map((cell, cIdx) => {
-                            const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
-                            return (
-                              <td
-                                key={cIdx}
-                                style={{
-                                  backgroundColor: isHdr
-                                    ? el.tableData?.accentColor || theme.accentColor
-                                    : rIdx % 2 === 1
-                                    ? '#F8FAF8'
-                                    : '#FFFFFF',
-                                  color: isHdr ? '#FFFFFF' : '#171C19',
-                                }}
-                                className="border border-slate-300 p-0.5"
-                              >
-                                <input
-                                  value={cell}
-                                  onChange={(e) => {
-                                    const nextRows = el.tableData!.rows.map((r, ri) =>
-                                      ri === rIdx ? r.map((v, ci) => (ci === cIdx ? e.target.value : v)) : r
-                                    );
-                                    onUpdateElement(el.id, { tableData: { ...el.tableData!, rows: nextRows } });
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={el.content}
+                      alt={el.imageAlt || 'Slide media'}
+                      style={{
+                        objectFit: el.imageFit || 'cover',
+                        objectPosition: `${el.imageOffsetX ?? 50}% ${el.imageOffsetY ?? 50}%`,
+                        transform: el.imageZoom && el.imageZoom !== 1 ? `scale(${el.imageZoom})` : undefined,
+                      }}
+                      className="w-full h-full pointer-events-none"
+                    />
+                  </div>
+                ) : el.type === 'video' || el.type === 'audio' ? (
+                  <SlideMediaVisual el={el} theme={theme} mode="editor" />
+                ) : el.type === 'card' ? (
+                  isEditing ? (
+                    <textarea
+                      autoFocus
+                      value={
+                        el.cardData
+                          ? [el.cardData.value, el.cardData.title, el.cardData.body].filter(Boolean).join('\n')
+                          : el.content
+                      }
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const lines = raw.split('\n');
+                        const prev = el.cardData || {};
+                        if (prev.value) {
+                          onUpdateElement(el.id, {
+                            content: raw,
+                            cardData: {
+                              ...prev,
+                              value: lines[0] ?? '',
+                              title: lines[1] ?? '',
+                              body: lines.slice(2).join('\n'),
+                            },
+                          });
+                        } else {
+                          onUpdateElement(el.id, {
+                            content: raw,
+                            cardData: {
+                              ...prev,
+                              title: lines[0] ?? '',
+                              body: lines.slice(1).join('\n'),
+                            },
+                          });
+                        }
+                      }}
+                      onBlur={onStopEditElement}
+                      style={{
+                        background: el.bgColor || theme.surfaceBg,
+                        color: el.color || theme.titleColor,
+                        borderRadius: `${el.borderRadius ?? 14}px`,
+                        borderColor: el.borderColor || theme.surfaceBorder,
+                        borderWidth: '1px',
+                      }}
+                      className="w-full h-full p-3 text-xs outline-none resize-none select-text overflow-auto"
+                    />
+                  ) : (
+                    <SlideCardVisual el={el} theme={theme} />
+                  )
+                ) : el.type === 'table' && el.tableData ? (
+                  <div
+                    style={{
+                      borderColor: el.tableData.borderColor || theme.tableBorder,
+                      borderRadius: `${el.borderRadius ?? 10}px`,
+                    }}
+                    className="w-full h-full border overflow-hidden shadow-sm"
+                  >
+                    <table
+                      onMouseDown={(e) => e.stopPropagation()}
+                      style={{
+                        backgroundColor: el.tableData.rowBg || theme.tableRowBg,
+                        color: el.tableData.textColor || theme.tableText,
+                      }}
+                      className="w-full h-full border-collapse text-xs"
+                    >
+                      <tbody>
+                        {el.tableData.rows.map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {row.map((cell, cIdx) => {
+                              const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
+                              const hdrBg = el.tableData?.accentColor || theme.tableHeaderBg;
+                              const hdrText = el.tableData?.headerTextColor || theme.tableHeaderText;
+                              const rowFill = rIdx % 2 === 1
+                                ? el.tableData?.altRowBg || theme.tableRowAltBg
+                                : el.tableData?.rowBg || theme.tableRowBg;
+                              const cellText = isHdr ? hdrText : el.tableData?.textColor || theme.tableText;
+                              return (
+                                <td
+                                  key={cIdx}
+                                  style={{
+                                    backgroundColor: isHdr ? hdrBg : rowFill,
+                                    color: cellText,
+                                    borderColor: el.tableData?.borderColor || theme.tableBorder,
                                   }}
-                                  className={`w-full bg-transparent px-1.5 py-0.5 text-[11px] outline-none ${isHdr ? 'font-bold text-white' : ''}`}
-                                />
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                                  className="border p-1"
+                                >
+                                  <input
+                                    value={cell}
+                                    onChange={(e) => {
+                                      const nextRows = el.tableData!.rows.map((r, ri) =>
+                                        ri === rIdx ? r.map((v, ci) => (ci === cIdx ? e.target.value : v)) : r
+                                      );
+                                      onUpdateElement(el.id, { tableData: { ...el.tableData!, rows: nextRows } });
+                                    }}
+                                    style={{ color: cellText }}
+                                    className={`w-full bg-transparent px-1.5 py-0.5 text-[11.5px] outline-none ${isHdr ? 'font-bold' : ''}`}
+                                  />
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 ) : el.type === 'chart' && el.chartData ? (
-                  <div className="w-full h-full bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
-                    <SlideChartVisual chart={el.chartData} />
+                  <div
+                    style={{
+                      background: el.chartData.bgColor || el.bgColor || theme.chartBg,
+                      borderColor: el.borderColor || theme.surfaceBorder,
+                      borderRadius: `${el.borderRadius ?? 12}px`,
+                      backdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
+                    }}
+                    className="w-full h-full border shadow-sm overflow-hidden"
+                  >
+                    <SlideChartVisual chart={el.chartData} theme={theme} />
                   </div>
                 ) : isEditing ? (
                   <textarea
@@ -523,10 +637,29 @@ export function SlideCanvasStage({
 
         {slide.footerText && (
           <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditFooter?.();
+            }}
             style={{ color: doc.slideNumberConfig?.color || theme.mutedColor }}
-            className="pointer-events-none absolute bottom-2 left-3.5 text-[10px] opacity-85 truncate max-w-[55%]"
+            title="Click to edit footer or × to remove"
+            className="group/ftr absolute bottom-2.5 left-5 z-20 inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-[10px] opacity-85 hover:opacity-100 hover:bg-black/15 cursor-pointer max-w-[55%] transition-colors"
           >
-            {slide.footerText}
+            <span className="truncate">{slide.footerText}</span>
+            {onClearFooter && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearFooter();
+                }}
+                title="Remove footer"
+                className="opacity-0 group-hover/ftr:opacity-100 rounded-full p-0.5 hover:bg-black/25 transition-opacity cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
           </div>
         )}
 
@@ -603,6 +736,251 @@ export function SlideCanvasStage({
   );
 }
 
+// Live Scaled Full-Slide Miniature Preview (Left Filmstrip & Slide Sorter)
+export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
+  doc,
+  slide,
+  slideIndex,
+}: {
+  doc: PresentationItem;
+  slide: SlidePage;
+  slideIndex: number;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canonicalW = doc.aspectRatio === '4:3' ? 800 : 960;
+  const canonicalH = doc.aspectRatio === '4:3' ? 600 : doc.aspectRatio === '16:10' ? 600 : 540;
+  const [scale, setScale] = useState(176 / canonicalW);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 10) setScale(w / canonicalW);
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [canonicalW]);
+
+  const theme = getThemeDefinition(slide.theme || doc.theme);
+  const bg = slide.bgGradient || slide.bgColor || theme.bgGradient || theme.bgColor;
+  const aspectClass =
+    doc.aspectRatio === '4:3' ? 'aspect-[4/3]' : doc.aspectRatio === '16:10' ? 'aspect-[16/10]' : 'aspect-video';
+  const showSlideNum = shouldShowSlideNumber(doc, slide, slideIndex);
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ background: bg }}
+      className={`relative w-full ${aspectClass} overflow-hidden select-none pointer-events-none`}
+    >
+      <div
+        style={{
+          width: `${canonicalW}px`,
+          height: `${canonicalH}px`,
+          transform: `scale(${scale})`,
+          transformOrigin: 'top left',
+          background: bg,
+        }}
+        className="relative overflow-hidden"
+      >
+        {slide.bgImage && (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={slide.bgImage}
+              alt=""
+              style={{ objectFit: slide.bgImageFit || 'cover', opacity: slide.bgImageOpacity ?? 1 }}
+              className="absolute inset-0 w-full h-full z-0"
+            />
+            {slide.bgOverlayColor && (
+              <div style={{ backgroundColor: slide.bgOverlayColor }} className="absolute inset-0 z-0" />
+            )}
+            {slide.bgOverlayGradient && (
+              <div style={{ background: slide.bgOverlayGradient }} className="absolute inset-0 z-0" />
+            )}
+          </>
+        )}
+        {!slide.bgImage && slide.bgOverlayGradient && (
+          <div style={{ background: slide.bgOverlayGradient }} className="absolute inset-0 z-0" />
+        )}
+
+        {slide.elements
+          .filter((el) => !el.hidden)
+          .map((el) => {
+            const boxStyle = getElementBoxStyle(el, theme);
+            const vAlignClass =
+              el.verticalAlign === 'middle'
+                ? 'justify-center'
+                : el.verticalAlign === 'bottom'
+                ? 'justify-end'
+                : 'justify-start';
+            return (
+              <div
+                key={el.id}
+                style={{
+                  position: 'absolute',
+                  left: `${el.x}%`,
+                  top: `${el.y}%`,
+                  width: `${el.width}%`,
+                  height: `${el.height}%`,
+                  zIndex: el.zIndex ?? 2,
+                  transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                }}
+              >
+                {el.type === 'shape' ? (
+                  <div className="relative w-full h-full flex items-center justify-center">
+                    <SlideShapeSvg
+                      kind={el.shapeKind}
+                      fill={el.bgColor || theme.accentColor}
+                      stroke={el.borderColor}
+                      strokeWidth={el.borderWidth}
+                    />
+                    {el.content && (
+                      <div
+                        style={{
+                          color: el.color || '#FFFFFF',
+                          fontSize: `${el.fontSize || 15}px`,
+                          fontFamily: boxStyle.fontFamily,
+                          fontWeight: boxStyle.fontWeight,
+                          textAlign: el.textAlign || 'center',
+                        }}
+                        className="absolute inset-2 flex items-center justify-center whitespace-pre-wrap leading-snug"
+                      >
+                        {el.content}
+                      </div>
+                    )}
+                  </div>
+                ) : el.type === 'image' ? (
+                  <div
+                    style={getClipShapeStyle(el.clipShape, el.borderRadius)}
+                    className="w-full h-full overflow-hidden"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={el.content}
+                      alt={el.imageAlt || ''}
+                      style={{
+                        objectFit: el.imageFit || 'cover',
+                        objectPosition: `${el.imageOffsetX ?? 50}% ${el.imageOffsetY ?? 50}%`,
+                        transform: el.imageZoom && el.imageZoom !== 1 ? `scale(${el.imageZoom})` : undefined,
+                      }}
+                      className="w-full h-full"
+                    />
+                  </div>
+                ) : el.type === 'video' || el.type === 'audio' ? (
+                  <SlideMediaVisual el={el} theme={theme} mode="thumbnail" />
+                ) : el.type === 'card' ? (
+                  <SlideCardVisual el={el} theme={theme} />
+                ) : el.type === 'table' && el.tableData ? (
+                  <div
+                    style={{
+                      borderColor: el.tableData.borderColor || theme.tableBorder,
+                      borderRadius: `${el.borderRadius ?? 10}px`,
+                    }}
+                    className="w-full h-full border overflow-hidden"
+                  >
+                    <table
+                      style={{
+                        backgroundColor: el.tableData.rowBg || theme.tableRowBg,
+                        color: el.tableData.textColor || theme.tableText,
+                      }}
+                      className="w-full h-full border-collapse text-xs"
+                    >
+                      <tbody>
+                        {el.tableData.rows.slice(0, 6).map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {row.map((cell, cIdx) => {
+                              const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
+                              return (
+                                <td
+                                  key={cIdx}
+                                  style={{
+                                    backgroundColor: isHdr
+                                      ? el.tableData?.accentColor || theme.tableHeaderBg
+                                      : rIdx % 2 === 1
+                                      ? el.tableData?.altRowBg || theme.tableRowAltBg
+                                      : el.tableData?.rowBg || theme.tableRowBg,
+                                    color: isHdr
+                                      ? el.tableData?.headerTextColor || theme.tableHeaderText
+                                      : el.tableData?.textColor || theme.tableText,
+                                    borderColor: el.tableData?.borderColor || theme.tableBorder,
+                                  }}
+                                  className={`border px-1.5 py-1 truncate ${isHdr ? 'font-bold' : ''}`}
+                                >
+                                  {cell}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : el.type === 'chart' && el.chartData ? (
+                  <div
+                    style={{
+                      background: el.chartData.bgColor || el.bgColor || theme.chartBg,
+                      borderColor: el.borderColor || theme.surfaceBorder,
+                      borderRadius: `${el.borderRadius ?? 12}px`,
+                    }}
+                    className="w-full h-full border overflow-hidden"
+                  >
+                    <SlideChartVisual chart={el.chartData} theme={theme} />
+                  </div>
+                ) : el.type === 'equation' ? (
+                  <SlideEquationVisual
+                    latex={el.content}
+                    color={boxStyle.color as string}
+                    fontSize={el.fontSize || 26}
+                  />
+                ) : (
+                  <div
+                    style={boxStyle}
+                    className={`w-full h-full flex flex-col ${vAlignClass} px-2.5 py-1.5 whitespace-pre-wrap overflow-hidden`}
+                  >
+                    {el.type === 'code' ? (
+                      <pre className="w-full h-full rounded-lg bg-[#111827] text-emerald-300 font-mono text-xs p-2.5 overflow-hidden">
+                        {el.content}
+                      </pre>
+                    ) : (
+                      formatSlideListContent(el.content, el.listType)
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+        {slide.footerText && (
+          <div
+            style={{ color: doc.slideNumberConfig?.color || theme.mutedColor }}
+            className="absolute bottom-2.5 left-5 z-20 text-[10px] opacity-85 truncate max-w-[55%]"
+          >
+            {slide.footerText}
+          </div>
+        )}
+
+        {showSlideNum && (
+          <div
+            style={{
+              color: doc.slideNumberConfig?.color || theme.mutedColor,
+              fontSize: `${doc.slideNumberConfig?.fontSize || 11}px`,
+            }}
+            className="absolute bottom-2 right-3.5 z-20 font-mono"
+          >
+            {formatSlideNumberLabel(doc, slideIndex)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
 // Slide Sorter View (MS PowerPoint Grid View)
 export function SlideSorterGrid({
   doc,
@@ -625,8 +1003,6 @@ export function SlideSorterGrid({
     <div className="flex-1 overflow-y-auto p-6 bg-[var(--background)]">
       <div className="max-w-6xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {doc.slides.map((s, idx) => {
-          const theme = getThemeDefinition(s.theme || doc.theme);
-          const bg = s.bgGradient || s.bgColor || theme.bgGradient || theme.bgColor;
           const isCur = idx === activeSlideIndex;
           return (
             <div
@@ -637,12 +1013,10 @@ export function SlideSorterGrid({
                 isCur ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]/25' : 'border-[var(--border)] hover:border-[var(--primary)]/60'
               }`}
             >
-              <div style={{ background: bg }} className="relative aspect-video rounded-lg border border-[var(--border-subtle)] overflow-hidden p-3 flex flex-col justify-center">
-                <div style={{ color: theme.titleColor }} className="text-xs font-bold truncate text-center">
-                  {s.elements.find((e) => e.type === 'title')?.content || s.title}
-                </div>
+              <div className="relative rounded-lg border border-[var(--border-subtle)] overflow-hidden">
+                <SlideThumbnailPreview doc={doc} slide={s} slideIndex={idx} />
                 {s.hidden && (
-                  <span className="absolute right-1.5 top-1.5 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                  <span className="absolute right-1.5 top-1.5 z-20 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
                     Hidden
                   </span>
                 )}
@@ -890,6 +1264,110 @@ export function FormatObjectSidebar({
                 </button>
               ))}
             </div>
+          </label>
+
+          {element.type === 'image' && (
+            <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Image Mask & Crop</div>
+              <label className="block space-y-1">
+                <span className="text-[10px] text-[var(--text-muted)]">Shape Mask</span>
+                <select
+                  value={element.clipShape || 'none'}
+                  onChange={(e) => onUpdate({ clipShape: e.target.value as SlideElement['clipShape'] })}
+                  className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 outline-none"
+                >
+                  <option value="none">None (Rectangle)</option>
+                  <option value="rounded">Rounded Card</option>
+                  <option value="circle">Circle / Ellipse</option>
+                  <option value="pill">Pill / Capsule</option>
+                  <option value="arch">Arch Frame</option>
+                  <option value="hexagon">Hexagon</option>
+                  <option value="diamond">Diamond</option>
+                  <option value="slant_right">Slant Right</option>
+                  <option value="slant_left">Slant Left</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+                  <span>Photo Zoom</span>
+                  <span className="font-mono">{Math.round((element.imageZoom ?? 1) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={100}
+                  max={220}
+                  value={Math.round((element.imageZoom ?? 1) * 100)}
+                  onChange={(e) => onUpdate({ imageZoom: Number(e.target.value) / 100 })}
+                  className="w-full accent-[var(--primary)]"
+                />
+              </label>
+            </div>
+          )}
+
+          {(element.type === 'video' || element.type === 'audio') && element.mediaData && (
+            <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Media Playback</div>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(element.mediaData.autoplay)}
+                  onChange={(e) => onUpdate({ mediaData: { ...element.mediaData!, autoplay: e.target.checked } })}
+                  className="accent-[var(--primary)]"
+                />
+                <span>Start Automatically in Show</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(element.mediaData.loop)}
+                  onChange={(e) => onUpdate({ mediaData: { ...element.mediaData!, loop: e.target.checked } })}
+                  className="accent-[var(--primary)]"
+                />
+                <span>Loop until Stopped</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(element.mediaData.muted)}
+                  onChange={(e) => onUpdate({ mediaData: { ...element.mediaData!, muted: e.target.checked } })}
+                  className="accent-[var(--primary)]"
+                />
+                <span>Mute Audio</span>
+              </label>
+              {element.type === 'audio' && (
+                <>
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(element.mediaData.playAcrossSlides)}
+                      onChange={(e) => onUpdate({ mediaData: { ...element.mediaData!, playAcrossSlides: e.target.checked } })}
+                      className="accent-[var(--primary)]"
+                    />
+                    <span>Play Across Slides</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(element.mediaData.hideDuringShow)}
+                      onChange={(e) => onUpdate({ mediaData: { ...element.mediaData!, hideDuringShow: e.target.checked } })}
+                      className="accent-[var(--primary)]"
+                    />
+                    <span>Hide During Show</span>
+                  </label>
+                </>
+              )}
+            </div>
+          )}
+
+          <label className="block space-y-1 pt-2 border-t border-[var(--border)]">
+            <span className="text-[10px] text-[var(--text-muted)]">Morph Pairing ID (Optional)</span>
+            <input
+              type="text"
+              value={element.morphId || ''}
+              placeholder="e.g. hero-wheel"
+              onChange={(e) => onUpdate({ morphId: e.target.value.trim() || undefined })}
+              className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 font-mono text-[11px] outline-none"
+            />
           </label>
         </div>
       )}

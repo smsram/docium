@@ -19,7 +19,7 @@ import {
 
 export default function SheetsPage() {
   const router = useRouter();
-  const { sheets, createDocument, toggleStar, deleteDocument } = useWorkspaceStore();
+  const { sheets, createDocument, createFromTemplate, toggleStar, deleteDocument } = useWorkspaceStore();
   const [search, setSearch] = useState('');
 
   const activeSheets = normalizeWorkspaceItems(sheets, 'sheet').filter((s) => {
@@ -29,13 +29,13 @@ export default function SheetsPage() {
   });
 
   const templates = [
-    { title: 'SaaS ARR & Financial Model', desc: 'Pre-configured revenue & margin matrix' },
-    { title: 'Engineering Sprint Tracker', desc: 'Velocity, bug burndown & estimates' },
-    { title: 'Operational Budget Forecast', desc: 'Departmental payroll and OpEx allocation' },
+    { templateId: 'tpl-sheet-saas-financial', title: 'SaaS ARR & Financial Model', desc: 'Multi-tab revenue & margin matrix' },
+    { templateId: 'tpl-sheet-sprint', title: 'Engineering Sprint Tracker', desc: 'Story points & completion velocity' },
+    { templateId: 'tpl-sheet-runway', title: 'Startup Cash Flow & Runway', desc: 'Burn rate & treasury projections' },
   ];
 
   return (
-    <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
+    <div className="docium-page-enter p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
         <div>
@@ -67,10 +67,10 @@ export default function SheetsPage() {
             <div
               key={idx}
               onClick={() => {
-                const id = createDocument('sheet', tpl.title);
+                const id = createFromTemplate(tpl.templateId);
                 router.push(`/workspace/${id}`);
               }}
-              className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--secondary)] hover:bg-[var(--accent)] cursor-pointer transition-all shadow-2xs group"
+              className="docium-card-hover flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--secondary)] hover:bg-[var(--accent)] cursor-pointer shadow-2xs group"
             >
               <div className="flex items-center gap-3">
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--primary-light)] text-[var(--secondary)]">

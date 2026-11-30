@@ -314,7 +314,8 @@ export function WorkspaceAI({
     }
   };
 
-  // Automatically trigger live AI generation when workspace was created with an initialPrompt from home
+  // Hand off initial prompt & attached files from Home directly into the chat composer input
+  // (never dumping the prompt onto the document/slide canvas or throwing auto-send errors).
   useEffect(() => {
     if (!workspaceId || !activeConversation?.id) return;
     if (triggeredInitialPromptRef.current === workspaceId) return;
@@ -325,41 +326,52 @@ export function WorkspaceAI({
       storeState.sheets.find((s) => s.id === workspaceId) ||
       storeState.slides.find((sl) => sl.id === workspaceId);
 
-    const pendingPrompt = currentItem?.initialPrompt?.trim();
-    if (!pendingPrompt) return;
+    const pendingPrompt = currentItem?.initialPrompt?.trim() || '';
+    const preAttachedSources = storeState.getDocumentSources(workspaceId) || [];
+    const fallbackAttached = currentItem?.attachedSources || [];
+    const initialSources = preAttachedSources.length > 0 ? preAttachedSources : fallbackAttached;
+
+    if (!pendingPrompt && initialSources.length === 0) return;
     if (activeConversation.messages && activeConversation.messages.length > 0) return;
 
     triggeredInitialPromptRef.current = workspaceId;
 
-    // Clear initialPrompt from store across all formats so refreshing does not re-run it
-    if (documentFormat === 'doc') {
-      storeState.updateDocument(workspaceId, { initialPrompt: undefined });
-    } else if (documentFormat === 'sheet') {
-      storeState.updateSpreadsheet(workspaceId, { initialPrompt: undefined });
-    } else if (documentFormat === 'slide') {
-      storeState.updateSlide(workspaceId, { initialPrompt: undefined });
+    // Clear initialPrompt from store across all formats so refreshing does not re-populate it
+    if (pendingPrompt) {
+      if (documentFormat === 'doc') {
+        storeState.updateDocument(workspaceId, { initialPrompt: undefined });
+      } else if (documentFormat === 'sheet') {
+        storeState.updateSpreadsheet(workspaceId, { initialPrompt: undefined });
+      } else if (documentFormat === 'slide') {
+        storeState.updateSlide(workspaceId, { initialPrompt: undefined });
+      }
+      setInput(pendingPrompt);
     }
 
-    // Ensure AI panel is docked and visible while it works
+    if (initialSources.length > 0) {
+      const seen = new Set<string>();
+      const mappedAttachments: ComposerAttachmentItem[] = [];
+      for (const s of initialSources) {
+        if (!s || !s.id || seen.has(s.id)) continue;
+        seen.add(s.id);
+        mappedAttachments.push({
+          id: s.id,
+          name: s.title || 'Attached file',
+          size: s.fileSize || '',
+          type: s.type || 'txt',
+          url: s.sourceUrl,
+        });
+      }
+      if (mappedAttachments.length > 0) {
+        setComposerAttachments((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          return [...prev, ...mappedAttachments.filter((a) => !existingIds.has(a.id))];
+        });
+      }
+    }
+
+    // Ensure AI panel is docked and ready so the user immediately sees their prompt & attachments in chat
     storeState.updateAiPanelState(workspaceId, { mode: 'docked' });
-
-    let cancelled = false;
-    const startLiveWork = async () => {
-      if (documentFormat === 'doc') {
-        await editorRegistry.waitForEditor(workspaceId, 2000);
-      }
-      if (!cancelled) {
-        void handleSendMessage(pendingPrompt);
-      }
-    };
-
-    const timer = setTimeout(startLiveWork, 90);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-    // Intentionally scoped to workspaceId + activeConversation.id so clearing initialPrompt
-    // inside the effect never triggers cleanup to cancel the pending prompt dispatch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, activeConversation?.id]);
 

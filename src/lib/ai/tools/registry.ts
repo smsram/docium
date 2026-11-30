@@ -163,10 +163,13 @@ export async function executeTool(
       ? timeoutMs
       : toolName === 'inspect_source_image' ||
         toolName === 'inspect_active_slide' ||
+        toolName === 'compose_slide' ||
+        toolName === 'compose_animated_sequence' ||
         toolName === 'generate_image' ||
         toolName === 'web_search' ||
         toolName === 'search_web_images' ||
         toolName === 'insert_slide_image' ||
+        toolName === 'insert_slide_media' ||
         toolName === 'set_slide_background' ||
         toolName === 'add_slide' ||
         toolName === 'inspect_source_styles'

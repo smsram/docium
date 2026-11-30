@@ -894,6 +894,10 @@ body {
    Presentation Workspace — Print & MS PowerPoint Transitions / Animations
    ============================================================================ */
 
+#docium-slide-print-root {
+  display: none;
+}
+
 @media print {
   body.docium-slide-printing > *:not(#docium-slide-print-root) {
     display: none !important;
@@ -1036,6 +1040,9 @@ body {
 @keyframes pptTransCube { from { opacity: 0; transform: perspective(1200px) rotateY(65deg) scale(0.92); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg) scale(1); } }
 @keyframes pptTransZoom { from { opacity: 0; transform: scale(0.75); } to { opacity: 1; transform: scale(1); } }
 @keyframes pptTransMorph { from { opacity: 0.4; filter: blur(4px); transform: scale(0.97); } to { opacity: 1; filter: blur(0); transform: scale(1); } }
+@keyframes pptTransCircularReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.7; } to { clip-path: circle(145% at 50% 50%); opacity: 1; } }
+@keyframes pptTransCurtain { 0% { clip-path: inset(0 50% 0 50%); opacity: 0.4; transform: scale(1.03); } 100% { clip-path: inset(0 0 0 0); opacity: 1; transform: scale(1); } }
+@keyframes pptTransDoor { 0% { opacity: 0; transform: perspective(1400px) rotateY(-68deg) scale(0.92); transform-origin: left center; } 100% { opacity: 1; transform: perspective(1400px) rotateY(0deg) scale(1); transform-origin: left center; } }
 
 .ppt-trans-cut { animation: pptAppear 120ms steps(1, end) both; }
 .ppt-trans-fade, .ppt-trans-dissolve { animation: pptFade var(--ppt-trans-dur, 500ms) ease-out both; }
@@ -1050,6 +1057,27 @@ body {
 .ppt-trans-cube { animation: pptTransCube var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
 .ppt-trans-zoom { animation: pptTransZoom var(--ppt-trans-dur, 600ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
 .ppt-trans-morph { animation: pptTransMorph var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ppt-trans-circular_reveal { animation: pptTransCircularReveal var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ppt-trans-curtain { animation: pptTransCurtain var(--ppt-trans-dur, 850ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ppt-trans-door { animation: pptTransDoor var(--ppt-trans-dur, 800ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Smooth Main-Page Micro-Animations (Home, Library, Templates, Trash) */
+@keyframes dociumPageEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.docium-page-enter {
+  animation: dociumPageEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.docium-card-hover {
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, box-shadow 170ms ease, background-color 150ms ease;
+}
+
+.docium-card-hover:hover {
+  transform: translateY(-2px);
+}
 
   .docium-animate-ai-enter,
   .docium-animate-insert,
@@ -1064,6 +1092,10 @@ body {
    Presentation Workspace — Print & MS PowerPoint Transitions / Animations
    ============================================================================ */
 
+#docium-slide-print-root {
+  display: none;
+}
+
 @media print {
   body.docium-slide-printing > *:not(#docium-slide-print-root) {
     display: none !important;
@@ -1206,6 +1238,9 @@ body {
 @keyframes pptTransCube { from { opacity: 0; transform: perspective(1200px) rotateY(65deg) scale(0.92); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg) scale(1); } }
 @keyframes pptTransZoom { from { opacity: 0; transform: scale(0.75); } to { opacity: 1; transform: scale(1); } }
 @keyframes pptTransMorph { from { opacity: 0.4; filter: blur(4px); transform: scale(0.97); } to { opacity: 1; filter: blur(0); transform: scale(1); } }
+@keyframes pptTransCircularReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.7; } to { clip-path: circle(145% at 50% 50%); opacity: 1; } }
+@keyframes pptTransCurtain { 0% { clip-path: inset(0 50% 0 50%); opacity: 0.4; transform: scale(1.03); } 100% { clip-path: inset(0 0 0 0); opacity: 1; transform: scale(1); } }
+@keyframes pptTransDoor { 0% { opacity: 0; transform: perspective(1400px) rotateY(-68deg) scale(0.92); transform-origin: left center; } 100% { opacity: 1; transform: perspective(1400px) rotateY(0deg) scale(1); transform-origin: left center; } }
 
 .ppt-trans-cut { animation: pptAppear 120ms steps(1, end) both; }
 .ppt-trans-fade, .ppt-trans-dissolve { animation: pptFade var(--ppt-trans-dur, 500ms) ease-out both; }
@@ -1220,3 +1255,24 @@ body {
 .ppt-trans-cube { animation: pptTransCube var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
 .ppt-trans-zoom { animation: pptTransZoom var(--ppt-trans-dur, 600ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
 .ppt-trans-morph { animation: pptTransMorph var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ppt-trans-circular_reveal { animation: pptTransCircularReveal var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ppt-trans-curtain { animation: pptTransCurtain var(--ppt-trans-dur, 850ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+.ppt-trans-door { animation: pptTransDoor var(--ppt-trans-dur, 800ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Smooth Main-Page Micro-Animations (Home, Library, Templates, Trash) */
+@keyframes dociumPageEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.docium-page-enter {
+  animation: dociumPageEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.docium-card-hover {
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, box-shadow 170ms ease, background-color 150ms ease;
+}
+
+.docium-card-hover:hover {
+  transform: translateY(-2px);
+}

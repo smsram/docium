@@ -30,6 +30,7 @@ import {
 } from './types';
 import { INITIAL_PROVIDER_CONFIGS, getChatVisionModels } from './ai/providers';
 import { normalizeWorkspaceItem, normalizeWorkspaceItems } from './itemNormalization';
+import { RICH_TEMPLATES } from './templatesCatalog';
 import {
   SAMPLE_DOCUMENTS,
   SAMPLE_SHEETS,
@@ -150,6 +151,7 @@ interface WorkspaceState {
 
   // Actions - Documents
   createDocument: (type: 'doc' | 'sheet' | 'slide' | 'pdf' | 'project', title?: string, templateContent?: string) => string;
+  createFromTemplate: (templateId: string) => string;
   updateDocument: (id: string, updates: Partial<DocumentItem>) => void;
   deleteDocument: (id: string, permanent?: boolean) => void;
   restoreDocument: (id: string) => void;
@@ -984,6 +986,105 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }
 
         return id;
+      },
+
+      createFromTemplate: (templateId) => {
+        const tpl = RICH_TEMPLATES.find((t) => t.id === templateId);
+        if (!tpl) {
+          return get().createDocument('doc');
+        }
+
+        const id = `${tpl.type}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const now = new Date().toISOString();
+        const base = {
+          id,
+          title: tpl.title,
+          createdAt: now,
+          updatedAt: now,
+          starred: false,
+          trashed: false,
+          owner: get().userProfile,
+          tags: tpl.tags?.length ? tpl.tags : [tpl.category, 'Template'],
+          size: tpl.type === 'slide' ? '1.2 MB' : tpl.type === 'sheet' ? '64 KB' : '24 KB',
+        };
+
+        if (tpl.type === 'doc') {
+          const docContent = tpl.content || '<p></p>';
+          const docWordCount = docContent.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
+          const newDoc: DocumentItem = {
+            ...base,
+            type: 'doc',
+            content: docContent,
+            wordCount: docWordCount,
+            readingTime: Math.max(1, Math.ceil(docWordCount / 200)),
+            pageSize: 'A4',
+            orientation: 'portrait',
+            margins: 'normal',
+            showPageNumbers: false,
+          };
+          set((state) => ({ documents: [newDoc, ...state.documents] }));
+          return id;
+        }
+
+        if (tpl.type === 'sheet') {
+          const sheetPreset = tpl.buildSheetData?.();
+          const newSheet: SpreadsheetItem = {
+            ...base,
+            type: 'sheet',
+            activeSheetId: sheetPreset?.activeSheetId || 's1',
+            sheets: sheetPreset?.sheets?.length
+              ? sheetPreset.sheets
+              : [
+                  {
+                    id: 's1',
+                    name: 'Sheet 1',
+                    rowCount: 100,
+                    colCount: 26,
+                    gridlinesVisible: true,
+                    headingsVisible: true,
+                    cells: {},
+                  },
+                ],
+          };
+          set((state) => ({ sheets: [newSheet, ...state.sheets] }));
+          return id;
+        }
+
+        if (tpl.type === 'slide') {
+          const deckPreset = tpl.buildSlideDeck?.();
+          const newSlide: PresentationItem = {
+            ...base,
+            type: 'slide',
+            aspectRatio: deckPreset?.aspectRatio || '16:9',
+            theme: deckPreset?.theme || 'docium_emerald',
+            slides: deckPreset?.slides?.length
+              ? deckPreset.slides
+              : [
+                  {
+                    id: `sp-${Date.now()}`,
+                    title: tpl.title,
+                    elements: [
+                      {
+                        id: 'el-1',
+                        type: 'title',
+                        content: tpl.title,
+                        x: 10,
+                        y: 34,
+                        width: 80,
+                        height: 18,
+                        fontSize: 38,
+                        bold: true,
+                        color: '#1E4D3A',
+                      },
+                    ],
+                  },
+                ],
+          };
+          set((state) => ({ slides: [newSlide, ...state.slides] }));
+          return id;
+        }
+
+        return get().createDocument(tpl.type, tpl.title, tpl.content);
       },
 
       updateDocument: (id, updates) => {
@@ -2128,8 +2229,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             : determinedType === 'sheet'
             ? 'Untitled Spreadsheet'
             : 'Untitled Presentation';
-        const firstLine = trimmedPrompt ? trimmedPrompt.split('\n')[0].replace(/^[#*-]\s*/, '').trim() : '';
-        const cleanTitle = firstLine ? (firstLine.length > 55 ? firstLine.slice(0, 52) + '...' : firstLine) : defaultTitle;
+        // Never leak the raw creation prompt into the workspace title, document body, or slide canvas.
+        // The prompt is handed off directly to the AI chat composer instead.
+        const cleanTitle = defaultTitle;
 
         const inferTypeFromName = (name: string, mime?: string): ResearchSource['type'] => {
           const low = name.toLowerCase();
@@ -2147,6 +2249,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             id: `src-${Date.now()}-${i}`,
             title: a.name,
             type: inferTypeFromName(a.name, a.type),
+            fileSize: a.size,
             snippet: `Uploaded file (${a.size}) indexed as context.`,
             addedAt: now,
             status: 'indexed' as const,
@@ -2221,7 +2324,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             slides: [
               {
                 id: `sp-${Date.now()}-1`,
-                title: cleanTitle || 'Title Slide',
+                title: 'Slide 1',
                 layout: 'title',
                 theme: 'docium_emerald',
                 notes: '',
@@ -2229,7 +2332,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
                   {
                     id: `el-${Date.now()}-1`,
                     type: 'title',
-                    content: cleanTitle || 'Untitled Presentation',
+                    content: 'Click to add title',
                     x: 8,
                     y: 30,
                     width: 84,
@@ -2243,7 +2346,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
                   {
                     id: `el-${Date.now()}-2`,
                     type: 'subtitle',
-                    content: trimmedPrompt ? cleanTitle : 'Click to add subtitle',
+                    content: 'Click to add subtitle',
                     x: 12,
                     y: 55,
                     width: 76,

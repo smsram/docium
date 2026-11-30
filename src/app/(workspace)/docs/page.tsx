@@ -18,7 +18,7 @@ import {
 
 export default function DocsPage() {
   const router = useRouter();
-  const { documents, createDocument, toggleStar, deleteDocument } = useWorkspaceStore();
+  const { documents, createDocument, createFromTemplate, toggleStar, deleteDocument } = useWorkspaceStore();
   const [search, setSearch] = useState('');
   const [onlyStarred, setOnlyStarred] = useState(false);
 
@@ -30,13 +30,13 @@ export default function DocsPage() {
   });
 
   const templates = [
-    { title: 'Blank Document', desc: 'Clean A4 canvas', prompt: '' },
-    { title: 'Product Requirements (PRD)', desc: 'Stripe & Linear engineering spec', prompt: 'PRD' },
-    { title: 'Architecture RFC', desc: 'System design & data models', prompt: 'RFC' },
+    { templateId: '', title: 'Blank Document', desc: 'Clean A4 canvas' },
+    { templateId: 'tpl-doc-prd', title: 'Product Requirements (PRD)', desc: 'Modular engineering specification' },
+    { templateId: 'tpl-doc-rfc', title: 'System Architecture RFC', desc: 'Security & latency budget RFC' },
   ];
 
   return (
-    <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
+    <div className="docium-page-enter p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
         <div>
@@ -68,10 +68,10 @@ export default function DocsPage() {
             <div
               key={i}
               onClick={() => {
-                const id = createDocument('doc', tpl.title === 'Blank Document' ? 'Untitled Document' : tpl.title, '<p></p>');
+                const id = tpl.templateId ? createFromTemplate(tpl.templateId) : createDocument('doc', 'Untitled Document', '<p></p>');
                 router.push(`/workspace/${id}`);
               }}
-              className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--primary)] hover:bg-[var(--accent)] cursor-pointer transition-all shadow-2xs group"
+              className="docium-card-hover flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--primary)] hover:bg-[var(--accent)] cursor-pointer shadow-2xs group"
             >
               <div className="flex items-center gap-3">
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--primary-light)] text-[var(--primary)]">

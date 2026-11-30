@@ -82,6 +82,8 @@ import {
   Omega,
   PanelLeft,
   FolderKanban,
+  Video,
+  Volume2,
 } from 'lucide-react';
 
 export type SlideRibbonTab =
@@ -155,6 +157,8 @@ interface PresentationRibbonProps {
   onInsertImageFile: (file: File) => void;
   onOpenWorkspaceImagePicker: () => void;
   onOpenImageUrlDialog: () => void;
+  onInsertMediaFile: (kind: 'video' | 'audio', file: File) => void;
+  onOpenMediaUrlDialog: (kind: 'video' | 'audio') => void;
   onOpenTableModal: () => void;
   onOpenChartModal: (type: SlideChartData['chartType']) => void;
   onOpenEquationModal: () => void;
@@ -202,10 +206,17 @@ interface PresentationRibbonProps {
   onToggleGridlines: () => void;
   onChangeZoom: (z: number) => void;
   onToggleFocusMode: () => void;
+  activeTab?: SlideRibbonTab;
+  onActiveTabChange?: (tab: SlideRibbonTab) => void;
 }
 
 export function PresentationRibbon(props: PresentationRibbonProps) {
-  const [activeTab, setActiveTab] = useState<SlideRibbonTab>('home');
+  const [internalTab, setInternalTab] = useState<SlideRibbonTab>('home');
+  const activeTab = props.activeTab ?? internalTab;
+  const setActiveTab = (tab: SlideRibbonTab) => {
+    setInternalTab(tab);
+    props.onActiveTabChange?.(tab);
+  };
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [showTextColor, setShowTextColor] = useState(false);
   const [showFillColor, setShowFillColor] = useState(false);
@@ -216,6 +227,8 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
   const [animFilterCat, setAnimFilterCat] = useState<SlideAnimationCategory>('entrance');
   const imageInputRef = useRef<HTMLInputElement>(null);
   const bgImageInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
 
   if (props.isFocusMode) return null;
 
@@ -269,6 +282,16 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
     { id: 'pic-url', label: 'Insert from Image URL...', onClick: props.onOpenImageUrlDialog },
   ];
 
+  const videoItems: DropdownItem[] = [
+    { id: 'vid-disk', label: 'Video from Device...', sublabel: 'MP4, WebM, MOV (embedded in .pptx)', onClick: () => videoInputRef.current?.click() },
+    { id: 'vid-url', label: 'Online Video URL...', sublabel: 'YouTube, Vimeo, or direct video link', onClick: () => props.onOpenMediaUrlDialog('video') },
+  ];
+
+  const audioItems: DropdownItem[] = [
+    { id: 'aud-disk', label: 'Audio from Device...', sublabel: 'MP3, WAV, M4A, OGG (embedded in .pptx)', onClick: () => audioInputRef.current?.click() },
+    { id: 'aud-url', label: 'Audio from URL...', sublabel: 'Direct audio stream or link', onClick: () => props.onOpenMediaUrlDialog('audio') },
+  ];
+
   const chartItems: DropdownItem[] = [
     { id: 'ch-bar', label: 'Bar / Column Chart', onClick: () => props.onOpenChartModal('bar') },
     { id: 'ch-line', label: 'Line Chart', onClick: () => props.onOpenChartModal('line') },
@@ -302,6 +325,32 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
           const f = e.target.files?.[0];
           if (f) {
             props.onInsertBgImageFile(f);
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/mp4,video/webm,video/ogg,video/quicktime,video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            props.onInsertMediaFile('video', f);
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/mpeg,audio/mp3,audio/wav,audio/ogg,audio/mp4,audio/aac,audio/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            props.onInsertMediaFile('audio', f);
             e.target.value = '';
           }
         }}
@@ -766,6 +815,29 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
                 <Hash className="h-3.5 w-3.5 text-[var(--primary)]" />
                 <span>Slide Number</span>
               </button>
+              <div className="h-5 w-px bg-[var(--border)] mx-1" />
+              <Dropdown
+                items={videoItems}
+                menuWidth="w-64"
+                trigger={
+                  <div className="flex h-7 items-center gap-1.5 rounded px-2.5 hover:bg-[var(--accent)] cursor-pointer" title="Insert Video (Device or Online URL)">
+                    <Video className="h-3.5 w-3.5 text-rose-600" />
+                    <span>Video</span>
+                    <ChevronDown className="h-2.5 w-2.5 opacity-60" />
+                  </div>
+                }
+              />
+              <Dropdown
+                items={audioItems}
+                menuWidth="w-64"
+                trigger={
+                  <div className="flex h-7 items-center gap-1.5 rounded px-2.5 hover:bg-[var(--accent)] cursor-pointer" title="Insert Audio (Device or URL)">
+                    <Volume2 className="h-3.5 w-3.5 text-indigo-600" />
+                    <span>Audio</span>
+                    <ChevronDown className="h-2.5 w-2.5 opacity-60" />
+                  </div>
+                }
+              />
             </>
           )}
 

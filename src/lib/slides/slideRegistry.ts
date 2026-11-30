@@ -8,8 +8,10 @@ import {
   SlideAnimationEffect,
   SlideAspectRatio,
   SlideChartData,
+  SlideClipShape,
   SlideElement,
   SlideLayoutType,
+  SlideMediaData,
   SlideNumberConfig,
   SlidePage,
   SlideShapeKind,
@@ -24,6 +26,12 @@ import {
   getThemeDefinition,
   SLIDE_ANIMATION_CATALOG,
 } from './slideCatalog';
+import {
+  AnimatedSequenceInput,
+  compileAnimatedSequence,
+  compileSlideBlueprint,
+  SlideBlueprintInput,
+} from './slideComposer';
 
 export interface SlideLiveHooks {
   onBeforeMutation?: () => void;
@@ -211,6 +219,159 @@ export function executeSlideActionOnDoc(
 
   try {
     switch (action) {
+      case 'compose_slide': {
+        beforeMutate?.();
+        const themeId = (typeof payload.theme === 'string' && payload.theme.trim()
+          ? payload.theme.trim()
+          : doc.theme || 'docium_emerald') as SlideThemeId;
+
+        const blueprint: SlideBlueprintInput = {
+          ...(payload as unknown as SlideBlueprintInput),
+          theme: themeId,
+        };
+        const composed = compileSlideBlueprint(blueprint);
+
+        const mode =
+          payload.mode === 'replace' || payload.replaceSlide === true
+            ? 'replace'
+            : payload.mode === 'add'
+            ? 'add'
+            : typeof payload.slideNumber === 'number' && payload.slideNumber >= 1 && payload.slideNumber <= doc.slides.length
+            ? 'replace'
+            : 'add';
+
+        const nextSlides = [...doc.slides];
+        let targetIdx = nextSlides.length;
+
+        if (mode === 'replace') {
+          targetIdx = resolveSlideIdx();
+          if (nextSlides[targetIdx]) {
+            // Preserve existing slide id if replacing and no override was passed
+            if (!payload.slideId && nextSlides[targetIdx].id) {
+              composed.id = nextSlides[targetIdx].id;
+            }
+            nextSlides[targetIdx] = composed;
+          } else {
+            nextSlides.push(composed);
+            targetIdx = nextSlides.length - 1;
+          }
+        } else {
+          const pos = typeof payload.position === 'number'
+            ? Math.max(0, Math.min(nextSlides.length, payload.position - 1))
+            : nextSlides.length;
+          nextSlides.splice(pos, 0, composed);
+          targetIdx = pos;
+        }
+
+        const docUpdates: Partial<PresentationItem> = { slides: nextSlides };
+        if (payload.applyThemeToDeck === true) {
+          docUpdates.theme = themeId;
+        }
+        if (typeof payload.deckTitle === 'string' && payload.deckTitle.trim()) {
+          docUpdates.title = payload.deckTitle.trim();
+        }
+        onCommitDoc(docUpdates);
+        hook?.onSelectSlide?.(targetIdx);
+        hook?.onAfterMutation?.();
+        return {
+          success: true,
+          summary: `${mode === 'replace' ? 'Redesigned' : 'Composed'} slide ${targetIdx + 1} ("${composed.title}") using "${blueprint.archetype}" archetype (${composed.elements.length} cohesive elements).`,
+          data: {
+            slideId: composed.id,
+            slideNumber: targetIdx + 1,
+            slideIndex: targetIdx,
+            slideCount: nextSlides.length,
+            archetype: blueprint.archetype,
+            theme: themeId,
+            elements: summarizeSlideElements(composed.elements),
+          },
+        };
+      }
+
+      case 'compose_animated_sequence': {
+        beforeMutate?.();
+        const themeId = (typeof payload.theme === 'string' && payload.theme.trim()
+          ? payload.theme.trim()
+          : doc.theme || 'docium_emerald') as SlideThemeId;
+
+        const resolvedSeqType =
+          (typeof payload.sequenceType === 'string' && payload.sequenceType.trim()
+            ? payload.sequenceType.trim()
+            : typeof payload.sequenceKind === 'string' && payload.sequenceKind.trim()
+            ? payload.sequenceKind.trim()
+            : 'rotating_wheel') as AnimatedSequenceInput['sequenceType'];
+
+        const seqInput: AnimatedSequenceInput = {
+          ...(payload as unknown as AnimatedSequenceInput),
+          sequenceType: resolvedSeqType,
+          theme: themeId,
+        };
+        const generatedSlides = compileAnimatedSequence(seqInput);
+        if (generatedSlides.length === 0) {
+          return { success: false, error: 'Animated sequence generated zero slides.' };
+        }
+
+        const nextSlides = [...doc.slides];
+        let startIdx = nextSlides.length;
+
+        if (typeof payload.replaceFromSlideNumber === 'number' && payload.replaceFromSlideNumber >= 1) {
+          startIdx = Math.max(0, Math.min(nextSlides.length, payload.replaceFromSlideNumber - 1));
+          const replaceCount = Math.min(generatedSlides.length, Math.max(0, nextSlides.length - startIdx));
+          nextSlides.splice(startIdx, replaceCount, ...generatedSlides);
+        } else if (typeof payload.position === 'number') {
+          startIdx = Math.max(0, Math.min(nextSlides.length, payload.position - 1));
+          nextSlides.splice(startIdx, 0, ...generatedSlides);
+        } else {
+          nextSlides.push(...generatedSlides);
+        }
+
+        const docUpdates: Partial<PresentationItem> = { slides: nextSlides };
+        if (payload.applyThemeToDeck === true) {
+          docUpdates.theme = themeId;
+        }
+        if (typeof payload.deckTitle === 'string' && payload.deckTitle.trim()) {
+          docUpdates.title = payload.deckTitle.trim();
+        }
+        onCommitDoc(docUpdates);
+        hook?.onSelectSlide?.(startIdx);
+        hook?.onAfterMutation?.();
+
+        return {
+          success: true,
+          summary: `Composed ${generatedSlides.length}-slide "${resolvedSeqType}" Morph sequence (slides ${startIdx + 1}–${startIdx + generatedSlides.length}) with linked morphIds.`,
+          data: {
+            sequenceKind: resolvedSeqType,
+            sequenceType: resolvedSeqType,
+            theme: themeId,
+            startSlideNumber: startIdx + 1,
+            endSlideNumber: startIdx + generatedSlides.length,
+            slideCount: nextSlides.length,
+            slides: generatedSlides.map((s, idx) => ({
+              slideId: s.id,
+              slideNumber: startIdx + idx + 1,
+              title: s.title,
+              elementCount: s.elements.length,
+              morphIds: s.elements.filter((e) => e.morphId).map((e) => e.morphId),
+            })),
+          },
+        };
+      }
+
+      case 'rename_presentation': {
+        const nextTitle = typeof payload.title === 'string' ? payload.title.trim() : '';
+        if (!nextTitle) {
+          return { success: false, error: 'Missing non-empty presentation title.' };
+        }
+        beforeMutate?.();
+        onCommitDoc({ title: nextTitle });
+        hook?.onAfterMutation?.();
+        return {
+          success: true,
+          summary: `Renamed presentation deck to "${nextTitle}".`,
+          data: { title: nextTitle },
+        };
+      }
+
       case 'add_slide': {
         beforeMutate?.();
         const layout = String(payload.layout || 'title_content') as SlideLayoutType;
@@ -461,17 +622,67 @@ export function executeSlideActionOnDoc(
         const themeId = String(payload.theme || 'docium_emerald') as SlideThemeId;
         const theme = getThemeDefinition(themeId);
         beforeMutate?.();
-        const nextSlides = doc.slides.map((sl) => ({
-          ...sl,
-          theme: themeId,
-          bgColor: theme.bgColor,
-          bgGradient: theme.bgGradient,
-          elements: sl.elements.map((el) => ({
-            ...el,
-            color: el.type === 'title' ? theme.titleColor : el.type === 'subtitle' ? theme.mutedColor : theme.bodyColor,
-            fontFamily: el.type === 'title' ? theme.fontTitle : theme.fontBody,
-          })),
-        }));
+        const nextSlides = doc.slides.map((sl) => {
+          const hasPhotoScrim = Boolean(sl.bgImage && (sl.bgOverlayGradient || sl.bgOverlayColor));
+          return {
+            ...sl,
+            theme: themeId,
+            bgColor: theme.bgColor,
+            bgGradient: theme.bgGradient,
+            elements: sl.elements.map((el) => {
+              if (el.type === 'table' && el.tableData) {
+                return {
+                  ...el,
+                  tableData: {
+                    ...el.tableData,
+                    accentColor: theme.tableHeaderBg,
+                    headerTextColor: theme.tableHeaderText,
+                    rowBg: theme.tableRowBg,
+                    altRowBg: theme.tableRowAltBg,
+                    textColor: theme.tableText,
+                    borderColor: theme.tableBorder,
+                    themeMode: theme.isDark ? ('dark' as const) : ('light' as const),
+                  },
+                };
+              }
+              if (el.type === 'chart' && el.chartData) {
+                return {
+                  ...el,
+                  bgColor: theme.chartBg,
+                  borderColor: theme.surfaceBorder,
+                  chartData: {
+                    ...el.chartData,
+                    themeMode: theme.isDark ? ('dark' as const) : ('light' as const),
+                    bgColor: theme.chartBg,
+                    textColor: theme.chartTextColor,
+                    gridColor: theme.chartGridColor,
+                    palette: theme.chartPalette,
+                  },
+                };
+              }
+              if (el.type === 'card') {
+                return {
+                  ...el,
+                  bgColor: hasPhotoScrim ? el.bgColor : theme.surfaceBg,
+                  borderColor: hasPhotoScrim ? el.borderColor : theme.surfaceBorder,
+                  color: hasPhotoScrim ? el.color : theme.titleColor,
+                  fontFamily: theme.fontBody,
+                };
+              }
+              return {
+                ...el,
+                color: hasPhotoScrim
+                  ? el.color || '#FFFFFF'
+                  : el.type === 'title'
+                  ? theme.titleColor
+                  : el.type === 'subtitle'
+                  ? theme.mutedColor
+                  : theme.bodyColor,
+                fontFamily: el.type === 'title' ? theme.fontTitle : theme.fontBody,
+              };
+            }),
+          };
+        });
         onCommitDoc({ theme: themeId, slides: nextSlides });
         hook?.onAfterMutation?.();
         return { success: true, summary: `Applied "${theme.name}" theme across ${nextSlides.length} slide(s).` };
@@ -483,31 +694,42 @@ export function executeSlideActionOnDoc(
         const applyAll = Boolean(payload.applyToAll);
         const bgImageVal = typeof payload.bgImage === 'string' && payload.bgImage.trim() ? payload.bgImage.trim() : undefined;
         const clearImg = Boolean(payload.clearBgImage);
-        const nextSlides = doc.slides.map((sl, i) =>
-          applyAll || i === idx
-            ? {
-                ...sl,
-                ...(typeof payload.bgColor === 'string' ? { bgColor: payload.bgColor } : {}),
-                ...(payload.bgGradient !== undefined ? { bgGradient: payload.bgGradient ? String(payload.bgGradient) : undefined } : {}),
-                ...(clearImg
-                  ? { bgImage: undefined, bgOverlayColor: undefined }
-                  : bgImageVal
-                  ? {
-                      bgImage: bgImageVal,
-                      bgImageFit: (payload.bgImageFit === 'contain' ? 'contain' : 'cover') as 'cover' | 'contain',
-                      bgImageOpacity: typeof payload.bgImageOpacity === 'number' ? payload.bgImageOpacity : 1,
-                      bgOverlayColor: typeof payload.bgOverlayColor === 'string' ? payload.bgOverlayColor : undefined,
-                    }
-                  : {
-                      ...(payload.bgImageFit === 'cover' || payload.bgImageFit === 'contain'
-                        ? { bgImageFit: payload.bgImageFit as 'cover' | 'contain' }
-                        : {}),
-                      ...(typeof payload.bgImageOpacity === 'number' ? { bgImageOpacity: payload.bgImageOpacity } : {}),
-                      ...(payload.bgOverlayColor !== undefined ? { bgOverlayColor: payload.bgOverlayColor ? String(payload.bgOverlayColor) : undefined } : {}),
-                    }),
-              }
-            : sl
-        );
+        const nextSlides = doc.slides.map((sl, i) => {
+          if (!applyAll && i !== idx) return sl;
+          const slTheme = getThemeDefinition(sl.theme || doc.theme);
+          const hasExplicitOverlay =
+            typeof payload.bgOverlayColor === 'string' || typeof payload.bgOverlayGradient === 'string';
+          return {
+            ...sl,
+            ...(typeof payload.bgColor === 'string' ? { bgColor: payload.bgColor } : {}),
+            ...(payload.bgGradient !== undefined ? { bgGradient: payload.bgGradient ? String(payload.bgGradient) : undefined } : {}),
+            ...(clearImg
+              ? { bgImage: undefined, bgOverlayColor: undefined, bgOverlayGradient: undefined }
+              : bgImageVal
+              ? {
+                  bgImage: bgImageVal,
+                  bgImageFit: (payload.bgImageFit === 'contain' ? 'contain' : 'cover') as 'cover' | 'contain',
+                  bgImageOpacity: typeof payload.bgImageOpacity === 'number' ? payload.bgImageOpacity : 1,
+                  bgOverlayColor: typeof payload.bgOverlayColor === 'string' ? payload.bgOverlayColor : undefined,
+                  bgOverlayGradient:
+                    typeof payload.bgOverlayGradient === 'string'
+                      ? payload.bgOverlayGradient
+                      : !hasExplicitOverlay && payload.noScrim !== true
+                      ? slTheme.scrimLeft
+                      : undefined,
+                }
+              : {
+                  ...(payload.bgImageFit === 'cover' || payload.bgImageFit === 'contain'
+                    ? { bgImageFit: payload.bgImageFit as 'cover' | 'contain' }
+                    : {}),
+                  ...(typeof payload.bgImageOpacity === 'number' ? { bgImageOpacity: payload.bgImageOpacity } : {}),
+                  ...(payload.bgOverlayColor !== undefined ? { bgOverlayColor: payload.bgOverlayColor ? String(payload.bgOverlayColor) : undefined } : {}),
+                  ...(payload.bgOverlayGradient !== undefined
+                    ? { bgOverlayGradient: payload.bgOverlayGradient ? String(payload.bgOverlayGradient) : undefined }
+                    : {}),
+                }),
+          };
+        });
         onCommitDoc({ slides: nextSlides });
         hook?.onSelectSlide?.(idx);
         hook?.onAfterMutation?.();
@@ -561,6 +783,8 @@ export function executeSlideActionOnDoc(
           tableData: payload.tableData as SlideTableData | undefined,
           chartData: payload.chartData as SlideChartData | undefined,
           href: typeof payload.href === 'string' ? payload.href : undefined,
+          morphId: typeof payload.morphId === 'string' && payload.morphId.trim() ? payload.morphId.trim() : undefined,
+          clipShape: (payload.clipShape as SlideClipShape | undefined) || undefined,
           ...(anim ? { animation: anim, animations: [anim] } : {}),
         };
         const nextSlides = [...doc.slides];
@@ -775,6 +999,7 @@ export function executeSlideActionOnDoc(
         beforeMutate?.();
         const maxOrd = target.elements.reduce((m, el) => Math.max(m, el.animation?.order || 0), 0);
         const anim = normalizeAnimationInput(payload.animation, maxOrd, `anim-tbl-${idx}`);
+        const slTheme = getThemeDefinition(target.theme || doc.theme);
         const tableEl: SlideElement = {
           id: makeDeterministicId('el-tbl', payload.elementId),
           type: 'table',
@@ -783,10 +1008,17 @@ export function executeSlideActionOnDoc(
           y: typeof payload.y === 'number' ? payload.y : 26,
           width: typeof payload.width === 'number' ? payload.width : 84,
           height: typeof payload.height === 'number' ? payload.height : 55,
+          borderRadius: 10,
           tableData: {
             rows,
             headerRow: payload.headerRow !== false,
-            accentColor: typeof payload.accentColor === 'string' ? payload.accentColor : getThemeDefinition(target.theme || doc.theme).accentColor,
+            accentColor: typeof payload.accentColor === 'string' ? payload.accentColor : slTheme.tableHeaderBg,
+            headerTextColor: slTheme.tableHeaderText,
+            rowBg: slTheme.tableRowBg,
+            altRowBg: slTheme.tableRowAltBg,
+            textColor: slTheme.tableText,
+            borderColor: slTheme.tableBorder,
+            themeMode: slTheme.isDark ? 'dark' : 'light',
             striped: true,
           },
           ...(anim ? { animation: anim, animations: [anim] } : {}),
@@ -810,13 +1042,19 @@ export function executeSlideActionOnDoc(
         beforeMutate?.();
         const maxOrd = target.elements.reduce((m, el) => Math.max(m, el.animation?.order || 0), 0);
         const anim = normalizeAnimationInput(payload.animation, maxOrd, `anim-cht-${idx}`);
+        const slTheme = getThemeDefinition(target.theme || doc.theme);
         const chartData: SlideChartData = {
           chartType: (payload.chartType as SlideChartData['chartType']) || 'bar',
           title: String(payload.title || 'Performance Metrics'),
           categories: Array.isArray(payload.categories) ? (payload.categories as string[]) : ['Q1', 'Q2', 'Q3', 'Q4'],
           series: Array.isArray(payload.series)
             ? (payload.series as SlideChartData['series'])
-            : [{ name: 'Metric', values: [42, 68, 84, 96], color: '#245C45' }],
+            : [{ name: 'Metric', values: [42, 68, 84, 96], color: slTheme.chartPalette[0] }],
+          themeMode: slTheme.isDark ? 'dark' : 'light',
+          bgColor: slTheme.chartBg,
+          textColor: slTheme.chartTextColor,
+          gridColor: slTheme.chartGridColor,
+          palette: slTheme.chartPalette,
         };
         const chartEl: SlideElement = {
           id: makeDeterministicId('el-cht', payload.elementId),
@@ -826,8 +1064,10 @@ export function executeSlideActionOnDoc(
           y: typeof payload.y === 'number' ? payload.y : 26,
           width: typeof payload.width === 'number' ? payload.width : 80,
           height: typeof payload.height === 'number' ? payload.height : 60,
-          bgColor: '#FFFFFF',
-          borderRadius: 10,
+          bgColor: slTheme.chartBg,
+          borderColor: slTheme.surfaceBorder,
+          borderWidth: 1,
+          borderRadius: 12,
           chartData,
           ...(anim ? { animation: anim, animations: [anim] } : {}),
         };
@@ -867,6 +1107,11 @@ export function executeSlideActionOnDoc(
           rotation: typeof payload.rotation === 'number' ? payload.rotation : undefined,
           zIndex: typeof payload.zIndex === 'number' ? payload.zIndex : undefined,
           shadow: (payload.shadow as SlideElement['shadow']) || undefined,
+          morphId: typeof payload.morphId === 'string' && payload.morphId.trim() ? payload.morphId.trim() : undefined,
+          clipShape: (payload.clipShape as SlideClipShape | undefined) || undefined,
+          imageZoom: typeof payload.imageZoom === 'number' ? payload.imageZoom : undefined,
+          imageOffsetX: typeof payload.imageOffsetX === 'number' ? payload.imageOffsetX : undefined,
+          imageOffsetY: typeof payload.imageOffsetY === 'number' ? payload.imageOffsetY : undefined,
           ...(anim ? { animation: anim, animations: [anim] } : {}),
         };
         const nextSlides = [...doc.slides];
@@ -878,6 +1123,60 @@ export function executeSlideActionOnDoc(
           success: true,
           summary: `Inserted image (${imgEl.id}) on slide ${idx + 1}.`,
           data: { elementId: imgEl.id, slideNumber: idx + 1 },
+        };
+      }
+
+      case 'insert_slide_media': {
+        const idx = resolveSlideIdx();
+        const target = doc.slides[idx];
+        if (!target) return { success: false, error: 'Target slide not found.' };
+        const kind = payload.mediaType === 'audio' ? 'audio' : 'video';
+        const src = String(payload.src || payload.url || '').trim();
+        if (!src) return { success: false, error: 'Missing media src/url.' };
+        beforeMutate?.();
+        const maxOrd = target.elements.reduce((m, el) => Math.max(m, el.animation?.order || 0), 0);
+        const anim = normalizeAnimationInput(payload.animation, maxOrd, `anim-${kind}-${idx}`);
+        const mediaData: SlideMediaData = {
+          kind,
+          src,
+          posterUrl: typeof payload.posterUrl === 'string' && payload.posterUrl.trim() ? payload.posterUrl.trim() : undefined,
+          title: typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : kind === 'video' ? 'Slide Video' : 'Slide Audio',
+          mimeType: typeof payload.mimeType === 'string' ? payload.mimeType : undefined,
+          autoplay: Boolean(payload.autoplay),
+          loop: Boolean(payload.loop),
+          muted: Boolean(payload.muted),
+          controls: payload.controls !== false,
+          hideDuringShow: Boolean(payload.hideDuringShow),
+          playAcrossSlides: kind === 'audio' ? Boolean(payload.playAcrossSlides) : false,
+        };
+        const isVideo = kind === 'video';
+        const mediaEl: SlideElement = {
+          id: makeDeterministicId(`el-${kind}`, payload.elementId),
+          type: kind,
+          content: mediaData.title || src,
+          x: typeof payload.x === 'number' ? payload.x : isVideo ? 20 : 32,
+          y: typeof payload.y === 'number' ? payload.y : isVideo ? 20 : 74,
+          width: typeof payload.width === 'number' ? payload.width : isVideo ? 60 : 36,
+          height: typeof payload.height === 'number' ? payload.height : isVideo ? 58 : 16,
+          borderRadius: typeof payload.borderRadius === 'number' ? payload.borderRadius : 12,
+          opacity: typeof payload.opacity === 'number' ? payload.opacity : undefined,
+          rotation: typeof payload.rotation === 'number' ? payload.rotation : undefined,
+          zIndex: typeof payload.zIndex === 'number' ? payload.zIndex : undefined,
+          shadow: (payload.shadow as SlideElement['shadow']) || 'md',
+          morphId: typeof payload.morphId === 'string' && payload.morphId.trim() ? payload.morphId.trim() : undefined,
+          clipShape: (payload.clipShape as SlideClipShape | undefined) || undefined,
+          mediaData,
+          ...(anim ? { animation: anim, animations: [anim] } : {}),
+        };
+        const nextSlides = [...doc.slides];
+        nextSlides[idx] = { ...target, elements: [...target.elements, mediaEl] };
+        onCommitDoc({ slides: nextSlides });
+        hook?.onSelectSlide?.(idx);
+        hook?.onAfterMutation?.();
+        return {
+          success: true,
+          summary: `Inserted ${kind} "${mediaData.title}" (${mediaEl.id}) on slide ${idx + 1}.`,
+          data: { elementId: mediaEl.id, slideNumber: idx + 1, mediaType: kind },
         };
       }
 

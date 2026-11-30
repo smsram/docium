@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PresentationItem, SlideAnimationConfig, SlideElement, SlidePage } from '@/lib/types';
 import {
   formatSlideNumberLabel,
@@ -10,11 +10,15 @@ import {
 } from '@/lib/slides/slideCatalog';
 import {
   formatSlideListContent,
+  getClipShapeStyle,
   getElementBoxStyle,
+  SlideCardVisual,
   SlideChartVisual,
   SlideEquationVisual,
+  SlideMediaVisual,
   SlideShapeSvg,
 } from './SlideElementView';
+import { SlideThumbnailPreview } from './SlideCanvasStage';
 import { ChevronLeft, ChevronRight, X, Clock, Highlighter, Monitor, Square } from 'lucide-react';
 
 interface PresenterOverlayProps {
@@ -44,6 +48,8 @@ function getOrderedAnimations(slide?: SlidePage): OrderedAnimStep[] {
 
 function RenderSlideStage({
   slide,
+  prevSlide,
+  morphTick,
   doc,
   revealedAnimCount,
   laserPos,
@@ -51,18 +57,112 @@ function RenderSlideStage({
   onClickStage,
 }: {
   slide: SlidePage;
+  prevSlide?: SlidePage | null;
+  morphTick?: number;
   doc: PresentationItem;
   revealedAnimCount: number;
   laserPos?: { x: number; y: number } | null;
   onLaserMove?: (pos: { x: number; y: number } | null) => void;
   onClickStage?: () => void;
 }) {
+  const stageNodeRef = useRef<HTMLDivElement>(null);
   const theme = getThemeDefinition(slide.theme || doc.theme);
   const bg = slide.bgGradient || slide.bgColor || theme.bgGradient || theme.bgColor;
   const orderedSteps = useMemo(() => getOrderedAnimations(slide), [slide]);
   const transType = slide.transition?.type || 'fade';
-  const transDur = slide.transition?.durationMs ?? 500;
-  const transClass = transType && transType !== 'none' ? `ppt-trans-${transType}` : '';
+  const transDur = slide.transition?.durationMs ?? 700;
+
+  // Detect true cross-slide object Morph when prevSlide shares morphId keys with current slide
+  const morphPairs = useMemo(() => {
+    const map = new Map<string, SlideElement>();
+    if (!prevSlide || prevSlide.id === slide.id) return map;
+    const isMorphLike = transType === 'morph' || Boolean(slide.motionStyle);
+    if (!isMorphLike) return map;
+    for (const pel of prevSlide.elements) {
+      if (pel.morphId && !pel.hidden) {
+        map.set(pel.morphId, pel);
+      }
+    }
+    return map;
+  }, [prevSlide, slide, transType]);
+
+  const hasLiveObjectMorph = morphPairs.size > 0;
+  const transClass =
+    hasLiveObjectMorph
+      ? ''
+      : transType && transType !== 'none'
+      ? `ppt-trans-${transType}`
+      : '';
+
+  // Run GPU-accelerated WAAPI FLIP Morph interpolation on matched morphId elements
+  useLayoutEffect(() => {
+    if (!hasLiveObjectMorph || !stageNodeRef.current) return;
+    const stageEl = stageNodeRef.current;
+    const stageRect = stageEl.getBoundingClientRect();
+    if (!stageRect.width || !stageRect.height) return;
+
+    const anims: Animation[] = [];
+    const nodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-id]');
+    nodes.forEach((node) => {
+      const mId = node.dataset.morphId;
+      if (!mId) return;
+      const fromEl = morphPairs.get(mId);
+      const toEl = slide.elements.find((e) => e.morphId === mId);
+      if (!fromEl || !toEl) return;
+
+      const dxPx = ((fromEl.x - toEl.x) / 100) * stageRect.width;
+      const dyPx = ((fromEl.y - toEl.y) / 100) * stageRect.height;
+      const sx = toEl.width > 0 ? fromEl.width / toEl.width : 1;
+      const sy = toEl.height > 0 ? fromEl.height / toEl.height : 1;
+      const fromRot = fromEl.rotation || 0;
+      const toRot = toEl.rotation || 0;
+      const fromOp = fromEl.opacity ?? 1;
+      const toOp = toEl.opacity ?? 1;
+
+      const anim = node.animate(
+        [
+          {
+            transform: `translate3d(${dxPx}px, ${dyPx}px, 0) scale(${sx}, ${sy}) rotate(${fromRot}deg)`,
+            transformOrigin: 'top left',
+            opacity: fromOp,
+          },
+          {
+            transform: `translate3d(0px, 0px, 0) scale(1, 1) rotate(${toRot}deg)`,
+            transformOrigin: 'top left',
+            opacity: toOp,
+          },
+        ],
+        {
+          duration: Math.max(420, transDur),
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'backwards',
+        }
+      );
+      anims.push(anim);
+    });
+
+    // Smoothly fade in unmatched elements during object Morph
+    const enterNodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-enter="true"]');
+    enterNodes.forEach((node, idx) => {
+      const anim = node.animate(
+        [
+          { opacity: 0, transform: 'translate3d(0, 14px, 0) scale(0.98)' },
+          { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+        ],
+        {
+          duration: Math.max(360, Math.round(transDur * 0.72)),
+          delay: Math.min(260, 80 + idx * 55),
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'backwards',
+        }
+      );
+      anims.push(anim);
+    });
+
+    return () => {
+      anims.forEach((a) => a.cancel());
+    };
+  }, [hasLiveObjectMorph, morphPairs, slide.elements, transDur, morphTick]);
 
   const aspectClass =
     doc.aspectRatio === '4:3' ? 'aspect-[4/3]' : doc.aspectRatio === '16:10' ? 'aspect-[16/10]' : 'aspect-video';
@@ -82,7 +182,8 @@ function RenderSlideStage({
 
   return (
     <div
-      key={slide.id}
+      ref={stageNodeRef}
+      key={hasLiveObjectMorph ? `${slide.id}-m-${morphTick || 0}` : slide.id}
       onClick={onClickStage}
       onMouseMove={(e) => {
         if (!onLaserMove) return;
@@ -97,7 +198,7 @@ function RenderSlideStage({
         background: bg,
         ['--ppt-trans-dur' as any]: `${transDur}ms`,
       }}
-      className={`relative w-full ${aspectClass} overflow-hidden rounded-xl shadow-2xl ${transClass}`}
+      className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
     >
       {slide.bgImage && (
         <>
@@ -111,7 +212,13 @@ function RenderSlideStage({
           {slide.bgOverlayColor && (
             <div style={{ backgroundColor: slide.bgOverlayColor }} className="pointer-events-none absolute inset-0 z-0" />
           )}
+          {slide.bgOverlayGradient && (
+            <div style={{ background: slide.bgOverlayGradient }} className="pointer-events-none absolute inset-0 z-0" />
+          )}
         </>
+      )}
+      {!slide.bgImage && slide.bgOverlayGradient && (
+        <div style={{ background: slide.bgOverlayGradient }} className="pointer-events-none absolute inset-0 z-0" />
       )}
       {slide.elements
         .filter((e) => !e.hidden)
@@ -146,9 +253,14 @@ function RenderSlideStage({
               ? 'justify-end'
               : 'justify-start';
 
+          const isMorphMatched = Boolean(hasLiveObjectMorph && el.morphId && morphPairs.has(el.morphId));
+          const isMorphEnter = Boolean(hasLiveObjectMorph && !isMorphMatched);
+
           return (
             <div
               key={`${el.id}-${isTriggered ? 'on' : 'off'}`}
+              data-morph-id={isMorphMatched ? el.morphId : undefined}
+              data-morph-enter={isMorphEnter ? 'true' : undefined}
               style={{
                 position: 'absolute',
                 left: `${el.x}%`,
@@ -185,47 +297,84 @@ function RenderSlideStage({
                   )}
                 </div>
               ) : el.type === 'image' ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img
-                  src={el.content}
-                  alt={el.imageAlt || 'Slide media'}
+                <div
                   style={{
-                    borderRadius: el.borderRadius ? `${el.borderRadius}px` : undefined,
-                    objectFit: el.imageFit || 'contain',
+                    ...getClipShapeStyle(el.clipShape, el.borderRadius),
+                    boxShadow: el.shadow === 'lg' ? '0 14px 32px rgba(0,0,0,0.22)' : undefined,
                   }}
-                  className="w-full h-full"
-                />
+                  className="w-full h-full overflow-hidden"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={el.content}
+                    alt={el.imageAlt || 'Slide media'}
+                    style={{
+                      objectFit: el.imageFit || 'cover',
+                      objectPosition: `${el.imageOffsetX ?? 50}% ${el.imageOffsetY ?? 50}%`,
+                      transform: el.imageZoom && el.imageZoom !== 1 ? `scale(${el.imageZoom})` : undefined,
+                    }}
+                    className="w-full h-full"
+                  />
+                </div>
+              ) : el.type === 'video' || el.type === 'audio' ? (
+                <SlideMediaVisual el={el} theme={theme} mode="presenter" />
+              ) : el.type === 'card' ? (
+                <SlideCardVisual el={el} theme={theme} />
               ) : el.type === 'table' && el.tableData ? (
-                <table className="w-full h-full border-collapse text-xs bg-white text-[#171C19] rounded overflow-hidden shadow-xs">
-                  <tbody>
-                    {el.tableData.rows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {row.map((cell, cIdx) => {
-                          const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
-                          return (
-                            <td
-                              key={cIdx}
-                              style={{
-                                backgroundColor: isHdr
-                                  ? el.tableData?.accentColor || theme.accentColor
-                                  : rIdx % 2 === 1
-                                  ? '#F8FAF8'
-                                  : '#FFFFFF',
-                                color: isHdr ? '#FFFFFF' : '#171C19',
-                              }}
-                              className={`border border-slate-300 px-2 py-1 ${isHdr ? 'font-bold' : ''}`}
-                            >
-                              {cell}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div
+                  style={{
+                    borderColor: el.tableData.borderColor || theme.tableBorder,
+                    borderRadius: `${el.borderRadius ?? 10}px`,
+                  }}
+                  className="w-full h-full border overflow-hidden shadow-sm"
+                >
+                  <table
+                    style={{
+                      backgroundColor: el.tableData.rowBg || theme.tableRowBg,
+                      color: el.tableData.textColor || theme.tableText,
+                    }}
+                    className="w-full h-full border-collapse text-xs"
+                  >
+                    <tbody>
+                      {el.tableData.rows.map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {row.map((cell, cIdx) => {
+                            const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
+                            return (
+                              <td
+                                key={cIdx}
+                                style={{
+                                  backgroundColor: isHdr
+                                    ? el.tableData?.accentColor || theme.tableHeaderBg
+                                    : rIdx % 2 === 1
+                                    ? el.tableData?.altRowBg || theme.tableRowAltBg
+                                    : el.tableData?.rowBg || theme.tableRowBg,
+                                  color: isHdr
+                                    ? el.tableData?.headerTextColor || theme.tableHeaderText
+                                    : el.tableData?.textColor || theme.tableText,
+                                  borderColor: el.tableData?.borderColor || theme.tableBorder,
+                                }}
+                                className={`border px-2.5 py-1.5 ${isHdr ? 'font-bold' : ''}`}
+                              >
+                                {cell}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : el.type === 'chart' && el.chartData ? (
-                <div className="w-full h-full bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
-                  <SlideChartVisual chart={el.chartData} />
+                <div
+                  style={{
+                    background: el.chartData.bgColor || el.bgColor || theme.chartBg,
+                    borderColor: el.borderColor || theme.surfaceBorder,
+                    borderRadius: `${el.borderRadius ?? 12}px`,
+                  }}
+                  className="w-full h-full border shadow-sm overflow-hidden"
+                >
+                  <SlideChartVisual chart={el.chartData} theme={theme} />
                 </div>
               ) : el.type === 'equation' ? (
                 <div style={boxStyle} className="w-full h-full flex items-center justify-center">
@@ -302,6 +451,8 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
 
   const startIdx = Math.max(0, Math.min(visibleSlides.length - 1, initialSlideIndex));
   const [slideIdx, setSlideIdx] = useState(startIdx);
+  const [prevSlideSnapshot, setPrevSlideSnapshot] = useState<SlidePage | null>(null);
+  const [morphTick, setMorphTick] = useState(0);
   const [revealedCount, setRevealedCount] = useState(0);
   const [laserEnabled, setLaserEnabled] = useState(false);
   const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
@@ -311,6 +462,28 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   const curSlide = visibleSlides[slideIdx];
   const nextSlide = visibleSlides[slideIdx + 1];
   const steps = useMemo(() => getOrderedAnimations(curSlide), [curSlide]);
+
+  // Persistent background audio tracks configured with playAcrossSlides
+  const deckWideAudios = useMemo(
+    () =>
+      visibleSlides.flatMap((s) =>
+        s.elements.filter(
+          (e) =>
+            (e.type === 'audio' || e.mediaData?.kind === 'audio') &&
+            e.mediaData?.playAcrossSlides &&
+            e.mediaData?.src
+        )
+      ),
+    [visibleSlides]
+  );
+
+  const goToSlide = (nextIndex: number) => {
+    if (nextIndex === slideIdx || nextIndex < 0 || nextIndex >= visibleSlides.length) return;
+    setPrevSlideSnapshot(visibleSlides[slideIdx] || null);
+    setSlideIdx(nextIndex);
+    setRevealedCount(0);
+    setMorphTick((t) => t + 1);
+  };
 
   // Auto-fire `with_previous` & `after_previous` steps immediately after reveal advances
   useEffect(() => {
@@ -356,8 +529,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       return;
     }
     if (slideIdx < visibleSlides.length - 1) {
-      setSlideIdx((i) => i + 1);
-      setRevealedCount(0);
+      goToSlide(slideIdx + 1);
     }
   };
 
@@ -371,8 +543,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       return;
     }
     if (slideIdx > 0) {
-      setSlideIdx((i) => i - 1);
-      setRevealedCount(0);
+      goToSlide(slideIdx - 1);
     }
   };
 
@@ -405,35 +576,38 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
 
   if (mode === 'presenter') {
     return (
-      <div className="fixed inset-0 z-50 bg-[#121614] text-white flex flex-col select-none">
-        {/* Top Bar */}
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-2.5 text-xs">
-          <div className="flex items-center gap-3">
-            <Monitor className="h-4 w-4 text-emerald-400" />
-            <span className="font-semibold">{doc.title} — Presenter View</span>
-            <span className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 font-mono text-emerald-300">
+      <div className="fixed inset-0 z-50 bg-[#0E1113] text-white flex flex-col select-none">
+        {/* Top Console Bar */}
+        <div className="flex items-center justify-between border-b border-white/10 bg-[#14181B] px-5 py-2.5 text-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <Monitor className="h-4 w-4 text-emerald-400 shrink-0" />
+            <span className="font-semibold truncate">{doc.title}</span>
+            <span className="hidden sm:inline text-zinc-500">Presenter View</span>
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-white/8 border border-white/10 px-2.5 py-0.5 font-mono text-emerald-300 shrink-0">
               <Clock className="h-3 w-3" /> {formatTimer(elapsedSec)}
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setLaserEnabled((v) => !v)} className={`rounded px-2.5 py-1 flex items-center gap-1 cursor-pointer ${laserEnabled ? 'bg-rose-600 text-white' : 'bg-white/10 hover:bg-white/20'}`}>
+          <div className="flex items-center gap-2 shrink-0">
+            <button onClick={() => setLaserEnabled((v) => !v)} className={`rounded-lg px-2.5 py-1 flex items-center gap-1.5 cursor-pointer transition-colors ${laserEnabled ? 'bg-rose-600 text-white' : 'bg-white/10 hover:bg-white/18 text-zinc-200'}`}>
               <Highlighter className="h-3.5 w-3.5" /> Laser (L)
             </button>
-            <button onClick={() => setScreenMask((m) => (m === 'black' ? 'none' : 'black'))} className="rounded bg-white/10 px-2.5 py-1 hover:bg-white/20 cursor-pointer">
-              Blackout (B)
+            <button onClick={() => setScreenMask((m) => (m === 'black' ? 'none' : 'black'))} className={`rounded-lg px-2.5 py-1 cursor-pointer transition-colors ${screenMask === 'black' ? 'bg-amber-600 text-white' : 'bg-white/10 hover:bg-white/18 text-zinc-200'}`}>
+              Black Screen (B)
             </button>
-            <button onClick={onClose} className="rounded-lg bg-rose-600/90 px-3 py-1 font-medium hover:bg-rose-600 cursor-pointer flex items-center gap-1">
+            <button onClick={onClose} className="rounded-lg bg-rose-600/90 px-3 py-1 font-medium hover:bg-rose-600 cursor-pointer flex items-center gap-1 transition-colors">
               <X className="h-3.5 w-3.5" /> End Show
             </button>
           </div>
         </div>
 
-        {/* Main Split: Current Slide + Next Slide & Notes */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-6 overflow-hidden">
+        {/* Main Split: Current Slide + Next Slide Thumbnail & Notes */}
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 overflow-hidden min-h-0">
           <div className="lg:col-span-7 flex flex-col justify-center items-center gap-4 min-h-0">
-            <div className="w-full max-w-4xl">
+            <div className="w-full max-w-4xl rounded-xl overflow-hidden shadow-2xl border border-white/10">
               <RenderSlideStage
                 slide={curSlide}
+                prevSlide={prevSlideSnapshot}
+                morphTick={morphTick}
                 doc={doc}
                 revealedAnimCount={revealedCount}
                 laserPos={laserEnabled ? laserPos : null}
@@ -442,36 +616,39 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
               />
             </div>
             <div className="flex items-center gap-3 text-xs">
-              <button onClick={handlePrev} disabled={slideIdx === 0 && revealedCount === 0} className="rounded-lg bg-white/10 px-3 py-1.5 hover:bg-white/20 disabled:opacity-30 cursor-pointer flex items-center gap-1">
+              <button onClick={handlePrev} disabled={slideIdx === 0 && revealedCount === 0} className="rounded-lg bg-white/10 px-3.5 py-1.5 hover:bg-white/20 disabled:opacity-30 cursor-pointer flex items-center gap-1 transition-colors">
                 <ChevronLeft className="h-4 w-4" /> Previous
               </button>
-              <span className="font-mono text-zinc-300">
-                Slide {slideIdx + 1} / {visibleSlides.length}
+              <span className="font-mono text-zinc-300 px-2">
+                Slide {slideIdx + 1} of {visibleSlides.length}
                 {steps.length > 0 ? ` • Step ${Math.min(revealedCount, steps.length)}/${steps.length}` : ''}
               </span>
-              <button onClick={handleNext} disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold hover:bg-emerald-500 disabled:opacity-30 cursor-pointer flex items-center gap-1">
+              <button onClick={handleNext} disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length} className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold hover:bg-emerald-500 disabled:opacity-30 cursor-pointer flex items-center gap-1 transition-colors">
                 Next <ChevronRight className="h-4 w-4" />
               </button>
             </div>
           </div>
 
           <div className="lg:col-span-5 flex flex-col gap-4 min-h-0">
-            <div className="rounded-xl border border-white/10 bg-black/30 p-3 space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Next Slide</div>
+            <div className="rounded-xl border border-white/10 bg-[#151A1E] p-3.5 space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                <span>Next Slide</span>
+                {nextSlide && <span className="font-mono text-[10px] text-zinc-500">Slide {slideIdx + 2}</span>}
+              </div>
               {nextSlide ? (
-                <div className="pointer-events-none opacity-90 max-w-sm">
-                  <RenderSlideStage slide={nextSlide} doc={doc} revealedAnimCount={99} />
+                <div className="w-full max-w-md mx-auto rounded-lg overflow-hidden border border-white/15 shadow-lg">
+                  <SlideThumbnailPreview doc={doc} slide={nextSlide} slideIndex={slideIdx + 1} />
                 </div>
               ) : (
-                <div className="aspect-video rounded-lg border border-dashed border-white/15 flex items-center justify-center text-xs text-zinc-500">
-                  End of Presentation
+                <div className="aspect-video max-w-md mx-auto rounded-lg border border-dashed border-white/15 flex items-center justify-center text-xs text-zinc-500">
+                  End of Slide Show
                 </div>
               )}
             </div>
 
-            <div className="flex-1 rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col min-h-0">
+            <div className="flex-1 rounded-xl border border-white/10 bg-[#151A1E] p-4 flex flex-col min-h-0">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 mb-2">Speaker Notes</div>
-              <div className="flex-1 overflow-y-auto text-base text-zinc-200 leading-relaxed whitespace-pre-wrap select-text">
+              <div className="flex-1 overflow-y-auto text-[15px] text-zinc-200 leading-relaxed whitespace-pre-wrap select-text pr-1">
                 {curSlide.notes?.trim() || 'No speaker notes added for this slide.'}
               </div>
             </div>
@@ -482,50 +659,38 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#090B0A] text-white flex flex-col justify-between p-4 sm:p-8 select-none">
+    <div className="group/fs fixed inset-0 z-50 bg-black text-white flex items-center justify-center select-none overflow-hidden">
       {screenMask !== 'none' && (
         <div
           onClick={() => setScreenMask('none')}
           className={`fixed inset-0 z-[60] cursor-pointer ${screenMask === 'black' ? 'bg-black' : 'bg-white'}`}
         />
       )}
+      {deckWideAudios.map((aud) => (
+        <audio
+          key={`deck-aud-${aud.id}`}
+          src={aud.mediaData!.src}
+          autoPlay
+          loop={Boolean(aud.mediaData?.loop)}
+          muted={Boolean(aud.mediaData?.muted)}
+          className="hidden"
+        />
+      ))}
 
-      {/* Top Subtle Hud */}
-      <div className="flex items-center justify-between text-xs text-zinc-400 opacity-75 hover:opacity-100 transition-opacity">
-        <span className="font-mono">{doc.title} • {formatTimer(elapsedSec)}</span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setLaserEnabled((v) => !v)}
-            className={`rounded-full px-2.5 py-1 flex items-center gap-1 cursor-pointer ${laserEnabled ? 'bg-rose-600 text-white' : 'bg-zinc-800 hover:bg-zinc-700'}`}
-            title="Toggle Laser Pointer (L)"
-          >
-            <Highlighter className="h-3.5 w-3.5" /> Laser
-          </button>
-          <button
-            type="button"
-            onClick={() => setScreenMask('black')}
-            className="rounded-full bg-zinc-800 px-2.5 py-1 hover:bg-zinc-700 cursor-pointer flex items-center gap-1"
-            title="Black Screen (B)"
-          >
-            <Square className="h-3 w-3 fill-current" /> Black
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full bg-zinc-800 p-1.5 text-zinc-200 hover:bg-zinc-700 hover:text-white cursor-pointer"
-            title="Exit Slide Show (Esc)"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Centered Slide Canvas */}
-      <div className="flex-1 flex items-center justify-center min-h-0 py-3">
-        <div className="w-full max-w-6xl">
+      {/* Fullscreen Clean Slide Stage (like MS PowerPoint Slide Show — zero surrounding toolbars) */}
+      <div className="w-full h-full flex items-center justify-center">
+        <div
+          style={{
+            width: 'min(100vw, calc(100vh * 16 / 9))',
+            maxWidth: '100vw',
+            maxHeight: '100vh',
+          }}
+          className="relative flex items-center justify-center"
+        >
           <RenderSlideStage
             slide={curSlide}
+            prevSlide={prevSlideSnapshot}
+            morphTick={morphTick}
             doc={doc}
             revealedAnimCount={revealedCount}
             laserPos={laserEnabled ? laserPos : null}
@@ -535,21 +700,57 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
         </div>
       </div>
 
-      {/* Bottom Navigation Bar */}
-      <div className="flex items-center justify-between text-xs text-zinc-400">
-        <span>Space / Arrow Keys / Click to advance • B Black • L Laser • Esc Exit</span>
-        <div className="flex items-center gap-2">
-          <button onClick={handlePrev} disabled={slideIdx === 0 && revealedCount === 0} className="rounded bg-zinc-800 px-2 py-1 hover:bg-zinc-700 disabled:opacity-30 cursor-pointer">
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <span className="font-mono">
-            Slide {slideIdx + 1} / {visibleSlides.length}
-            {steps.length > 0 ? ` • Anim ${Math.min(revealedCount, steps.length)}/${steps.length}` : ''}
-          </span>
-          <button onClick={handleNext} disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length} className="rounded bg-zinc-800 px-2 py-1 hover:bg-zinc-700 disabled:opacity-30 cursor-pointer">
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
+      {/* PowerPoint-style Subtle Bottom-Left Controls (hidden until mouse hover) */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="fixed bottom-4 left-4 z-50 flex items-center gap-1 rounded-full border border-white/12 bg-black/55 px-2.5 py-1.5 text-[11px] text-white/85 backdrop-blur-md opacity-0 group-hover/fs:opacity-100 hover:opacity-100 transition-opacity duration-200 shadow-lg"
+      >
+        <button
+          type="button"
+          onClick={handlePrev}
+          disabled={slideIdx === 0 && revealedCount === 0}
+          className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+          title="Previous Slide (Left Arrow)"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <span className="font-mono px-1.5 text-[11px] text-white/90">
+          {slideIdx + 1} / {visibleSlides.length}
+        </span>
+        <button
+          type="button"
+          onClick={handleNext}
+          disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length}
+          className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+          title="Next Slide (Space / Right Arrow)"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+        <div className="mx-1 h-3.5 w-px bg-white/20" />
+        <button
+          type="button"
+          onClick={() => setLaserEnabled((v) => !v)}
+          className={`rounded-full p-1 cursor-pointer ${laserEnabled ? 'bg-rose-600 text-white' : 'hover:bg-white/15'}`}
+          title="Laser Pointer (L)"
+        >
+          <Highlighter className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setScreenMask((m) => (m === 'black' ? 'none' : 'black'))}
+          className="rounded-full p-1 hover:bg-white/15 cursor-pointer"
+          title="Black Screen (B)"
+        >
+          <Square className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-full p-1 hover:bg-rose-600/80 cursor-pointer"
+          title="End Show (Esc)"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
       </div>
     </div>
   );

@@ -1,10 +1,210 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { SlideChartData, SlideElement, SlideShapeKind } from '@/lib/types';
+import { SlideChartData, SlideClipShape, SlideElement, SlideShapeKind } from '@/lib/types';
 import type { SlideThemeDefinition } from '@/lib/slides/slideCatalog';
 import { resolveFontFamilyValue } from '@/lib/editor/fontCatalog';
 import { renderLatexToHtml } from '@/components/editor/extensions/EquationNode';
+import { Film, Play, Volume2 } from 'lucide-react';
+
+export function getClipShapeStyle(
+  clipShape?: SlideClipShape,
+  borderRadius?: number
+): React.CSSProperties {
+  switch (clipShape) {
+    case 'circle':
+      return { borderRadius: '9999px', clipPath: 'circle(50% at 50% 50%)' };
+    case 'pill':
+      return { borderRadius: '9999px' };
+    case 'arch':
+      return { borderRadius: '999px 999px 14px 14px' };
+    case 'diamond':
+      return { clipPath: 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)' };
+    case 'hexagon':
+      return { clipPath: 'polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0% 50%)' };
+    case 'strip':
+      return { borderRadius: `${borderRadius ?? 28}px` };
+    case 'rounded_frame':
+      return { borderRadius: `${borderRadius ?? 22}px` };
+    default:
+      return borderRadius ? { borderRadius: `${borderRadius}px` } : {};
+  }
+}
+
+export function getMediaEmbedInfo(src: string): {
+  provider: 'youtube' | 'vimeo' | 'direct';
+  embedUrl?: string;
+  autoPosterUrl?: string;
+} {
+  const clean = (src || '').trim();
+  const ytMatch = clean.match(
+    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i
+  );
+  if (ytMatch) {
+    return {
+      provider: 'youtube',
+      embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}?rel=0`,
+      autoPosterUrl: `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`,
+    };
+  }
+  const vimeoMatch = clean.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+  if (vimeoMatch) {
+    return {
+      provider: 'vimeo',
+      embedUrl: `https://player.vimeo.com/video/${vimeoMatch[1]}`,
+    };
+  }
+  return { provider: 'direct' };
+}
+
+export function SlideMediaVisual({
+  el,
+  theme,
+  mode = 'editor',
+}: {
+  el: SlideElement;
+  theme: SlideThemeDefinition;
+  mode?: 'editor' | 'presenter' | 'thumbnail';
+}) {
+  const media = el.mediaData || {
+    kind: el.type === 'audio' ? 'audio' : 'video',
+    src: el.content || '',
+    title: el.type === 'audio' ? 'Audio Track' : 'Video Clip',
+    controls: true,
+  };
+
+  if (media.kind === 'audio' || el.type === 'audio') {
+    if (mode === 'presenter' && media.hideDuringShow) {
+      return (
+        <audio
+          src={media.src}
+          autoPlay={Boolean(media.autoplay)}
+          loop={Boolean(media.loop)}
+          muted={Boolean(media.muted)}
+          className="hidden"
+        />
+      );
+    }
+    return (
+      <div
+        style={{
+          background: el.bgColor || theme.surfaceBg,
+          borderColor: el.borderColor || theme.surfaceBorder,
+          borderRadius: `${el.borderRadius ?? 14}px`,
+          color: el.color || theme.titleColor,
+        }}
+        className="w-full h-full border px-3.5 py-2.5 flex items-center gap-3 shadow-sm overflow-hidden"
+      >
+        <div
+          style={{ backgroundColor: theme.accentSoft, color: theme.accentColor }}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+        >
+          <Volume2 className="h-5 w-5" />
+        </div>
+        <div className="flex-1 min-w-0 flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold truncate">{media.title || 'Audio Narration'}</span>
+            <span
+              style={{ backgroundColor: theme.accentSoft, color: theme.accentColor }}
+              className="rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider shrink-0"
+            >
+              AUDIO
+            </span>
+          </div>
+          {mode !== 'thumbnail' && media.src ? (
+            <audio
+              src={media.src}
+              controls={media.controls !== false}
+              autoPlay={mode === 'presenter' && Boolean(media.autoplay)}
+              loop={Boolean(media.loop)}
+              muted={Boolean(media.muted)}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-full h-7"
+            />
+          ) : (
+            <div style={{ color: theme.mutedColor }} className="text-[10px] truncate">
+              {media.playAcrossSlides ? 'Plays across slides' : 'Embedded audio media'}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Video element (direct MP4/WebM/Data URI or YouTube/Vimeo embed)
+  const embed = getMediaEmbedInfo(media.src);
+  const poster = media.posterUrl || embed.autoPosterUrl;
+  const clipStyle = getClipShapeStyle(el.clipShape, el.borderRadius ?? 14);
+
+  if (mode === 'thumbnail' || !media.src) {
+    return (
+      <div
+        style={{
+          background: '#0F172A',
+          borderColor: el.borderColor || theme.surfaceBorder,
+          ...clipStyle,
+        }}
+        className="relative w-full h-full border overflow-hidden flex items-center justify-center"
+      >
+        {poster && (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={poster} alt={media.title || 'Video'} className="absolute inset-0 w-full h-full object-cover opacity-75" />
+        )}
+        <div className="relative z-10 flex flex-col items-center gap-1.5 text-white">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-black/60 border border-white/30 shadow-lg">
+            <Play className="h-5 w-5 fill-current ml-0.5" />
+          </div>
+          <span className="rounded-full bg-black/60 px-2.5 py-0.5 text-[10px] font-semibold truncate max-w-[85%]">
+            {media.title || 'Video'}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        background: '#090D16',
+        borderColor: el.borderColor || theme.surfaceBorder,
+        ...clipStyle,
+      }}
+      onMouseDown={(e) => {
+        if (mode === 'editor') e.stopPropagation();
+      }}
+      className="relative w-full h-full border overflow-hidden shadow-md"
+    >
+      {embed.embedUrl ? (
+        <iframe
+          src={
+            mode === 'presenter' && media.autoplay
+              ? `${embed.embedUrl}${embed.embedUrl.includes('?') ? '&' : '?'}autoplay=1${media.muted ? '&mute=1' : ''}`
+              : embed.embedUrl
+          }
+          title={media.title || 'Embedded Video'}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          allowFullScreen
+          className="w-full h-full border-0"
+        />
+      ) : (
+        <video
+          src={media.src}
+          poster={poster}
+          controls={media.controls !== false}
+          autoPlay={mode === 'presenter' && Boolean(media.autoplay)}
+          loop={Boolean(media.loop)}
+          muted={Boolean(media.muted)}
+          playsInline
+          className="w-full h-full object-cover bg-black"
+        />
+      )}
+      <div className="pointer-events-none absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[9px] font-semibold text-white/90 backdrop-blur-xs">
+        <Film className="h-2.5 w-2.5" />
+        <span className="truncate max-w-[140px]">{media.title || 'Video'}</span>
+      </div>
+    </div>
+  );
+}
 
 export function SlideShapeSvg({
   kind = 'rectangle',
@@ -211,39 +411,282 @@ export function SlideEquationVisual({
   );
 }
 
-export function SlideChartVisual({ chart }: { chart: SlideChartData }) {
-  const series = chart.series?.[0] || { name: 'Data', values: [25, 50, 75, 100], color: '#245C45' };
+export function SlideCardVisual({
+  el,
+  theme,
+}: {
+  el: SlideElement;
+  theme: SlideThemeDefinition;
+}) {
+  const card = el.cardData || {};
+  const accent = card.accentColor || theme.accentColor;
+  const align = card.align || (card.variant === 'kpi' ? 'left' : 'left');
+  const alignClass = align === 'center' ? 'items-center text-center' : 'items-start text-left';
+  const accentPos = card.accentPosition ?? (card.variant === 'kpi' ? 'top' : card.variant === 'quote' ? 'left' : 'none');
+
+  const bg = el.gradient || el.bgColor || theme.surfaceBg;
+  const borderClr = el.borderColor || theme.surfaceBorder;
+  const titleClr = el.color || theme.titleColor;
+  const bodyClr = theme.bodyColor;
+  const mutedClr = theme.mutedColor;
+
+  return (
+    <div
+      style={{
+        background: bg,
+        borderColor: borderClr,
+        borderWidth: `${el.borderWidth ?? 1}px`,
+        borderStyle: el.borderStyle || 'solid',
+        borderRadius: `${el.borderRadius ?? 14}px`,
+        backdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
+        WebkitBackdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
+        boxShadow:
+          el.shadow === 'none'
+            ? 'none'
+            : el.shadow === 'lg'
+            ? '0 14px 32px rgba(0,0,0,0.22)'
+            : '0 6px 20px rgba(0,0,0,0.12)',
+        fontFamily: resolveFontFamilyValue(el.fontFamily || theme.fontBody),
+      }}
+      className="relative w-full h-full overflow-hidden flex flex-col justify-between"
+    >
+      {accentPos === 'top' && !card.imageUrl && (
+        <div
+          style={{ background: accent }}
+          className="w-full h-[3px] shrink-0 opacity-95"
+        />
+      )}
+      {accentPos === 'left' && !card.imageUrl && (
+        <div
+          style={{ background: accent }}
+          className="absolute left-0 top-0 bottom-0 w-[4px] opacity-95"
+        />
+      )}
+
+      {card.imageUrl && card.imageLayout === 'background' && (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={card.imageUrl}
+            alt={card.imageAlt || card.title || 'Card visual'}
+            className="absolute inset-0 w-full h-full object-cover z-0"
+          />
+          <div
+            style={{
+              background: 'linear-gradient(180deg, rgba(7,12,24,0.18) 0%, rgba(7,12,24,0.68) 52%, rgba(7,12,24,0.94) 100%)',
+            }}
+            className="absolute inset-0 z-0"
+          />
+        </>
+      )}
+
+      {card.imageUrl && card.imageLayout !== 'background' && (
+        <div className="relative w-full h-[46%] shrink-0 overflow-hidden bg-slate-900">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={card.imageUrl}
+            alt={card.imageAlt || card.title || 'Card visual'}
+            className="w-full h-full object-cover"
+          />
+          <div
+            style={{
+              background: 'linear-gradient(180deg, rgba(0,0,0,0) 55%, rgba(7,12,24,0.65) 100%)',
+            }}
+            className="absolute inset-0"
+          />
+          {accentPos === 'top' && (
+            <div style={{ background: accent }} className="absolute top-0 left-0 right-0 h-[3px] opacity-95" />
+          )}
+        </div>
+      )}
+
+      {card.variant === 'kpi' && card.badge && !card.eyebrow && (
+        <span
+          style={{
+            backgroundColor: theme.accentSoft,
+            color: accent,
+            borderColor: `${accent}33`,
+          }}
+          className="absolute top-3 right-3.5 z-10 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none"
+        >
+          {card.badge}
+        </span>
+      )}
+
+      {(() => {
+        const hasImg = Boolean(card.imageUrl);
+        const isBgImg = hasImg && card.imageLayout === 'background';
+        const hasLeftAccent = accentPos === 'left' && !hasImg;
+        const basePad = typeof el.padding === 'number' ? el.padding : null;
+        const padTop =
+          card.variant === 'pill'
+            ? 4
+            : basePad !== null
+            ? basePad
+            : isBgImg
+            ? 16
+            : hasImg
+            ? 13
+            : 16;
+        const padRight =
+          card.variant === 'pill'
+            ? 14
+            : basePad !== null
+            ? Math.max(basePad, 16)
+            : isBgImg
+            ? 20
+            : 18;
+        const padBottom =
+          card.variant === 'pill'
+            ? 4
+            : basePad !== null
+            ? basePad
+            : isBgImg
+            ? 18
+            : hasImg
+            ? 15
+            : 16;
+        const padLeft =
+          card.variant === 'pill'
+            ? 14
+            : (basePad !== null ? Math.max(basePad, 16) : isBgImg ? 20 : 18) + (hasLeftAccent ? 6 : 0);
+
+        return (
+          <div
+            style={{
+              boxSizing: 'border-box',
+              paddingTop: `${padTop}px`,
+              paddingRight: `${padRight}px`,
+              paddingBottom: `${padBottom}px`,
+              paddingLeft: `${padLeft}px`,
+            }}
+            className={`relative z-10 flex-1 min-h-0 flex flex-col ${
+              isBgImg ? 'justify-end' : 'justify-center'
+            } gap-1.5 ${alignClass}`}
+          >
+        {(card.eyebrow || (card.badge && card.variant !== 'kpi')) && (
+          <div className={`w-full flex items-center gap-2 ${align === 'center' ? 'justify-center' : 'justify-between'}`}>
+            {card.eyebrow && (
+              <span
+                style={{ color: accent }}
+                className="text-[10px] font-bold uppercase tracking-[0.12em] truncate"
+              >
+                {card.eyebrow}
+              </span>
+            )}
+            {card.badge && (
+              <span
+                style={{
+                  backgroundColor: theme.accentSoft,
+                  color: accent,
+                  borderColor: `${accent}33`,
+                }}
+                className="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none"
+              >
+                {card.badge}
+              </span>
+            )}
+          </div>
+        )}
+
+        {card.value && (
+          <div
+            style={{
+              color: accent,
+              fontFamily: resolveFontFamilyValue(el.fontFamily || theme.fontTitle),
+              fontSize: `${el.fontSize || (card.variant === 'kpi' ? 34 : 26)}px`,
+            }}
+            className="font-extrabold tracking-tight leading-none"
+          >
+            {card.value}
+          </div>
+        )}
+
+        {card.title && (
+          <div
+            style={{
+              color: card.imageUrl && card.imageLayout === 'background' ? '#FFFFFF' : titleClr,
+              fontFamily: resolveFontFamilyValue(el.fontFamily || theme.fontTitle),
+              fontSize: card.variant === 'kpi' ? '13px' : card.variant === 'quote' ? '18px' : '15px',
+            }}
+            className={`font-bold leading-snug ${card.variant === 'quote' ? 'italic font-semibold' : ''}`}
+          >
+            {card.title}
+          </div>
+        )}
+
+        {(card.body || (!card.value && !card.title && !card.eyebrow && el.content)) && (
+          <div
+            style={{
+              color:
+                card.imageUrl && card.imageLayout === 'background'
+                  ? '#E2E8F0'
+                  : card.variant === 'kpi'
+                  ? mutedClr
+                  : bodyClr,
+              fontSize: card.variant === 'kpi' ? '11.5px' : '12.5px',
+            }}
+            className="whitespace-pre-wrap leading-relaxed opacity-90 overflow-hidden"
+          >
+            {card.body || el.content}
+          </div>
+        )}
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
+
+export function SlideChartVisual({
+  chart,
+  theme,
+}: {
+  chart: SlideChartData;
+  theme?: SlideThemeDefinition;
+}) {
+  const isDark = chart.themeMode ? chart.themeMode === 'dark' : Boolean(theme?.isDark);
+  const palette = chart.palette?.length
+    ? chart.palette
+    : theme?.chartPalette?.length
+    ? theme.chartPalette
+    : ['#245C45', '#398568', '#2563EB', '#D97706', '#7C3AED', '#0D9488'];
+  const series = chart.series?.[0] || { name: 'Data', values: [25, 50, 75, 100], color: palette[0] };
   const cats = chart.categories || ['A', 'B', 'C', 'D'];
   const vals = series.values || [25, 50, 75, 100];
   const maxVal = Math.max(1, ...vals);
-  const accent = series.color || '#245C45';
-  const palette = ['#245C45', '#398568', '#2563EB', '#D97706', '#7C3AED', '#0D9488'];
+  const accent = series.color || palette[0];
+  const titleClr = chart.textColor || theme?.chartTextColor || (isDark ? '#F8FAFC' : '#171C19');
+  const mutedClr = theme?.chartMutedColor || (isDark ? '#94A3B8' : '#6B7280');
+  const gridClr = chart.gridColor || theme?.chartGridColor || (isDark ? 'rgba(148,163,184,0.22)' : '#CBD5E1');
 
   return (
-    <div className="w-full h-full flex flex-col p-2.5 select-none">
+    <div className="w-full h-full flex flex-col p-3 select-none">
       {chart.title && (
-        <div className="text-xs font-bold text-[#171C19] text-center mb-1.5 truncate">{chart.title}</div>
+        <div style={{ color: titleClr }} className="text-xs font-bold text-left mb-1.5 px-1 truncate">
+          {chart.title}
+        </div>
       )}
       <div className="flex-1 min-h-0 flex items-center justify-center">
         {chart.chartType === 'pie' ? (
-          <svg viewBox="0 0 220 120" className="w-full h-full">
+          <svg viewBox="0 0 230 120" className="w-full h-full">
             {(() => {
               const total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
               let accAngle = -Math.PI / 2;
               return vals.map((v, idx) => {
                 const slice = (Math.max(0, v) / total) * Math.PI * 2;
-                const x1 = 62 + 44 * Math.cos(accAngle);
+                const x1 = 60 + 44 * Math.cos(accAngle);
                 const y1 = 60 + 44 * Math.sin(accAngle);
                 accAngle += slice;
-                const x2 = 62 + 44 * Math.cos(accAngle);
+                const x2 = 60 + 44 * Math.cos(accAngle);
                 const y2 = 60 + 44 * Math.sin(accAngle);
                 const largeArc = slice > Math.PI ? 1 : 0;
                 const color = palette[idx % palette.length];
                 return (
                   <g key={idx}>
-                    <path d={`M62,60 L${x1},${y1} A44,44 0 ${largeArc},1 ${x2},${y2} Z`} fill={color} />
-                    <rect x="122" y={16 + idx * 18} width="9" height="9" rx="2" fill={color} />
-                    <text x="136" y={24 + idx * 18} fontSize="10" fill="#374151">
+                    <path d={`M60,60 L${x1},${y1} A44,44 0 ${largeArc},1 ${x2},${y2} Z`} fill={color} />
+                    <rect x="118" y={16 + idx * 18} width="9" height="9" rx="2.5" fill={color} />
+                    <text x="132" y={24 + idx * 18} fontSize="9.5" fill={titleClr}>
                       {(cats[idx] || `S${idx + 1}`).slice(0, 12)}: {v}
                     </text>
                   </g>
@@ -252,26 +695,27 @@ export function SlideChartVisual({ chart }: { chart: SlideChartData }) {
             })()}
           </svg>
         ) : chart.chartType === 'line' || chart.chartType === 'area' ? (
-          <svg viewBox="0 0 260 130" className="w-full h-full">
-            <line x1="28" y1="10" x2="28" y2="105" stroke="#CBD5E1" strokeWidth="1" />
-            <line x1="28" y1="105" x2="248" y2="105" stroke="#CBD5E1" strokeWidth="1" />
+          <svg viewBox="0 0 260 132" className="w-full h-full">
+            {[25, 52, 79, 105].map((gy) => (
+              <line key={gy} x1="26" y1={gy} x2="248" y2={gy} stroke={gridClr} strokeWidth="0.9" strokeDasharray={gy === 105 ? undefined : '3 3'} />
+            ))}
             {(() => {
               const pts = vals.map((v, i) => {
                 const x = 36 + (vals.length === 1 ? 100 : (i / (vals.length - 1)) * 200);
-                const y = 100 - (Math.max(0, v) / maxVal) * 82;
+                const y = 100 - (Math.max(0, v) / maxVal) * 78;
                 return { x, y, v, label: cats[i] || `${i + 1}` };
               });
               const polyPts = pts.map((p) => `${p.x},${p.y}`).join(' ');
               const areaPts = `${pts[0]?.x || 36},105 ${polyPts} ${pts[pts.length - 1]?.x || 236},105`;
               return (
                 <>
-                  {chart.chartType === 'area' && <polygon points={areaPts} fill={accent} fillOpacity="0.18" />}
-                  <polyline fill="none" stroke={accent} strokeWidth="2.5" points={polyPts} />
+                  {chart.chartType === 'area' && <polygon points={areaPts} fill={accent} fillOpacity="0.20" />}
+                  <polyline fill="none" stroke={accent} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" points={polyPts} />
                   {pts.map((p, idx) => (
                     <g key={idx}>
                       <circle cx={p.x} cy={p.y} r="3.5" fill={accent} />
-                      <text x={p.x} y={p.y - 6} fontSize="8" textAnchor="middle" fill="#374151">{p.v}</text>
-                      <text x={p.x} y="120" fontSize="9" textAnchor="middle" fill="#6B7280">{p.label.slice(0, 8)}</text>
+                      <text x={p.x} y={p.y - 7} fontSize="8.5" fontWeight="600" textAnchor="middle" fill={titleClr}>{p.v}</text>
+                      <text x={p.x} y="121" fontSize="8.5" textAnchor="middle" fill={mutedClr}>{p.label.slice(0, 10)}</text>
                     </g>
                   ))}
                 </>
@@ -279,20 +723,21 @@ export function SlideChartVisual({ chart }: { chart: SlideChartData }) {
             })()}
           </svg>
         ) : (
-          <svg viewBox="0 0 260 130" className="w-full h-full">
-            <line x1="24" y1="10" x2="24" y2="105" stroke="#CBD5E1" strokeWidth="1" />
-            <line x1="24" y1="105" x2="250" y2="105" stroke="#CBD5E1" strokeWidth="1" />
+          <svg viewBox="0 0 260 132" className="w-full h-full">
+            {[25, 52, 79, 105].map((gy) => (
+              <line key={gy} x1="22" y1={gy} x2="250" y2={gy} stroke={gridClr} strokeWidth="0.9" strokeDasharray={gy === 105 ? undefined : '3 3'} />
+            ))}
             {vals.map((v, i) => {
-              const slotW = 216 / Math.max(1, vals.length);
-              const bw = Math.min(36, slotW * 0.62);
-              const x = 30 + i * slotW + (slotW - bw) / 2;
-              const bh = Math.max(3, (Math.max(0, v) / maxVal) * 82);
+              const slotW = 220 / Math.max(1, vals.length);
+              const bw = Math.min(34, slotW * 0.56);
+              const x = 26 + i * slotW + (slotW - bw) / 2;
+              const bh = Math.max(4, (Math.max(0, v) / maxVal) * 78);
               const y = 105 - bh;
               return (
                 <g key={i}>
-                  <rect x={x} y={y} width={bw} height={bh} rx="3" fill={palette[i % palette.length]} />
-                  <text x={x + bw / 2} y={y - 4} fontSize="8.5" fontWeight="600" textAnchor="middle" fill="#1F2937">{v}</text>
-                  <text x={x + bw / 2} y="120" fontSize="9" textAnchor="middle" fill="#6B7280">{(cats[i] || `C${i + 1}`).slice(0, 8)}</text>
+                  <rect x={x} y={y} width={bw} height={bh} rx="4" fill={palette[i % palette.length]} />
+                  <text x={x + bw / 2} y={y - 5} fontSize="8.5" fontWeight="700" textAnchor="middle" fill={titleClr}>{v}</text>
+                  <text x={x + bw / 2} y="121" fontSize="8.5" textAnchor="middle" fill={mutedClr}>{(cats[i] || `C${i + 1}`).slice(0, 10)}</text>
                 </g>
               );
             })}
@@ -338,6 +783,9 @@ export function getElementBoxStyle(el: SlideElement, theme: SlideThemeDefinition
     textDecoration: [el.underline ? 'underline' : '', el.strikethrough ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
     opacity: el.opacity ?? 1,
     boxShadow: el.shadow ? shadowMap[el.shadow] : undefined,
+    backdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
+    WebkitBackdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
+    padding: typeof el.padding === 'number' ? `${el.padding}px` : undefined,
     lineHeight: el.lineHeight || 1.38,
     letterSpacing: el.letterSpacing ? `${el.letterSpacing}px` : undefined,
   };

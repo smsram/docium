@@ -31,6 +31,7 @@ interface SlideTopBarProps {
   title: string;
   onTitleChange: (newTitle: string) => void;
   saveStatus: 'saved' | 'saving' | 'error';
+  exportingLabel?: string | null;
   starred?: boolean;
   onToggleStar: () => void;
   showBackToHome?: boolean;
@@ -43,6 +44,7 @@ interface SlideTopBarProps {
   onStartSlideshow: () => void;
   onStartPresenterView: () => void;
   onExportPptx: () => void;
+  onExportPdf: (withNotes?: boolean) => void;
   onExportHtml: () => void;
   onPrint: (withNotes?: boolean) => void;
   onImportFile: (file: File) => void;
@@ -55,6 +57,7 @@ export function SlideTopBar({
   title,
   onTitleChange,
   saveStatus,
+  exportingLabel,
   starred = false,
   onToggleStar,
   showBackToHome = true,
@@ -67,6 +70,7 @@ export function SlideTopBar({
   onStartSlideshow,
   onStartPresenterView,
   onExportPptx,
+  onExportPdf,
   onExportHtml,
   onPrint,
   onImportFile,
@@ -100,19 +104,19 @@ export function SlideTopBar({
     },
     {
       id: 'export-pdf',
-      label: 'Print / Save Slides as PDF',
-      sublabel: 'Full-bleed slides (1 per page)',
+      label: 'Download PDF Presentation',
+      sublabel: 'Direct full-bleed PDF download (1 slide/page)',
       badge: 'PDF',
-      icon: Printer,
-      onClick: () => onPrint(false),
+      icon: FileDown,
+      onClick: () => onExportPdf(false),
     },
     {
       id: 'export-pdf-notes',
-      label: 'Print Handout with Notes',
-      sublabel: 'Slides + speaker notes underneath',
-      badge: 'Notes',
+      label: 'Download PDF Handout (Notes)',
+      sublabel: 'Slides with speaker notes underneath',
+      badge: 'PDF',
       icon: FileDown,
-      onClick: () => onPrint(true),
+      onClick: () => onExportPdf(true),
     },
     {
       id: 'export-html',
@@ -155,6 +159,19 @@ export function SlideTopBar({
       icon: MonitorPlay,
       separator: true,
       onClick: onStartPresenterView,
+    },
+    {
+      id: 'print-slides',
+      label: 'Print Slides (Ctrl+P)',
+      icon: Printer,
+      separator: true,
+      onClick: () => onPrint(false),
+    },
+    {
+      id: 'print-handout',
+      label: 'Print Handout with Notes',
+      icon: Printer,
+      onClick: () => onPrint(true),
     },
   ];
 
@@ -264,9 +281,18 @@ export function SlideTopBar({
           menuWidth="w-64"
           trigger={
             <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 font-medium hover:bg-[var(--accent)] transition-colors cursor-pointer">
-              <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
-              <span className="hidden sm:inline">Export</span>
-              <ChevronDown className="h-3 w-3 opacity-60" />
+              {exportingLabel ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--primary)]" />
+                  <span className="text-[var(--primary)] font-semibold">{exportingLabel}</span>
+                </>
+              ) : (
+                <>
+                  <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
+                  <span className="hidden sm:inline">Export</span>
+                  <ChevronDown className="h-3 w-3 opacity-60" />
+                </>
+              )}
             </div>
           }
         />

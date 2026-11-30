@@ -96,6 +96,16 @@ export async function renderActiveSlideToJpeg(
         ctx.fillStyle = slide.bgOverlayColor;
         ctx.fillRect(0, 0, width, height);
       }
+      if (slide.bgOverlayGradient) {
+        const stops = parseLinearGradientStops(slide.bgOverlayGradient);
+        if (stops.length >= 2) {
+          const isVertical = /180deg|to bottom/i.test(slide.bgOverlayGradient);
+          const g = isVertical ? ctx.createLinearGradient(0, 0, 0, height) : ctx.createLinearGradient(0, 0, width, 0);
+          stops.forEach((clr, idx) => g.addColorStop(idx / Math.max(1, stops.length - 1), clr));
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, width, height);
+        }
+      }
     }
 
     // 3. Elements sorted by zIndex
@@ -138,6 +148,58 @@ export async function renderActiveSlideToJpeg(
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to render slide to image.',
     };
+  }
+}
+
+/**
+ * Samples a data-URI image on a tiny 32x18 canvas to estimate average pixel luminance (0 = black, 1 = white)
+ * across the whole image, left half (hero text zone), and bottom half (caption/closing zone).
+ * Used by compose_slide to calibrate gradient scrim opacity automatically for guaranteed readability.
+ */
+export async function estimateImageLuminance(dataUrl: string): Promise<{
+  avg: number;
+  left: number;
+  bottom: number;
+} | null> {
+  const buf = dataUrlToBuffer(dataUrl);
+  if (!buf) return null;
+  try {
+    const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+    const img = await loadImage(buf);
+    const w = 32;
+    const h = 18;
+    const canvas = createCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    let totalSum = 0;
+    let leftSum = 0;
+    let leftCount = 0;
+    let bottomSum = 0;
+    let bottomCount = 0;
+    for (let py = 0; py < h; py++) {
+      for (let px = 0; px < w; px++) {
+        const idx = (py * w + px) * 4;
+        const lum = (0.2126 * pixels[idx] + 0.7152 * pixels[idx + 1] + 0.0722 * pixels[idx + 2]) / 255;
+        totalSum += lum;
+        if (px < w * 0.58) {
+          leftSum += lum;
+          leftCount++;
+        }
+        if (py >= h * 0.45) {
+          bottomSum += lum;
+          bottomCount++;
+        }
+      }
+    }
+    const n = w * h;
+    return {
+      avg: Math.round((totalSum / n) * 100) / 100,
+      left: Math.round((leftSum / Math.max(1, leftCount)) * 100) / 100,
+      bottom: Math.round((bottomSum / Math.max(1, bottomCount)) * 100) / 100,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -258,44 +320,177 @@ async function drawSlideElement(
     ctx.strokeRect(x, y, w, h);
   }
 
-  // Table preview
+  // Video / Audio Media placeholder card for Vision inspection
+  if (el.type === 'video' || el.type === 'audio') {
+    const isAudio = el.type === 'audio' || el.mediaData?.kind === 'audio';
+    const r = el.borderRadius ?? 14;
+    ctx.fillStyle = isAudio ? parseHexOrRgba(el.bgColor || theme.surfaceBg, theme.cardBg) : '#0F172A';
+    ctx.beginPath();
+    if (ctx.roundRect && r > 0) ctx.roundRect(x, y, w, h, r);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.strokeStyle = theme.accentColor;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = isAudio ? theme.titleColor : '#FFFFFF';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(
+      `${isAudio ? '[AUDIO]' : '[VIDEO]'} ${el.mediaData?.title || el.content || 'Media'}`.slice(0, 42),
+      x + 14,
+      y + h / 2 + 5
+    );
+    ctx.restore();
+    return;
+  }
+
+  // Unified Card visual
+  if (el.type === 'card') {
+    const card = el.cardData || {};
+    const accent = card.accentColor || theme.accentColor;
+    const r = el.borderRadius ?? 14;
+    ctx.fillStyle = parseHexOrRgba(el.bgColor || theme.surfaceBg, theme.cardBg);
+    ctx.beginPath();
+    if (ctx.roundRect && r > 0) ctx.roundRect(x, y, w, h, r);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.strokeStyle = parseHexOrRgba(el.borderColor || theme.surfaceBorder, 'rgba(148,163,184,0.22)');
+    ctx.lineWidth = el.borderWidth ?? 1;
+    ctx.stroke();
+
+    const accentPos = card.accentPosition ?? (card.variant === 'kpi' ? 'top' : card.variant === 'quote' ? 'left' : 'none');
+    if (accentPos === 'top') {
+      ctx.fillStyle = accent;
+      ctx.fillRect(x + 2, y + 1, Math.max(0, w - 4), 3);
+    } else if (accentPos === 'left') {
+      ctx.fillStyle = accent;
+      ctx.fillRect(x + 1, y + 2, 4, Math.max(0, h - 4));
+    }
+
+    let cy = y + 16;
+    const hasCardPhoto = Boolean(card.imageUrl && card.imageUrl.startsWith('data:image/'));
+    if (hasCardPhoto) {
+      const buf = dataUrlToBuffer(card.imageUrl!);
+      if (buf) {
+        try {
+          const cardImg = await loadImage(buf);
+          ctx.save();
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(x, y, w, h, el.borderRadius ?? 14);
+          else ctx.rect(x, y, w, h);
+          ctx.clip();
+          if (card.imageLayout === 'background') {
+            const sc = Math.max(w / cardImg.width, h / cardImg.height);
+            const dw = cardImg.width * sc;
+            const dh = cardImg.height * sc;
+            ctx.drawImage(cardImg, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+            const g = ctx.createLinearGradient(0, y, 0, y + h);
+            g.addColorStop(0, 'rgba(7,12,24,0.2)');
+            g.addColorStop(0.55, 'rgba(7,12,24,0.72)');
+            g.addColorStop(1, 'rgba(7,12,24,0.95)');
+            ctx.fillStyle = g;
+            ctx.fillRect(x, y, w, h);
+            cy = y + Math.round(h * 0.52);
+          } else {
+            const imgH = Math.round(h * 0.46);
+            const sc = Math.max(w / cardImg.width, imgH / cardImg.height);
+            const dw = cardImg.width * sc;
+            const dh = cardImg.height * sc;
+            ctx.drawImage(cardImg, x + (w - dw) / 2, y + (imgH - dh) / 2, dw, dh);
+            cy = y + imgH + 16;
+          }
+          ctx.restore();
+        } catch {
+          // ignore invalid image buffer
+        }
+      }
+    }
+
+    const padX = accentPos === 'left' && !hasCardPhoto ? x + 18 : x + 14;
+    const innerW = Math.max(20, w - (accentPos === 'left' && !hasCardPhoto ? 30 : 28));
+    if (card.eyebrow) {
+      ctx.fillStyle = accent;
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText(card.eyebrow.toUpperCase().slice(0, 32), padX, cy);
+      cy += 16;
+    }
+    if (card.value) {
+      ctx.fillStyle = accent;
+      ctx.font = `bold ${el.fontSize || 32}px sans-serif`;
+      ctx.fillText(card.value.slice(0, 20), padX, cy + 16);
+      cy += (el.fontSize || 32) + 8;
+    }
+    if (card.title) {
+      drawWrappedText(ctx, card.title, padX, cy, innerW, Math.max(24, h - (cy - y) - 10), {
+        fontSize: card.variant === 'kpi' ? 13 : 15,
+        bold: true,
+        color: el.color || theme.titleColor,
+        align: card.align || 'left',
+      });
+      cy += 24;
+    }
+    const bodyTxt = card.body || (!card.value && !card.title && !card.eyebrow ? el.content : '');
+    if (bodyTxt && cy < y + h - 10) {
+      drawWrappedText(ctx, bodyTxt, padX, cy, innerW, Math.max(16, y + h - cy - 10), {
+        fontSize: 12,
+        bold: false,
+        color: card.variant === 'kpi' ? theme.mutedColor : theme.bodyColor,
+        align: card.align || 'left',
+      });
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Table preview (theme-aware)
   if (el.type === 'table' && el.tableData?.rows?.length) {
     const rows = el.tableData.rows.slice(0, 8);
     const cols = Math.max(1, rows[0].length);
     const rh = h / rows.length;
     const cw = w / cols;
+    const hdrBg = el.tableData.accentColor || theme.tableHeaderBg;
+    const hdrTxt = el.tableData.headerTextColor || theme.tableHeaderText;
+    const rowBg = el.tableData.rowBg || theme.tableRowBg;
+    const altBg = el.tableData.altRowBg || theme.tableRowAltBg;
+    const txtClr = el.tableData.textColor || theme.tableText;
+    const bdrClr = el.tableData.borderColor || theme.tableBorder;
     rows.forEach((row, rIdx) => {
       row.forEach((cell, cIdx) => {
         const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
-        ctx.fillStyle = isHdr ? el.tableData?.accentColor || theme.accentColor : rIdx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
+        ctx.fillStyle = isHdr ? hdrBg : rIdx % 2 === 1 ? altBg : rowBg;
         ctx.fillRect(x + cIdx * cw, y + rIdx * rh, cw, rh);
-        ctx.strokeStyle = '#CBD5E1';
+        ctx.strokeStyle = bdrClr;
         ctx.lineWidth = 1;
         ctx.strokeRect(x + cIdx * cw, y + rIdx * rh, cw, rh);
-        ctx.fillStyle = isHdr ? '#FFFFFF' : '#171C19';
+        ctx.fillStyle = isHdr ? hdrTxt : txtClr;
         ctx.font = `${isHdr ? 'bold ' : ''}11px sans-serif`;
-        ctx.fillText(String(cell).slice(0, 18), x + cIdx * cw + 6, y + rIdx * rh + rh / 2 + 4);
+        ctx.fillText(String(cell).slice(0, 22), x + cIdx * cw + 6, y + rIdx * rh + rh / 2 + 4);
       });
     });
     ctx.restore();
     return;
   }
 
-  // Chart preview
+  // Chart preview (theme-aware)
   if (el.type === 'chart' && el.chartData) {
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = '#E2E8F0';
-    ctx.strokeRect(x, y, w, h);
-    ctx.fillStyle = '#171C19';
+    const bgC = el.chartData.bgColor || el.bgColor || theme.chartBg;
+    const txtC = el.chartData.textColor || theme.chartTextColor;
+    const pal = el.chartData.palette?.length ? el.chartData.palette : theme.chartPalette;
+    ctx.fillStyle = bgC;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, el.borderRadius ?? 12);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.strokeStyle = theme.surfaceBorder;
+    ctx.stroke();
+    ctx.fillStyle = txtC;
     ctx.font = 'bold 13px sans-serif';
-    ctx.fillText(el.chartData.title || 'Chart', x + 12, y + 20);
+    ctx.fillText(el.chartData.title || 'Chart', x + 14, y + 22);
     const vals = el.chartData.series?.[0]?.values || [];
     const maxV = Math.max(1, ...vals);
     const bw = Math.max(10, (w - 40) / Math.max(1, vals.length) - 8);
     vals.forEach((v, i) => {
-      const bh = Math.max(4, (Math.max(0, v) / maxV) * (h - 55));
-      ctx.fillStyle = theme.accentColor;
+      const bh = Math.max(4, (Math.max(0, v) / maxV) * (h - 58));
+      ctx.fillStyle = pal[i % pal.length] || theme.accentColor;
       ctx.fillRect(x + 20 + i * (bw + 8), y + h - 22 - bh, bw, bh);
     });
     ctx.restore();

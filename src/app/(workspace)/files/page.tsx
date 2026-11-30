@@ -116,8 +116,22 @@ function FilesLibraryContent() {
     }
   };
 
+  const formatCounts = useMemo(
+    () => ({
+      all:
+        documents.filter((d) => !d.trashed).length +
+        sheets.filter((s) => !s.trashed).length +
+        slides.filter((sl) => !sl.trashed).length +
+        pdfs.filter((p) => !p.trashed).length,
+      doc: documents.filter((d) => !d.trashed).length,
+      sheet: sheets.filter((s) => !s.trashed).length,
+      slide: slides.filter((sl) => !sl.trashed).length,
+    }),
+    [documents, sheets, slides, pdfs]
+  );
+
   return (
-    <div className="p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
+    <div className="docium-page-enter p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
         <div>
@@ -169,51 +183,36 @@ function FilesLibraryContent() {
       {/* Filter Tabs & Search Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         {/* Format Selector Pills */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
-          <button
-            onClick={() => handleFilterChange('all')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              filterType === 'all'
-                ? 'bg-[var(--primary)] text-white shadow-2xs'
-                : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>All Files</span>
-          </button>
-          <button
-            onClick={() => handleFilterChange('doc')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              filterType === 'doc'
-                ? 'bg-[var(--primary)] text-white shadow-2xs'
-                : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Documents</span>
-          </button>
-          <button
-            onClick={() => handleFilterChange('sheet')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              filterType === 'sheet'
-                ? 'bg-[var(--primary)] text-white shadow-2xs'
-                : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-            }`}
-          >
-            <Table className="h-3.5 w-3.5" />
-            <span>Spreadsheets</span>
-          </button>
-          <button
-            onClick={() => handleFilterChange('slide')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-              filterType === 'slide'
-                ? 'bg-[var(--primary)] text-white shadow-2xs'
-                : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-            }`}
-          >
-            <Presentation className="h-3.5 w-3.5" />
-            <span>Presentations</span>
-          </button>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+          {(
+            [
+              { id: 'all', label: 'All Files', icon: Layers, count: formatCounts.all },
+              { id: 'doc', label: 'Documents', icon: FileText, count: formatCounts.doc },
+              { id: 'sheet', label: 'Spreadsheets', icon: Table, count: formatCounts.sheet },
+              { id: 'slide', label: 'Presentations', icon: Presentation, count: formatCounts.slide },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = filterType === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleFilterChange(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer ${
+                  active
+                    ? 'bg-[var(--primary)] text-white shadow-2xs'
+                    : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+                <span className={`text-[10px] font-mono px-1.5 rounded-full ${active ? 'bg-white/20 text-white' : 'bg-[var(--accent)] text-[var(--text-muted)]'}`}>
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Search & Sort */}
@@ -269,7 +268,7 @@ function FilesLibraryContent() {
           {allFiles.map((file) => (
             <div
               key={file.id}
-              className="group relative flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--primary)] hover:shadow-xs transition-all"
+              className="docium-card-hover group relative flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--primary)]/60 hover:shadow-md"
             >
               <div>
                 <div className="flex items-center justify-between mb-3">

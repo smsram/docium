@@ -530,6 +530,14 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
     case 'read_slide_details':
     case 'inspect_active_slide':
       return 'Inspecting presentation slide';
+    case 'compose_slide':
+      return 'Composing presentation slide';
+    case 'compose_animated_sequence':
+      return 'Composing animated Morph slide sequence';
+    case 'rename_presentation':
+      return 'Renaming presentation deck';
+    case 'insert_slide_media':
+      return 'Inserting presentation media';
     case 'add_slide':
     case 'update_slide':
     case 'delete_slide':
@@ -1846,6 +1854,9 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'get_deck_overview',
       'read_slide_details',
       'inspect_active_slide',
+      'rename_presentation',
+      'compose_slide',
+      'compose_animated_sequence',
       'add_slide',
       'update_slide',
       'delete_slide',
@@ -1858,12 +1869,12 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'update_slide_element',
       'delete_slide_element',
       'arrange_slide_elements',
-      'decorate_slide',
       'set_slide_transition',
       'set_element_animation',
       'insert_slide_table',
       'insert_slide_chart',
       'insert_slide_image',
+      'insert_slide_media',
       'configure_slide_numbers',
       'set_slide_size',
       'find_and_replace_slides',
@@ -2684,6 +2695,73 @@ Report this exact API error to the user so they can verify their API key or prov
 
     // If no tool calls were made in this round
     if (pendingCalls.length === 0) {
+      // Automatic multi-iteration continuation / action enforcement for Presentation (Slides) workspaces!
+      // Prevents the agent from aborting after image search or reasoning repetition loops without creating slides.
+      if (workspaceType === 'slide' && loopCount < dynamicBudget - 1) {
+        const SLIDE_MUTATION_TOOLS = new Set([
+          'compose_slide',
+          'compose_animated_sequence',
+          'add_slide',
+          'update_slide',
+          'delete_slide',
+          'duplicate_slide',
+          'reorder_slides',
+          'set_slide_layout',
+          'apply_presentation_theme',
+          'set_slide_background',
+          'add_slide_element',
+          'update_slide_element',
+          'delete_slide_element',
+          'arrange_slide_elements',
+          'decorate_slide',
+          'set_slide_transition',
+          'set_element_animation',
+          'insert_slide_table',
+          'insert_slide_chart',
+          'insert_slide_image',
+          'insert_slide_media',
+          'rename_presentation',
+          'configure_slide_numbers',
+          'manage_slide_sections',
+          'set_slide_size',
+          'find_and_replace_slides',
+        ]);
+        const slideMutationExecuted = executedToolsRecord.some(
+          (t) => t.success && SLIDE_MUTATION_TOOLS.has(t.name)
+        );
+        const isSlideActionPrompt =
+          /\b(create|make|build|design|generate|compose|add|update|edit|redesign|change|insert|animate|morph|theme|export|rename|slide|slides|deck|presentation|ppt|pptx)\b/i.test(
+            userPrompt
+          );
+
+        if (
+          repetitionLoopAborted ||
+          roundFinishReason === 'length' ||
+          (isSlideActionPrompt && !slideMutationExecuted)
+        ) {
+          dynamicBudget = Math.min(MAX_DYNAMIC_BUDGET, dynamicBudget + 3);
+          console.log(
+            `[DOCIUM Agent] Slide action enforcement: round ${loopCount} ended with 0 tool calls (finishReason=${roundFinishReason || 'stop'}, repetitionAborted=${repetitionLoopAborted}, slideMutationExecuted=${slideMutationExecuted}). Prompting immediate slide tool execution with /no_think...`
+          );
+          messages.push({
+            role: 'assistant',
+            content: assistantContent.trim() || 'Ready to compose the presentation slides.',
+          });
+          messages.push({
+            role: 'user',
+            content: slideMutationExecuted
+              ? `/no_think\n[SYSTEM CONTINUATION] Your previous turn stopped before finishing the remaining slides/actions. Do NOT write lengthy reasoning. Immediately call "compose_slide" (or "compose_animated_sequence" / "set_slide_transition" / "export_presentation") for the REMAINING slides only, then summarize concisely when done. /no_think`
+              : `/no_think\n[SYSTEM ACTION ENFORCEMENT] Do NOT overthink or debate coordinates. Immediately call "compose_slide" (or "compose_animated_sequence") RIGHT NOW using the verified image URLs already retrieved! Remember:
+- Slide 1: mode "replace", slideNumber 1, applyThemeToDeck true, deckTitle set cleanly.
+- Multi-image Bento Grids: pass "imageUrl" directly inside each item of "items" on "compose_slide" (archetype "bento_grid") — ONE call renders all 4 photo panels automatically!
+- Before/After + Workflow diagrams: pass "items" + "transitionBadge" + "workflowNodes" directly to "compose_slide" (archetype "comparison_cards") — ONE call renders the full comparison + diagram!
+- Closing slides with takeaways: pass "items" (up to 3) + "ctaText" + "imageUrl" directly to "compose_slide" (archetype "closing_cta")!
+Execute the first slide tool calls now for: "${userPrompt.slice(0, 600)}" /no_think`,
+          });
+          continue;
+        }
+      }
+
       // Automatic multi-iteration continuation when a round hit max output token limit
       if (
         roundFinishReason === 'length' &&

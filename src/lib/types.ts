@@ -537,6 +537,47 @@ export interface SlideAnimationConfig {
   order: number;
 }
 
+export type SlideMotionStyle =
+  | 'morph'
+  | 'rotating_wheel'
+  | 'image_slider'
+  | 'zoom'
+  | 'pan_scroll'
+  | 'parallax'
+  | 'circular_reveal'
+  | 'door_curtain'
+  | 'flip_3d'
+  | 'kinetic_typography'
+  | 'timeline_sweep'
+  | 'progressive_infographic'
+  | 'card_stack'
+  | 'split_merge'
+  | 'photo_crop';
+
+export type SlideClipShape =
+  | 'none'
+  | 'circle'
+  | 'pill'
+  | 'arch'
+  | 'diamond'
+  | 'hexagon'
+  | 'strip'
+  | 'rounded_frame';
+
+export interface SlideMediaData {
+  kind: 'video' | 'audio';
+  src: string;
+  posterUrl?: string;
+  title?: string;
+  mimeType?: string;
+  autoplay?: boolean;
+  loop?: boolean;
+  muted?: boolean;
+  controls?: boolean;
+  hideDuringShow?: boolean;
+  playAcrossSlides?: boolean;
+}
+
 export type SlideTransitionType =
   | 'none'
   | 'cut'
@@ -556,7 +597,10 @@ export type SlideTransitionType =
   | 'cube'
   | 'dissolve'
   | 'blinds'
-  | 'clock';
+  | 'clock'
+  | 'circular_reveal'
+  | 'curtain'
+  | 'door';
 
 export interface SlideTransitionConfig {
   type: SlideTransitionType;
@@ -571,6 +615,12 @@ export interface SlideTableData {
   headerRow?: boolean;
   accentColor?: string;
   striped?: boolean;
+  themeMode?: 'light' | 'dark';
+  headerTextColor?: string;
+  rowBg?: string;
+  altRowBg?: string;
+  textColor?: string;
+  borderColor?: string;
 }
 
 export interface SlideChartData {
@@ -578,11 +628,32 @@ export interface SlideChartData {
   title?: string;
   categories: string[];
   series: { name: string; values: number[]; color?: string }[];
+  themeMode?: 'light' | 'dark';
+  bgColor?: string;
+  textColor?: string;
+  gridColor?: string;
+  palette?: string[];
+}
+
+export interface SlideCardData {
+  variant?: 'kpi' | 'feature' | 'milestone' | 'quote' | 'callout' | 'pill';
+  eyebrow?: string;
+  value?: string;
+  title?: string;
+  body?: string;
+  badge?: string;
+  accentColor?: string;
+  accentPosition?: 'top' | 'left' | 'none';
+  align?: 'left' | 'center';
+  imageUrl?: string;
+  imageAlt?: string;
+  imageLayout?: 'top' | 'background';
 }
 
 export interface SlideElement {
   id: string;
-  type: 'title' | 'subtitle' | 'text' | 'image' | 'shape' | 'table' | 'chart' | 'equation' | 'link' | 'code';
+  morphId?: string;
+  type: 'title' | 'subtitle' | 'text' | 'image' | 'shape' | 'table' | 'chart' | 'equation' | 'link' | 'code' | 'card' | 'video' | 'audio';
   content: string;
   x: number;
   y: number;
@@ -594,6 +665,8 @@ export interface SlideElement {
   color?: string;
   bgColor?: string;
   gradient?: string;
+  backdropBlur?: number;
+  padding?: number;
   borderColor?: string;
   borderWidth?: number;
   borderStyle?: 'solid' | 'dashed' | 'dotted';
@@ -611,10 +684,16 @@ export interface SlideElement {
   letterSpacing?: number;
   listType?: 'none' | 'bullet' | 'numbered';
   shapeKind?: SlideShapeKind;
+  clipShape?: SlideClipShape;
   imageAlt?: string;
   imageFit?: 'contain' | 'cover' | 'fill';
+  imageZoom?: number;
+  imageOffsetX?: number;
+  imageOffsetY?: number;
   tableData?: SlideTableData;
   chartData?: SlideChartData;
+  cardData?: SlideCardData;
+  mediaData?: SlideMediaData;
   href?: string;
   locked?: boolean;
   hidden?: boolean;
@@ -633,8 +712,10 @@ export interface SlidePage {
   bgImageFit?: 'cover' | 'contain';
   bgImageOpacity?: number;
   bgOverlayColor?: string;
+  bgOverlayGradient?: string;
   theme?: SlideThemeId | string;
   layout?: SlideLayoutType | string;
+  motionStyle?: SlideMotionStyle;
   transition?: SlideTransitionConfig;
   hidden?: boolean;
   showSlideNumber?: boolean;

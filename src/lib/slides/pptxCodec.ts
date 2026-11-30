@@ -3,6 +3,75 @@ import { formatSlideNumberLabel, getThemeDefinition, shouldShowSlideNumber, SLID
 import { resolveFontFamilyValue } from '@/lib/editor/fontCatalog';
 import { formatMathExpression } from '@/lib/editor/mathUtils';
 
+function cssSafeFont(font?: string): string {
+  return resolveFontFamilyValue(font).replace(/"/g, "'");
+}
+
+function getClipShapeCss(clipShape?: SlideElement['clipShape'], borderRadius?: number): string {
+  switch (clipShape) {
+    case 'circle':
+      return 'border-radius:9999px;clip-path:circle(50% at 50% 50%)';
+    case 'pill':
+      return 'border-radius:9999px';
+    case 'arch':
+      return 'border-radius:999px 999px 14px 14px';
+    case 'diamond':
+      return 'clip-path:polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)';
+    case 'hexagon':
+      return 'clip-path:polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0% 50%)';
+    case 'strip':
+      return `border-radius:${borderRadius ?? 28}px`;
+    case 'rounded_frame':
+      return `border-radius:${borderRadius ?? 22}px`;
+    default:
+      return borderRadius ? `border-radius:${borderRadius}px` : '';
+  }
+}
+
+function mapClipShapeToOoxmlGeom(clipShape?: SlideElement['clipShape'], borderRadius?: number): string {
+  switch (clipShape) {
+    case 'circle':
+      return '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>';
+    case 'diamond':
+      return '<a:prstGeom prst="diamond"><a:avLst/></a:prstGeom>';
+    case 'hexagon':
+      return '<a:prstGeom prst="hexagon"><a:avLst/></a:prstGeom>';
+    case 'pill':
+      return '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>';
+    case 'arch':
+      return '<a:prstGeom prst="round2SameRect"><a:avLst><a:gd name="adj1" fmla="val 50000"/><a:gd name="adj2" fmla="val 4000"/></a:avLst></a:prstGeom>';
+    case 'strip':
+    case 'rounded_frame':
+      return '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 12000"/></a:avLst></a:prstGeom>';
+    default:
+      return borderRadius && borderRadius > 0
+        ? '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 6500"/></a:avLst></a:prstGeom>'
+        : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
+  }
+}
+
+function mediaMimeForExt(ext: string): string {
+  const e = ext.toLowerCase();
+  if (e === 'jpg' || e === 'jpeg') return 'image/jpeg';
+  if (e === 'png' || e === 'gif' || e === 'webp' || e === 'bmp') return `image/${e}`;
+  if (e === 'svg') return 'image/svg+xml';
+  if (e === 'mp4' || e === 'm4v') return 'video/mp4';
+  if (e === 'webm') return 'video/webm';
+  if (e === 'mov') return 'video/quicktime';
+  if (e === 'ogv') return 'video/ogg';
+  if (e === 'mp3') return 'audio/mpeg';
+  if (e === 'wav') return 'audio/wav';
+  if (e === 'ogg' || e === 'oga') return 'audio/ogg';
+  if (e === 'm4a') return 'audio/mp4';
+  return 'application/octet-stream';
+}
+
+function extractYouTubeThumb(src?: string): string | null {
+  if (!src) return null;
+  const m = src.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
+  return m ? `https://img.youtube.com/vi/${m[1]}/hqdefault.jpg` : null;
+}
+
 function escapeXml(str: string): string {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -21,14 +90,67 @@ function unescapeXml(str: string): string {
     .replace(/&apos;|&#39;/g, "'");
 }
 
-function toHex6(color?: string, fallback = '171C19'): string {
-  if (!color) return fallback;
-  const clean = color.replace('#', '').trim().toUpperCase();
-  if (/^[0-9A-F]{6}$/.test(clean)) return clean;
-  if (/^[0-9A-F]{3}$/.test(clean)) {
-    return `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`;
+function parseColorWithAlpha(
+  color?: string,
+  fallbackHex = '171C19'
+): { hex: string; alphaVal?: number } {
+  if (!color) return { hex: fallbackHex };
+  const raw = color.trim();
+  if (!raw || raw === 'transparent' || raw === 'none') {
+    return { hex: fallbackHex, alphaVal: 0 };
   }
-  return fallback;
+  const rgbaMatch = raw.match(
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9.]+))?\s*\)$/i
+  );
+  if (rgbaMatch) {
+    const r = Math.min(255, Math.max(0, Number(rgbaMatch[1])));
+    const g = Math.min(255, Math.max(0, Number(rgbaMatch[2])));
+    const b = Math.min(255, Math.max(0, Number(rgbaMatch[3])));
+    const hex = [r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const a = rgbaMatch[4] !== undefined ? Math.min(1, Math.max(0, Number(rgbaMatch[4]))) : 1;
+    return { hex, alphaVal: a < 0.995 ? Math.round(a * 100000) : undefined };
+  }
+  const clean = raw.replace('#', '').toUpperCase();
+  if (/^[0-9A-F]{8}$/.test(clean)) {
+    const a = parseInt(clean.slice(6, 8), 16) / 255;
+    return { hex: clean.slice(0, 6), alphaVal: a < 0.995 ? Math.round(a * 100000) : undefined };
+  }
+  if (/^[0-9A-F]{6}$/.test(clean)) return { hex: clean };
+  if (/^[0-9A-F]{3}$/.test(clean)) {
+    return { hex: `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}` };
+  }
+  return { hex: fallbackHex };
+}
+
+function toHex6(color?: string, fallback = '171C19'): string {
+  return parseColorWithAlpha(color, fallback).hex;
+}
+
+function buildOoxmlSolidFill(color?: string, fallbackHex = '171C19'): string {
+  const { hex, alphaVal } = parseColorWithAlpha(color, fallbackHex);
+  if (alphaVal === 0) return '<a:noFill/>';
+  const alphaTag = alphaVal !== undefined ? `<a:alpha val="${alphaVal}"/>` : '';
+  return `<a:solidFill><a:srgbClr val="${hex}">${alphaTag}</a:srgbClr></a:solidFill>`;
+}
+
+function buildOoxmlGradFillFromCss(gradientCss?: string): string | null {
+  if (!gradientCss || !gradientCss.includes('linear-gradient')) return null;
+  const stops = gradientCss.match(/rgba?\([^)]+\)|#[0-9a-fA-F]{3,8}/g);
+  if (!stops || stops.length < 2) return null;
+  const degMatch = gradientCss.match(/(\d+(?:\.\d+)?)deg/i);
+  // CSS 90deg = left->right (OOXML 0), CSS 180deg = top->bottom (OOXML 5400000), CSS 135deg = diag (OOXML 2700000)
+  const cssDeg = degMatch ? Number(degMatch[1]) : 135;
+  const ooxmlDeg = ((cssDeg - 90 + 360) % 360);
+  const ang = Math.round(ooxmlDeg * 60000);
+  const gsXml = stops
+    .map((clr, idx) => {
+      const pos = Math.round((idx / Math.max(1, stops.length - 1)) * 100000);
+      const { hex, alphaVal } = parseColorWithAlpha(clr, '0F172A');
+      const alphaTag = alphaVal !== undefined ? `<a:alpha val="${alphaVal}"/>` : '';
+      return `<a:gs pos="${pos}"><a:srgbClr val="${hex}">${alphaTag}</a:srgbClr></a:gs>`;
+    })
+    .join('');
+  return `<a:gradFill flip="none" rotWithShape="1"><a:gsLst>${gsXml}</a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`;
 }
 
 function getSlideDimsEmu(aspectRatio?: PresentationItem['aspectRatio']): { cx: number; cy: number; type: string } {
@@ -90,19 +212,25 @@ function mapTransitionTag(slide: SlidePage): string {
   const spd = tr.durationMs <= 300 ? 'fast' : tr.durationMs <= 600 ? 'med' : 'slow';
   switch (tr.type) {
     case 'cut': return `<p:transition spd="${spd}"><p:cut/></p:transition>`;
-    case 'fade':
     case 'morph':
+      return `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p16="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p16"><p:transition spd="${spd}"><p16:morph option="byObject"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="${spd}"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>`;
+    case 'fade':
     case 'flash':
       return `<p:transition spd="${spd}"><p:fade/></p:transition>`;
     case 'push': return `<p:transition spd="${spd}"><p:push dir="r"/></p:transition>`;
     case 'wipe': return `<p:transition spd="${spd}"><p:wipe dir="r"/></p:transition>`;
-    case 'split': return `<p:transition spd="${spd}"><p:split/></p:transition>`;
+    case 'split':
+    case 'curtain':
+    case 'door':
+      return `<p:transition spd="${spd}"><p:split/></p:transition>`;
     case 'reveal':
     case 'uncover':
       return `<p:transition spd="${spd}"><p:pull dir="l"/></p:transition>`;
     case 'cover': return `<p:transition spd="${spd}"><p:cover dir="r"/></p:transition>`;
     case 'random_bars': return `<p:transition spd="${spd}"><p:randomBar/></p:transition>`;
-    case 'shape': return `<p:transition spd="${spd}"><p:circle/></p:transition>`;
+    case 'shape':
+    case 'circular_reveal':
+      return `<p:transition spd="${spd}"><p:circle/></p:transition>`;
     case 'zoom': return `<p:transition spd="${spd}"><p:zoom/></p:transition>`;
     case 'dissolve': return `<p:transition spd="${spd}"><p:dissolve/></p:transition>`;
     case 'blinds': return `<p:transition spd="${spd}"><p:blinds/></p:transition>`;
@@ -163,16 +291,36 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
     }
 
     const shapesXml: string[] = [];
-    slide.elements.forEach((el, elIdx) => {
-      if (el.hidden) return;
-      const x = Math.round((Math.max(0, el.x) / 100) * dims.cx);
-      const y = Math.round((Math.max(0, el.y) / 100) * dims.cy);
-      const cx = Math.max(91440, Math.round((Math.max(2, el.width) / 100) * dims.cx));
-      const cy = Math.max(91440, Math.round((Math.max(2, el.height) / 100) * dims.cy));
-      const spId = elIdx + 2;
-      const rotAttr = el.rotation ? ` rot="${Math.round(el.rotation * 60000)}"` : '';
+    let nextSpId = 2;
 
-      // Images (data URI)
+    // Optional full-slide scrim overlay right behind content elements when bgImage has overlay scrim
+    if (slide.bgImage && (slide.bgOverlayGradient || slide.bgOverlayColor)) {
+      const scrimFill =
+        buildOoxmlGradFillFromCss(slide.bgOverlayGradient) ||
+        buildOoxmlSolidFill(slide.bgOverlayColor || 'rgba(8,13,26,0.65)', '080D1A');
+      const scrimId = nextSpId++;
+      shapesXml.push(`<p:sp>
+        <p:nvSpPr><p:cNvPr id="${scrimId}" name="Background Scrim"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${dims.cx}" cy="${dims.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${scrimFill}<a:ln><a:noFill/></a:ln></p:spPr>
+      </p:sp>`);
+    }
+
+    const orderedElements = [...slide.elements]
+      .filter((e) => !e.hidden)
+      .sort((a, b) => (a.zIndex ?? 2) - (b.zIndex ?? 2));
+
+    orderedElements.forEach((el) => {
+      // Preserve off-canvas negative coordinates for Morph slides (Dream Liu / Parallax scenes)
+      const x = Math.round((el.x / 100) * dims.cx);
+      const y = Math.round((el.y / 100) * dims.cy);
+      const cx = Math.max(91440, Math.round((Math.max(1, el.width) / 100) * dims.cx));
+      const cy = Math.max(32000, Math.round((Math.max(0.5, el.height) / 100) * dims.cy));
+      const spId = nextSpId++;
+      const rotAttr = el.rotation ? ` rot="${Math.round(el.rotation * 60000)}"` : '';
+      const shapeName = (fallback: string) =>
+        el.morphId ? `!!${escapeXml(el.morphId)}` : escapeXml(fallback);
+
+      // Images (data URI) with native OOXML shape masking (`clipShape`) & `!!morphId`
       if (el.type === 'image' && el.content?.startsWith('data:image/')) {
         const mimeMatch = el.content.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
         if (mimeMatch) {
@@ -184,30 +332,85 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
           relsForSlide.push(
             `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../${mFile}"/>`
           );
+          const geom = mapClipShapeToOoxmlGeom(el.clipShape, el.borderRadius);
           shapesXml.push(`<p:pic>
-            <p:nvPicPr><p:cNvPr id="${spId}" name="Picture ${spId}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+            <p:nvPicPr><p:cNvPr id="${spId}" name="${shapeName(`Picture ${spId}`)}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
             <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
-            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>${geom}</p:spPr>
           </p:pic>`);
           return;
         }
       }
 
-      // Native PowerPoint Table
+      // Multimedia (Video & Audio — embedded binary media or clickable online media poster card)
+      if (el.type === 'video' || el.type === 'audio') {
+        const media = el.mediaData || {
+          kind: el.type === 'audio' ? ('audio' as const) : ('video' as const),
+          src: el.content || '',
+          title: el.type === 'audio' ? 'Audio Track' : 'Video Clip',
+        };
+        const isAudio = media.kind === 'audio' || el.type === 'audio';
+        const dataMatch = media.src?.match(/^data:(video|audio)\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
+        if (dataMatch) {
+          const rawSub = dataMatch[2].toLowerCase();
+          const ext = rawSub === 'mpeg' ? 'mp3' : rawSub === 'quicktime' ? 'mov' : rawSub === 'x-wav' ? 'wav' : rawSub;
+          slideMediaCounter.count++;
+          const mFile = `media/media${slideMediaCounter.count}.${ext}`;
+          mediaFiles.push({ path: `ppt/${mFile}`, base64: dataMatch[3], ext });
+          const mediaRelId = `rId${nextRelId++}`;
+          relsForSlide.push(
+            `<Relationship Id="${mediaRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${isAudio ? 'audio' : 'video'}" Target="../${mFile}"/>`
+          );
+          const mediaTag = isAudio
+            ? `<a:audioFile r:link="${mediaRelId}"/>`
+            : `<a:videoFile r:link="${mediaRelId}"/>`;
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(media.title || (isAudio ? 'Audio' : 'Video'))}"/><p:cNvSpPr/><p:nvPr>${mediaTag}</p:nvPr></p:nvSpPr>
+            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 10000"/></a:avLst></a:prstGeom>${buildOoxmlSolidFill(isAudio ? theme.cardBg : '#0F172A', '0F172A')}<a:ln w="12700">${buildOoxmlSolidFill(theme.accentColor, '38BDF8')}</a:ln></p:spPr>
+            <p:txBody><a:bodyPr anchor="ctr" wrap="square"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1300" b="1"><a:solidFill><a:srgbClr val="${isAudio ? toHex6(theme.titleColor) : 'FFFFFF'}"/></a:solidFill></a:rPr><a:t>${escapeXml((isAudio ? '🔊 ' : '▶ ') + (media.title || (isAudio ? 'Audio Track' : 'Video Clip')))}</a:t></a:r></a:p></p:txBody>
+          </p:sp>`);
+          return;
+        }
+        // Online Video/Audio URL -> Clickable PowerPoint card with native hyperlink
+        let linkAttr = '';
+        if (media.src && /^https?:\/\//i.test(media.src)) {
+          const hRelId = `rId${nextRelId++}`;
+          relsForSlide.push(
+            `<Relationship Id="${hRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeXml(media.src)}" TargetMode="External"/>`
+          );
+          linkAttr = `<a:hlinkClick r:id="${hRelId}"/>`;
+        }
+        shapesXml.push(`<p:sp>
+          <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(media.title || (isAudio ? 'Audio Link' : 'Online Video'))}">${linkAttr}</p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+          <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 10000"/></a:avLst></a:prstGeom>${buildOoxmlSolidFill(isAudio ? theme.cardBg : '#0F172A', '0F172A')}<a:ln w="12700">${buildOoxmlSolidFill(theme.accentColor, '38BDF8')}</a:ln></p:spPr>
+          <p:txBody><a:bodyPr anchor="ctr" wrap="square"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1400" b="1"><a:solidFill><a:srgbClr val="${isAudio ? toHex6(theme.titleColor) : 'FFFFFF'}"/></a:solidFill></a:rPr><a:t>${escapeXml((isAudio ? '🔊 ' : '▶ ') + (media.title || (isAudio ? 'Audio Media' : 'Online Video')))}</a:t></a:r></a:p><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="950"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:rPr><a:t>${escapeXml(media.src.slice(0, 72))}</a:t></a:r></a:p></p:txBody>
+        </p:sp>`);
+        return;
+      }
+
+      // Native PowerPoint Table (theme-aware dark/light)
       if (el.type === 'table' && el.tableData?.rows?.length) {
         const rows = el.tableData.rows;
         const colsCount = Math.max(1, rows[0]?.length || 1);
         const colW = Math.round(cx / colsCount);
         const rowH = Math.round(cy / Math.max(1, rows.length));
         const gridCols = Array.from({ length: colsCount }, () => `<a:gridCol w="${colW}"/>`).join('');
+        const bdrClr = toHex6(el.tableData.borderColor || theme.tableBorder, 'CBD5E1');
         const trs = rows
           .map((row, rIdx) => {
             const isHdr = el.tableData?.headerRow !== false && rIdx === 0;
             const tds = row
               .map((cellTxt) => {
-                const fillHex = isHdr ? toHex6(el.tableData?.accentColor || theme.accentColor, '245C45') : rIdx % 2 === 1 ? 'F8FAF8' : 'FFFFFF';
-                const txtHex = isHdr ? 'FFFFFF' : '171C19';
-                return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="1200"${isHdr ? ' b="1"' : ''}><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(cellTxt || '')}</a:t></a:r></a:p></a:txBody><a:tcPr><a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill></a:tcPr></a:tc>`;
+                const fillXmlCell = isHdr
+                  ? buildOoxmlSolidFill(el.tableData?.accentColor || theme.tableHeaderBg, '245C45')
+                  : rIdx % 2 === 1
+                  ? buildOoxmlSolidFill(el.tableData?.altRowBg || theme.tableRowAltBg, 'F8FAF8')
+                  : buildOoxmlSolidFill(el.tableData?.rowBg || theme.tableRowBg, 'FFFFFF');
+                const txtHex = isHdr
+                  ? toHex6(el.tableData?.headerTextColor || theme.tableHeaderText, 'FFFFFF')
+                  : toHex6(el.tableData?.textColor || theme.tableText, '171C19');
+                const cellBdr = `<a:lnL w="12700"><a:solidFill><a:srgbClr val="${bdrClr}"/></a:solidFill></a:lnL><a:lnR w="12700"><a:solidFill><a:srgbClr val="${bdrClr}"/></a:solidFill></a:lnR><a:lnT w="12700"><a:solidFill><a:srgbClr val="${bdrClr}"/></a:solidFill></a:lnT><a:lnB w="12700"><a:solidFill><a:srgbClr val="${bdrClr}"/></a:solidFill></a:lnB>`;
+                return `<a:tc><a:txBody><a:bodyPr lIns="91440" rIns="91440" tIns="54864" bIns="54864" anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr sz="1150"${isHdr ? ' b="1"' : ''}><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(cellTxt || '')}</a:t></a:r></a:p></a:txBody><a:tcPr>${cellBdr}${fillXmlCell}</a:tcPr></a:tc>`;
               })
               .join('');
             return `<a:tr h="${rowH}">${tds}</a:tr>`;
@@ -221,29 +424,211 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
         return;
       }
 
-      // Text boxes, Titles, Subtitles, Shapes, Charts (summary card)
+      // Unified Designer Card (rounded surface + multi-styled paragraphs + accent bar)
+      if (el.type === 'card') {
+        const card = el.cardData || {};
+        const accent = card.accentColor || theme.accentColor;
+        const accentHex = toHex6(accent, toHex6(theme.accentColor));
+        const fillXml = buildOoxmlSolidFill(el.bgColor || theme.surfaceBg, toHex6(theme.cardBg));
+        const bdrClr = parseColorWithAlpha(el.borderColor || theme.surfaceBorder, toHex6(theme.accentColor));
+        const lineXml =
+          bdrClr.alphaVal === 0
+            ? '<a:ln><a:noFill/></a:ln>'
+            : `<a:ln w="12700"><a:solidFill><a:srgbClr val="${bdrClr.hex}">${bdrClr.alphaVal !== undefined ? `<a:alpha val="${bdrClr.alphaVal}"/>` : ''}</a:srgbClr></a:solidFill></a:ln>`;
+        const fontTitle = (resolveFontFamilyValue(el.fontFamily || theme.fontTitle).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
+        const fontBody = (resolveFontFamilyValue(el.fontFamily || theme.fontBody).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
+        const algn = card.align === 'center' ? 'ctr' : 'l';
+        const titleHex = toHex6(el.color || theme.titleColor);
+        const bodyHex = toHex6(card.variant === 'kpi' ? theme.mutedColor : theme.bodyColor);
+        const isPill = card.variant === 'pill';
+        const roundAdj = isPill ? '50000' : '8500';
+
+        const cardParas: string[] = [];
+        if (card.eyebrow) {
+          cardParas.push(
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="950" b="1"><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(card.eyebrow.toUpperCase())}</a:t></a:r></a:p>`
+          );
+        }
+        if (card.badge && !isPill) {
+          cardParas.push(
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="900" b="1"><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(card.badge)}</a:t></a:r></a:p>`
+          );
+        }
+        if (card.value) {
+          const valSz = Math.round((el.fontSize || (card.variant === 'kpi' ? 30 : 24)) * 100);
+          cardParas.push(
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${valSz}" b="1"><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontTitle)}"/></a:rPr><a:t>${escapeXml(card.value)}</a:t></a:r></a:p>`
+          );
+        }
+        if (card.title) {
+          const tSz = card.variant === 'kpi' ? 1300 : card.variant === 'quote' ? 1800 : 1500;
+          cardParas.push(
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${tSz}" b="1"${card.variant === 'quote' ? ' i="1"' : ''}><a:solidFill><a:srgbClr val="${titleHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontTitle)}"/></a:rPr><a:t>${escapeXml(card.title)}</a:t></a:r></a:p>`
+          );
+        }
+        const bodyTxt = card.body || (!card.value && !card.title && !card.eyebrow ? el.content : '');
+        if (bodyTxt) {
+          bodyTxt.split(/\r?\n/).forEach((line) => {
+            cardParas.push(
+              `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="1150"><a:solidFill><a:srgbClr val="${bodyHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+            );
+          });
+        }
+        if (!cardParas.length) {
+          cardParas.push(`<a:p><a:endParaRPr lang="en-US" sz="1200"/></a:p>`);
+        }
+
+        const isBgPhoto = Boolean(card.imageUrl && card.imageLayout === 'background');
+        const isTopPhoto = Boolean(card.imageUrl && card.imageLayout !== 'background');
+        const effectiveTitleHex = isBgPhoto ? 'FFFFFF' : titleHex;
+        const effectiveBodyHex = isBgPhoto ? 'E2E8F0' : bodyHex;
+
+        // Re-tint title/body paragraphs for dark-scrimmed background photo cards
+        const finalCardParas = isBgPhoto
+          ? cardParas.map((p) => p.replaceAll(`val="${titleHex}"`, `val="${effectiveTitleHex}"`).replaceAll(`val="${bodyHex}"`, `val="${effectiveBodyHex}"`))
+          : cardParas;
+
+        let cardImgRelId: string | null = null;
+        if (card.imageUrl && card.imageUrl.startsWith('data:image/')) {
+          const mimeMatch = card.imageUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
+          if (mimeMatch) {
+            const ext = mimeMatch[1] === 'jpeg' ? 'jpg' : mimeMatch[1].replace('+xml', '');
+            slideMediaCounter.count++;
+            const mediaName = `card-img-${slideMediaCounter.count}.${ext}`;
+            mediaFiles.push({ path: `ppt/media/${mediaName}`, base64: mimeMatch[2], ext });
+            cardImgRelId = `rId${nextRelId++}`;
+            relsForSlide.push(
+              `<Relationship Id="${cardImgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaName}"/>`
+            );
+          }
+        }
+
+        const accentPos = card.accentPosition ?? (card.variant === 'kpi' ? 'top' : card.variant === 'quote' ? 'left' : 'none');
+        const lIns = accentPos === 'left' && !cardImgRelId ? 210000 : 150000;
+        const tIns = isTopPhoto && cardImgRelId ? Math.round(cy * 0.48) : accentPos === 'top' ? 140000 : isPill ? 45000 : 110000;
+
+        if (cardImgRelId && isBgPhoto) {
+          // Full-bleed background photo + dark scrim + text card
+          const picId = nextSpId++;
+          shapesXml.push(`<p:pic>
+            <p:nvPicPr><p:cNvPr id="${picId}" name="Card Photo ${picId}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+            <p:blipFill><a:blip r:embed="${cardImgRelId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${roundAdj}"/></a:avLst></a:prstGeom></p:spPr>
+          </p:pic>`);
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Card ${spId}`)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${roundAdj}"/></a:avLst></a:prstGeom><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="070C18"><a:alpha val="25000"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="070C18"><a:alpha val="92000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/></a:gradFill>${lineXml}</p:spPr>
+            <p:txBody><a:bodyPr anchor="b" wrap="square" lIns="${lIns}" rIns="150000" tIns="120000" bIns="130000"/><a:lstStyle/>${finalCardParas.join('')}</p:txBody>
+          </p:sp>`);
+        } else {
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Card ${spId}`)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${roundAdj}"/></a:avLst></a:prstGeom>${fillXml}${lineXml}</p:spPr>
+            <p:txBody><a:bodyPr anchor="${isTopPhoto && cardImgRelId ? 't' : 'ctr'}" wrap="square" lIns="${lIns}" rIns="150000" tIns="${tIns}" bIns="${isPill ? 45000 : 110000}"/><a:lstStyle/>${finalCardParas.join('')}</p:txBody>
+          </p:sp>`);
+
+          if (cardImgRelId && isTopPhoto) {
+            const picId = nextSpId++;
+            const imgCy = Math.round(cy * 0.45);
+            shapesXml.push(`<p:pic>
+              <p:nvPicPr><p:cNvPr id="${picId}" name="Card Photo ${picId}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+              <p:blipFill><a:blip r:embed="${cardImgRelId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+              <p:spPr><a:xfrm${rotAttr}><a:off x="${x + 12000}" y="${y + 12000}"/><a:ext cx="${Math.max(45000, cx - 24000)}" cy="${imgCy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 6000"/></a:avLst></a:prstGeom></p:spPr>
+            </p:pic>`);
+          }
+        }
+
+        if ((accentPos === 'top' || accentPos === 'left') && !cardImgRelId) {
+          const cornerR = Math.round(Math.min(cx, cy) * (isPill ? 0.5 : 0.085));
+          const safeInsetY = Math.max(cornerR + 18000, 115000);
+          const safeInsetX = Math.max(cornerR + 18000, 115000);
+          const barId = nextSpId++;
+          const barX = accentPos === 'top' ? x + safeInsetX : x + 62000;
+          const barY = accentPos === 'top' ? y + 18000 : y + safeInsetY;
+          const barCx = accentPos === 'top' ? Math.max(45000, cx - 2 * safeInsetX) : 38000;
+          const barCy = accentPos === 'top' ? 36000 : Math.max(45000, cy - 2 * safeInsetY);
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${barId}" name="Card Accent ${barId}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="${barX}" y="${barY}"/><a:ext cx="${barCx}" cy="${barCy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
+          </p:sp>`);
+        }
+        return;
+      }
+
+      // Visual Chart Export (themed container card + visual OOXML bars & labels)
+      if (el.type === 'chart' && el.chartData) {
+        const chart = el.chartData;
+        const chartBgXml = buildOoxmlSolidFill(chart.bgColor || el.bgColor || theme.chartBg, toHex6(theme.cardBg));
+        const chartBdr = parseColorWithAlpha(el.borderColor || theme.surfaceBorder, toHex6(theme.accentColor));
+        const chartLineXml = `<a:ln w="12700"><a:solidFill><a:srgbClr val="${chartBdr.hex}">${chartBdr.alphaVal !== undefined ? `<a:alpha val="${chartBdr.alphaVal}"/>` : ''}</a:srgbClr></a:solidFill></a:ln>`;
+        const chartTxtHex = toHex6(chart.textColor || theme.chartTextColor);
+        const chartMutedHex = toHex6(theme.chartMutedColor);
+        const pal = chart.palette?.length ? chart.palette : theme.chartPalette;
+        const vals = chart.series?.[0]?.values || [];
+        const cats = chart.categories || [];
+        const maxV = Math.max(1, ...vals);
+
+        // Container + title
+        shapesXml.push(`<p:sp>
+          <p:nvSpPr><p:cNvPr id="${spId}" name="Chart Frame ${spId}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+          <p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 6500"/></a:avLst></a:prstGeom>${chartBgXml}${chartLineXml}</p:spPr>
+          <p:txBody><a:bodyPr anchor="t" lIns="140000" tIns="110000"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1200" b="1"><a:solidFill><a:srgbClr val="${chartTxtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(chart.title || 'Chart')}</a:t></a:r></a:p></p:txBody>
+        </p:sp>`);
+
+        // Visual bars & category labels inside chart frame
+        const count = Math.max(1, vals.length);
+        const plotX = x + Math.round(cx * 0.08);
+        const plotW = Math.round(cx * 0.84);
+        const plotTop = y + Math.round(cy * 0.26);
+        const plotH = Math.round(cy * 0.56);
+        const slotW = Math.round(plotW / count);
+        const barW = Math.min(Math.round(slotW * 0.58), 550000);
+
+        vals.forEach((v, i) => {
+          const bh = Math.max(36000, Math.round((Math.max(0, v) / maxV) * plotH));
+          const bx = plotX + i * slotW + Math.round((slotW - barW) / 2);
+          const by = plotTop + plotH - bh;
+          const barClr = toHex6(pal[i % pal.length], toHex6(theme.accentColor));
+          const bId = nextSpId++;
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${bId}" name="Bar ${bId}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="${bx}" y="${by}"/><a:ext cx="${barW}" cy="${bh}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 12000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="${barClr}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
+          </p:sp>`);
+          const lblId = nextSpId++;
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${lblId}" name="Bar Value ${lblId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="${plotX + i * slotW}" y="${Math.max(y + 180000, by - 210000)}"/><a:ext cx="${slotW}" cy="200000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
+            <p:txBody><a:bodyPr anchor="b" lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="900" b="1"><a:solidFill><a:srgbClr val="${chartTxtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(String(v))}</a:t></a:r></a:p></p:txBody>
+          </p:sp>`);
+          const catId = nextSpId++;
+          shapesXml.push(`<p:sp>
+            <p:nvSpPr><p:cNvPr id="${catId}" name="Bar Category ${catId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="${plotX + i * slotW}" y="${plotTop + plotH + 30000}"/><a:ext cx="${slotW}" cy="210000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
+            <p:txBody><a:bodyPr anchor="t" lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="900"><a:solidFill><a:srgbClr val="${chartMutedHex}"/></a:solidFill></a:rPr><a:t>${escapeXml((cats[i] || `C${i + 1}`).slice(0, 12))}</a:t></a:r></a:p></p:txBody>
+          </p:sp>`);
+        });
+        return;
+      }
+
+      // Text boxes, Titles, Subtitles, Shapes, Equations, Code
       const isShape = el.type === 'shape';
       const prst = isShape ? mapShapeToOoxmlPreset(el.shapeKind) : 'rect';
       const fillXml = el.bgColor
-        ? `<a:solidFill><a:srgbClr val="${toHex6(el.bgColor)}"/></a:solidFill>`
+        ? buildOoxmlSolidFill(el.bgColor, toHex6(theme.accentColor))
         : '<a:noFill/>';
-      const lineXml = el.borderColor && (el.borderWidth ?? 0) > 0
-        ? `<a:ln w="${Math.round((el.borderWidth || 1) * 12700)}"><a:solidFill><a:srgbClr val="${toHex6(el.borderColor)}"/></a:solidFill></a:ln>`
-        : '<a:ln><a:noFill/></a:ln>';
+      const lineXml =
+        el.borderColor && (el.borderWidth ?? 0) > 0
+          ? `<a:ln w="${Math.round((el.borderWidth || 1) * 12700)}">${buildOoxmlSolidFill(el.borderColor, toHex6(theme.accentColor))}</a:ln>`
+          : '<a:ln><a:noFill/></a:ln>';
 
-      const fontName = (resolveFontFamilyValue(el.fontFamily).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
-      const fontSz = Math.round((el.fontSize || 16) * 100);
+      const fontName = (resolveFontFamilyValue(el.fontFamily || (el.type === 'title' ? theme.fontTitle : theme.fontBody)).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
+      const fontSz = Math.round((el.fontSize || (el.type === 'title' ? 32 : 16)) * 100);
       const txtHex = toHex6(el.color || (el.type === 'title' ? theme.titleColor : theme.bodyColor));
       const algn = el.textAlign === 'center' ? 'ctr' : el.textAlign === 'right' ? 'r' : el.textAlign === 'justify' ? 'just' : 'l';
       const vAnch = el.verticalAlign === 'middle' ? 'ctr' : el.verticalAlign === 'bottom' ? 'b' : 't';
 
       const bodyText =
-        el.type === 'chart' && el.chartData
-          ? `${el.chartData.title || 'Chart'}\n` +
-            el.chartData.categories
-              .map((cat, idx) => `${cat}: ${el.chartData!.series.map((s) => `${s.name}=${s.values[idx] ?? 0}`).join(', ')}`)
-              .join('\n')
-          : el.type === 'equation'
+        el.type === 'equation'
           ? formatMathExpression(el.content || '')
           : el.content || '';
 
@@ -256,14 +641,17 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
         .join('');
 
       shapesXml.push(`<p:sp>
-        <p:nvSpPr><p:cNvPr id="${spId}" name="Object ${spId}"/><p:cNvSpPr${isShape ? '' : ' txBox="1"'}/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Object ${spId}`)}"/><p:cNvSpPr${isShape ? '' : ' txBox="1"'}/><p:nvPr/></p:nvSpPr>
         <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}${lineXml}</p:spPr>
-        <p:txBody><a:bodyPr anchor="${vAnch}" wrap="square"/><a:lstStyle/>${paras}</p:txBody>
+        <p:txBody><a:bodyPr anchor="${vAnch}" wrap="square" lIns="${el.padding === 0 ? 0 : 91440}" rIns="${el.padding === 0 ? 0 : 91440}" tIns="45720" bIns="45720"/><a:lstStyle/>${paras}</p:txBody>
       </p:sp>`);
     });
 
-    // Optional slide background image data URI
-    let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`;
+    // Slide Background (image data URI, CSS gradient, or solid theme fill)
+    const bgGradXml = buildOoxmlGradFillFromCss(slide.bgGradient || theme.bgGradient);
+    let bgXml = bgGradXml
+      ? `<p:bg><p:bgPr>${bgGradXml}<a:effectLst/></p:bgPr></p:bg>`
+      : `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`;
     if (slide.bgImage?.startsWith('data:image/')) {
       const m = slide.bgImage.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
       if (m) {
@@ -279,7 +667,18 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
       }
     }
 
-    // Optional slide number / footer textbox when explicitly enabled
+    // Optional slide footer textbox when set
+    if (slide.footerText?.trim()) {
+      const ftrId = nextSpId++;
+      const ftrClr = toHex6(doc.slideNumberConfig?.color || theme.mutedColor);
+      shapesXml.push(`<p:sp>
+        <p:nvSpPr><p:cNvPr id="${ftrId}" name="Footer"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="${Math.round(0.05 * dims.cx)}" y="${Math.round(0.92 * dims.cy)}"/><a:ext cx="${Math.round(0.55 * dims.cx)}" cy="${Math.round(0.05 * dims.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="l"/><a:r><a:rPr lang="en-US" sz="950"><a:solidFill><a:srgbClr val="${ftrClr}"/></a:solidFill></a:rPr><a:t>${escapeXml(slide.footerText)}</a:t></a:r></a:p></p:txBody>
+      </p:sp>`);
+    }
+
+    // Optional slide number textbox when explicitly enabled
     if (shouldShowSlideNumber(doc, slide, sIdx)) {
       const numLabel = formatSlideNumberLabel(doc, sIdx);
       const pos = doc.slideNumberConfig?.position || 'bottom-right';
@@ -287,8 +686,9 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
       const numY = pos.startsWith('top') ? Math.round(0.03 * dims.cy) : Math.round(0.92 * dims.cy);
       const numClr = toHex6(doc.slideNumberConfig?.color || theme.mutedColor);
       const numSz = Math.round((doc.slideNumberConfig?.fontSize || 11) * 100);
+      const numId = nextSpId++;
       shapesXml.push(`<p:sp>
-        <p:nvSpPr><p:cNvPr id="${slide.elements.length + 20}" name="Slide Number"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="${numId}" name="Slide Number"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
         <p:spPr><a:xfrm><a:off x="${numX}" y="${numY}"/><a:ext cx="${Math.round(0.13 * dims.cx)}" cy="${Math.round(0.05 * dims.cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
         <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${pos.includes('left') ? 'l' : pos.includes('center') ? 'ctr' : 'r'}"/><a:r><a:rPr lang="en-US" sz="${numSz}"><a:solidFill><a:srgbClr val="${numClr}"/></a:solidFill></a:rPr><a:t>${escapeXml(numLabel)}</a:t></a:r></a:p></p:txBody>
       </p:sp>`);
@@ -399,7 +799,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
 
   const mediaExts = Array.from(new Set(mediaFiles.map((m) => m.ext)));
   const mediaDefaults = mediaExts
-    .map((ext) => `<Default Extension="${ext}" ContentType="image/${ext === 'jpg' ? 'jpeg' : ext}"/>`)
+    .map((ext) => `<Default Extension="${ext}" ContentType="${mediaMimeForExt(ext)}"/>`)
     .join('');
 
   zip.file(
@@ -531,73 +931,446 @@ export async function importPptxFile(file: File): Promise<{ slides: SlidePage[];
   return { slides: importedSlides, title: baseTitle };
 }
 
-export function exportPresentationToHtml(doc: PresentationItem): string {
-  const slideCards = doc.slides.map((slide, idx) => {
-    const t = getThemeDefinition(slide.theme || doc.theme);
-    const bg = slide.bgGradient || slide.bgColor || t.bgGradient || t.bgColor;
-    const els = slide.elements
-      .filter((e) => !e.hidden)
-      .map((el) => {
-        const style = [
-          'position:absolute',
-          `left:${el.x}%`,
-          `top:${el.y}%`,
-          `width:${el.width}%`,
-          `height:${el.height}%`,
-          `font-family:${resolveFontFamilyValue(el.fontFamily)}`,
-          `font-size:${el.fontSize || 16}px`,
-          `color:${el.color || t.bodyColor}`,
-          el.bgColor ? `background:${el.bgColor}` : '',
-          el.bold ? 'font-weight:700' : '',
-          el.italic ? 'font-style:italic' : '',
-          el.underline ? 'text-decoration:underline' : '',
-          el.textAlign ? `text-align:${el.textAlign}` : '',
-          el.borderRadius ? `border-radius:${el.borderRadius}px` : '',
-          el.borderColor && el.borderWidth ? `border:${el.borderWidth}px solid ${el.borderColor}` : '',
-          'padding:8px;box-sizing:border-box;overflow:hidden',
-        ]
-          .filter(Boolean)
-          .join(';');
-        const body =
-          el.type === 'image' && el.content
-            ? `<img src="${escapeXml(el.content)}" style="width:100%;height:100%;object-fit:${el.imageFit || 'contain'}"/>`
-            : el.type === 'table' && el.tableData
-            ? `<table style="width:100%;height:100%;border-collapse:collapse;font-size:12px">${el.tableData.rows
-                .map(
-                  (r, ri) =>
-                    `<tr>${r
-                      .map(
-                        (c) =>
-                          `<td style="border:1px solid #cbd5e1;padding:4px 8px;${ri === 0 && el.tableData?.headerRow !== false ? `background:${el.tableData?.accentColor || t.accentColor};color:#fff;font-weight:700` : ''}">${escapeXml(c)}</td>`
-                      )
-                      .join('')}</tr>`
-                )
-                .join('')}</table>`
-            : `<div style="white-space:pre-wrap;line-height:1.4">${escapeXml(el.content)}</div>`;
-        return `<div style="${style}">${body}</div>`;
+function renderShapeSvgMarkup(el: SlideElement, accentFallback: string): string {
+  const fill = el.bgColor || accentFallback;
+  const stroke = el.borderColor || 'transparent';
+  const sw = el.borderWidth || 0;
+  const kind = el.shapeKind || 'rectangle';
+  let inner = `<rect x="2" y="2" width="96" height="96" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  if (kind === 'rounded_rect' || kind === 'badge') {
+    inner = `<rect x="2" y="2" width="96" height="96" rx="${kind === 'badge' ? 46 : 14}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  } else if (kind === 'ellipse') {
+    inner = `<ellipse cx="50" cy="50" rx="48" ry="48" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  } else if (kind === 'line') {
+    inner = `<line x1="2" y1="50" x2="98" y2="50" stroke="${escapeXml(el.borderColor || fill)}" stroke-width="${Math.max(4, sw * 2)}" stroke-linecap="round"/>`;
+  } else if (kind === 'line_arrow') {
+    const clr = escapeXml(el.borderColor || fill);
+    inner = `<line x1="2" y1="50" x2="84" y2="50" stroke="${clr}" stroke-width="${Math.max(4, sw * 2)}" stroke-linecap="round"/><polygon points="80,35 98,50 80,65" fill="${clr}"/>`;
+  } else if (kind === 'arrow_right') {
+    inner = `<polygon points="3,30 62,30 62,10 97,50 62,90 62,70 3,70" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  } else if (kind === 'triangle') {
+    inner = `<polygon points="50,3 97,95 3,95" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  } else if (kind === 'diamond' || kind === 'decision') {
+    inner = `<polygon points="50,2 98,50 50,98 2,50" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
+  }
+  const textOverlay = el.content
+    ? `<div style="position:absolute;inset:8px;display:flex;align-items:center;justify-content:center;color:${escapeXml(el.color || '#FFFFFF')};font-size:${el.fontSize || 15}px;font-weight:${el.bold ? 700 : 500};text-align:${el.textAlign || 'center'};white-space:pre-wrap;line-height:1.3">${escapeXml(el.content)}</div>`
+    : '';
+  return `<div style="position:relative;width:100%;height:100%"><svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:100%;display:block">${inner}</svg>${textOverlay}</div>`;
+}
+
+function renderChartSvgMarkup(el: SlideElement, theme: ReturnType<typeof getThemeDefinition>): string {
+  const chart = el.chartData!;
+  const pal = chart.palette?.length ? chart.palette : theme.chartPalette;
+  const series = chart.series?.[0] || { name: 'Data', values: [25, 50, 75, 100], color: pal[0] };
+  const cats = chart.categories || [];
+  const vals = series.values || [];
+  const maxVal = Math.max(1, ...vals);
+  const titleClr = chart.textColor || theme.chartTextColor;
+  const mutedClr = theme.chartMutedColor;
+  const gridClr = chart.gridColor || theme.chartGridColor;
+  const bg = chart.bgColor || el.bgColor || theme.chartBg;
+  const accent = series.color || pal[0];
+
+  let svgBody = '';
+  if (chart.chartType === 'pie') {
+    const total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+    let acc = -Math.PI / 2;
+    const slices = vals
+      .map((v, i) => {
+        const slice = (Math.max(0, v) / total) * Math.PI * 2;
+        const x1 = 60 + 44 * Math.cos(acc);
+        const y1 = 60 + 44 * Math.sin(acc);
+        acc += slice;
+        const x2 = 60 + 44 * Math.cos(acc);
+        const y2 = 60 + 44 * Math.sin(acc);
+        const large = slice > Math.PI ? 1 : 0;
+        const c = pal[i % pal.length];
+        return `<path d="M60,60 L${x1},${y1} A44,44 0 ${large},1 ${x2},${y2} Z" fill="${c}"/><rect x="118" y="${16 + i * 18}" width="9" height="9" rx="2.5" fill="${c}"/><text x="132" y="${24 + i * 18}" font-size="9.5" fill="${titleClr}">${escapeXml((cats[i] || `S${i + 1}`).slice(0, 12))}: ${v}</text>`;
       })
       .join('');
-    const bgImgHtml = slide.bgImage
-      ? `<img src="${escapeXml(slide.bgImage)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:${slide.bgImageFit || 'cover'};opacity:${slide.bgImageOpacity ?? 1};pointer-events:none"/>`
-      : '';
-    const numHtml = shouldShowSlideNumber(doc, slide, idx)
-      ? `<div style="position:absolute;right:14px;bottom:10px;font-size:${doc.slideNumberConfig?.fontSize || 11}px;color:${doc.slideNumberConfig?.color || t.mutedColor};font-family:monospace">${escapeXml(formatSlideNumberLabel(doc, idx))}</div>`
-      : '';
-    const ftrHtml = slide.footerText
-      ? `<div style="position:absolute;left:14px;bottom:10px;font-size:10px;color:${t.mutedColor}">${escapeXml(slide.footerText)}</div>`
-      : '';
-    return `<section style="position:relative;width:960px;height:540px;margin:24px auto;background:${bg};border:1px solid #d1d5db;border-radius:10px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.08)">${bgImgHtml}${els}${ftrHtml}${numHtml}</section>`;
-  });
+    svgBody = `<svg viewBox="0 0 230 120" style="width:100%;height:100%">${slices}</svg>`;
+  } else if (chart.chartType === 'line' || chart.chartType === 'area') {
+    const grids = [25, 52, 79, 105]
+      .map((gy) => `<line x1="26" y1="${gy}" x2="248" y2="${gy}" stroke="${gridClr}" stroke-width="0.9"${gy === 105 ? '' : ' stroke-dasharray="3 3"'}/>`)
+      .join('');
+    const pts = vals.map((v, i) => ({
+      x: 36 + (vals.length <= 1 ? 100 : (i / (vals.length - 1)) * 200),
+      y: 100 - (Math.max(0, v) / maxVal) * 78,
+      v,
+      label: cats[i] || `${i + 1}`,
+    }));
+    const poly = pts.map((p) => `${p.x},${p.y}`).join(' ');
+    const area = chart.chartType === 'area' ? `<polygon points="${pts[0]?.x || 36},105 ${poly} ${pts[pts.length - 1]?.x || 236},105" fill="${accent}" fill-opacity="0.20"/>` : '';
+    const dots = pts
+      .map(
+        (p) =>
+          `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="${accent}"/><text x="${p.x}" y="${p.y - 7}" font-size="8.5" font-weight="600" text-anchor="middle" fill="${titleClr}">${p.v}</text><text x="${p.x}" y="121" font-size="8.5" text-anchor="middle" fill="${mutedClr}">${escapeXml(p.label.slice(0, 10))}</text>`
+      )
+      .join('');
+    svgBody = `<svg viewBox="0 0 260 132" style="width:100%;height:100%">${grids}${area}<polyline fill="none" stroke="${accent}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${poly}"/>${dots}</svg>`;
+  } else {
+    const grids = [25, 52, 79, 105]
+      .map((gy) => `<line x1="22" y1="${gy}" x2="250" y2="${gy}" stroke="${gridClr}" stroke-width="0.9"${gy === 105 ? '' : ' stroke-dasharray="3 3"'}/>`)
+      .join('');
+    const bars = vals
+      .map((v, i) => {
+        const slotW = 220 / Math.max(1, vals.length);
+        const bw = Math.min(34, slotW * 0.56);
+        const bx = 26 + i * slotW + (slotW - bw) / 2;
+        const bh = Math.max(4, (Math.max(0, v) / maxVal) * 78);
+        const by = 105 - bh;
+        return `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="4" fill="${pal[i % pal.length]}"/><text x="${bx + bw / 2}" y="${by - 5}" font-size="8.5" font-weight="700" text-anchor="middle" fill="${titleClr}">${v}</text><text x="${bx + bw / 2}" y="121" font-size="8.5" text-anchor="middle" fill="${mutedClr}">${escapeXml((cats[i] || `C${i + 1}`).slice(0, 10))}</text>`;
+      })
+      .join('');
+    svgBody = `<svg viewBox="0 0 260 132" style="width:100%;height:100%">${grids}${bars}</svg>`;
+  }
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeXml(doc.title)}</title></head><body style="margin:0;padding:24px;background:#f3f4f6;font-family:Calibri,sans-serif">${slideCards.join('')}</body></html>`;
+  return `<div style="width:100%;height:100%;box-sizing:border-box;background:${bg};border:1px solid ${el.borderColor || theme.surfaceBorder};border-radius:${el.borderRadius ?? 12}px;padding:12px;display:flex;flex-direction:column;overflow:hidden">${
+    chart.title ? `<div style="color:${titleClr};font-size:12px;font-weight:700;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeXml(chart.title)}</div>` : ''
+  }<div style="flex:1;min-height:0">${svgBody}</div></div>`;
 }
 
 /**
- * Prints or saves the entire deck as crisp aspect-matched pages (1 slide per page, zero UI chrome).
+ * Shared pixel-accurate canonical HTML slide renderer (960x540 for 16:9, 800x600 for 4:3, 960x600 for 16:10).
+ * Guarantees identical visual fidelity across HTML export, direct PDF download, and browser Print.
  */
-export function printPresentation(doc: PresentationItem, includeNotes = false): void {
+function renderSlideCanvasHtml(doc: PresentationItem, slide: SlidePage, idx: number): {
+  html: string;
+  widthPx: number;
+  heightPx: number;
+} {
+  const widthPx = doc.aspectRatio === '4:3' ? 800 : 960;
+  const heightPx = doc.aspectRatio === '4:3' ? 600 : doc.aspectRatio === '16:10' ? 600 : 540;
+  const t = getThemeDefinition(slide.theme || doc.theme);
+  const bg = slide.bgGradient || slide.bgColor || t.bgGradient || t.bgColor;
+
+  const sorted = [...slide.elements]
+    .filter((e) => !e.hidden)
+    .sort((a, b) => (a.zIndex ?? 2) - (b.zIndex ?? 2));
+
+  const elsHtml = sorted
+    .map((el) => {
+      const posStyle = [
+        'position:absolute',
+        `left:${el.x}%`,
+        `top:${el.y}%`,
+        `width:${el.width}%`,
+        `height:${el.height}%`,
+        `z-index:${el.zIndex ?? 2}`,
+        el.rotation ? `transform:rotate(${el.rotation}deg)` : '',
+        'box-sizing:border-box',
+      ]
+        .filter(Boolean)
+        .join(';');
+
+      if (el.type === 'shape') {
+        return `<div style="${posStyle}">${renderShapeSvgMarkup(el, t.accentColor)}</div>`;
+      }
+
+      if (el.type === 'image' && el.content) {
+        const clipCss = getClipShapeCss(el.clipShape, el.borderRadius);
+        const objPos = `${el.imageOffsetX ?? 50}% ${el.imageOffsetY ?? 50}%`;
+        const zoomCss = el.imageZoom && el.imageZoom !== 1 ? `transform:scale(${el.imageZoom});` : '';
+        return `<div style="${posStyle};${clipCss};overflow:hidden"><img src="${escapeXml(el.content)}" alt="${escapeXml(el.imageAlt || '')}" style="width:100%;height:100%;display:block;object-fit:${el.imageFit || 'cover'};object-position:${objPos};${zoomCss}"/></div>`;
+      }
+
+      if (el.type === 'video' || el.type === 'audio') {
+        const media = el.mediaData || {
+          kind: el.type === 'audio' ? ('audio' as const) : ('video' as const),
+          src: el.content || '',
+          title: el.type === 'audio' ? 'Audio Track' : 'Video Clip',
+        };
+        if (media.kind === 'audio' || el.type === 'audio') {
+          return `<div style="${posStyle};background:${el.bgColor || t.surfaceBg};border:1px solid ${el.borderColor || t.surfaceBorder};border-radius:${el.borderRadius ?? 14}px;padding:12px 16px;display:flex;align-items:center;gap:12px;overflow:hidden;font-family:${cssSafeFont(t.fontBody)}"><div style="width:40px;height:40px;border-radius:10px;background:${t.accentSoft};display:flex;align-items:center;justify-content:center;flex-shrink:0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${t.accentColor}" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></div><div style="flex:1;min-width:0"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div style="font-size:13px;font-weight:700;color:${el.color || t.titleColor};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeXml(media.title || 'Audio Narration')}</div><span style="background:${t.accentSoft};color:${t.accentColor};font-size:9px;font-weight:700;padding:2px 6px;border-radius:4px">AUDIO</span></div><div style="margin-top:6px;height:4px;border-radius:999px;background:${t.surfaceBorder};overflow:hidden"><div style="width:38%;height:100%;background:${t.accentColor}"></div></div></div></div>`;
+        }
+        const poster = media.posterUrl || extractYouTubeThumb(media.src);
+        const clipCss = getClipShapeCss(el.clipShape, el.borderRadius ?? 14);
+        const posterImg = poster
+          ? `<img src="${escapeXml(poster)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.78"/>`
+          : '';
+        const srcHint = media.src && /^https?:\/\//i.test(media.src) ? media.src.slice(0, 62) : 'Embedded Video';
+        return `<div style="${posStyle};${clipCss};background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);border:1px solid ${el.borderColor || t.surfaceBorder};overflow:hidden;display:flex;align-items:center;justify-content:center;font-family:${cssSafeFont(t.fontBody)}">${posterImg}<div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(9,13,22,0.22) 0%,rgba(9,13,22,0.72) 100%)"></div><div style="position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px;text-align:center;color:#FFFFFF"><div style="width:52px;height:52px;border-radius:9999px;background:rgba(0,0,0,0.62);border:2px solid rgba(255,255,255,0.45);display:flex;align-items:center;justify-content:center"><svg width="22" height="22" viewBox="0 0 24 24" fill="#FFFFFF"><polygon points="7 4 20 12 7 20 7 4"/></svg></div><div style="font-size:13px;font-weight:700;max-width:90%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeXml(media.title || 'Video Clip')}</div><div style="font-size:10px;color:#CBD5E1;background:rgba(0,0,0,0.45);padding:2px 8px;border-radius:999px">VIDEO • ${escapeXml(srcHint)}</div></div></div>`;
+      }
+
+      if (el.type === 'chart' && el.chartData) {
+        return `<div style="${posStyle}">${renderChartSvgMarkup(el, t)}</div>`;
+      }
+
+      if (el.type === 'table' && el.tableData) {
+        const bdr = el.tableData.borderColor || t.tableBorder;
+        const rowsHtml = el.tableData.rows
+          .map(
+            (r, ri) =>
+              `<tr>${r
+                .map((c) => {
+                  const isHdr = ri === 0 && el.tableData?.headerRow !== false;
+                  const bgC = isHdr
+                    ? el.tableData?.accentColor || t.tableHeaderBg
+                    : ri % 2 === 1
+                    ? el.tableData?.altRowBg || t.tableRowAltBg
+                    : el.tableData?.rowBg || t.tableRowBg;
+                  const txtC = isHdr
+                    ? el.tableData?.headerTextColor || t.tableHeaderText
+                    : el.tableData?.textColor || t.tableText;
+                  return `<td style="border:1px solid ${bdr};padding:6px 10px;background:${bgC};color:${txtC};${isHdr ? 'font-weight:700' : ''}">${escapeXml(c)}</td>`;
+                })
+                .join('')}</tr>`
+          )
+          .join('');
+        return `<div style="${posStyle};border:1px solid ${bdr};border-radius:${el.borderRadius ?? 10}px;overflow:hidden"><table style="width:100%;height:100%;border-collapse:collapse;font-size:12px;font-family:${cssSafeFont(t.fontBody)}">${rowsHtml}</table></div>`;
+      }
+
+      if (el.type === 'card') {
+        const card = el.cardData || {};
+        const accent = card.accentColor || t.accentColor;
+        const accentPos = card.accentPosition ?? (card.variant === 'kpi' ? 'top' : card.variant === 'quote' ? 'left' : 'none');
+        const isPill = card.variant === 'pill';
+        const align = card.align || 'left';
+        const hasCardImg = Boolean(card.imageUrl);
+        const isBgCardImg = hasCardImg && card.imageLayout === 'background';
+        const isTopCardImg = hasCardImg && card.imageLayout !== 'background';
+        const hasLeftAccent = accentPos === 'left' && !hasCardImg;
+        const basePad = typeof el.padding === 'number' ? el.padding : null;
+        const pTop = isPill ? 4 : basePad !== null ? basePad : isBgCardImg ? 16 : hasCardImg ? 13 : 16;
+        const pRight = isPill ? 14 : basePad !== null ? Math.max(basePad, 16) : isBgCardImg ? 20 : 18;
+        const pBottom = isPill ? 4 : basePad !== null ? basePad : isBgCardImg ? 18 : hasCardImg ? 15 : 16;
+        const pLeft = isPill ? 14 : (basePad !== null ? Math.max(basePad, 16) : isBgCardImg ? 20 : 18) + (hasLeftAccent ? 6 : 0);
+        const padCss = `${pTop}px ${pRight}px ${pBottom}px ${pLeft}px`;
+        const topBar = accentPos === 'top' && !hasCardImg ? `<div style="width:100%;height:3px;background:${accent};flex-shrink:0"></div>` : '';
+        const leftBar = accentPos === 'left' && !hasCardImg ? `<div style="position:absolute;left:0;top:0;bottom:0;width:4px;background:${accent}"></div>` : '';
+        const bgImgHtml = isBgCardImg
+          ? `<img src="${escapeXml(card.imageUrl!)}" alt="${escapeXml(card.imageAlt || card.title || '')}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0"/><div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(7,12,24,0.18) 0%,rgba(7,12,24,0.68) 52%,rgba(7,12,24,0.94) 100%);z-index:0"></div>`
+          : '';
+        const topImgHtml = isTopCardImg
+          ? `<div style="position:relative;width:100%;height:46%;flex-shrink:0;overflow:hidden;background:#0F172A"><img src="${escapeXml(card.imageUrl!)}" alt="${escapeXml(card.imageAlt || card.title || '')}" style="width:100%;height:100%;object-fit:cover"/></div>`
+          : '';
+        const kpiCornerBadge =
+          card.variant === 'kpi' && card.badge && !card.eyebrow
+            ? `<div style="position:absolute;top:12px;right:14px;z-index:2;background:${t.accentSoft};color:${accent};border:1px solid ${accent}44;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:600;line-height:1.2">${escapeXml(card.badge)}</div>`
+            : '';
+        const eyebrowHtml = card.eyebrow
+          ? `<div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:${accent}">${escapeXml(card.eyebrow)}</div>`
+          : '';
+        const valHtml = card.value
+          ? `<div style="font-size:${el.fontSize || (card.variant === 'kpi' ? 34 : 26)}px;font-weight:800;line-height:1.05;color:${accent};font-family:${cssSafeFont(el.fontFamily || t.fontTitle)}">${escapeXml(card.value)}</div>`
+          : '';
+        const titleHtml = card.title
+          ? `<div style="font-size:${card.variant === 'kpi' ? 13 : card.variant === 'quote' ? 18 : 15}px;font-weight:700;line-height:1.3;color:${isBgCardImg ? '#FFFFFF' : el.color || t.titleColor};${card.variant === 'quote' ? 'font-style:italic;' : ''}font-family:${cssSafeFont(el.fontFamily || t.fontTitle)}">${escapeXml(card.title)}</div>`
+          : '';
+        const bodyTxt = card.body || (!card.value && !card.title && !card.eyebrow ? el.content : '');
+        const bodyHtml = bodyTxt
+          ? `<div style="font-size:${card.variant === 'kpi' ? 11.5 : 12.5}px;line-height:1.5;color:${isBgCardImg ? '#E2E8F0' : card.variant === 'kpi' ? t.mutedColor : t.bodyColor};white-space:pre-wrap">${escapeXml(bodyTxt)}</div>`
+          : '';
+
+        return `<div style="${posStyle};position:absolute;background:${el.gradient || el.bgColor || t.surfaceBg};border:${el.borderWidth ?? 1}px solid ${el.borderColor || t.surfaceBorder};border-radius:${el.borderRadius ?? 14}px;overflow:hidden;display:flex;flex-direction:column;font-family:${cssSafeFont(el.fontFamily || t.fontBody)};box-shadow:0 6px 20px rgba(0,0,0,0.12)">${bgImgHtml}${topBar}${leftBar}${topImgHtml}${kpiCornerBadge}<div style="position:relative;z-index:1;flex:1;min-height:0;padding:${padCss};display:flex;flex-direction:column;justify-content:${isBgCardImg ? 'flex-end' : 'center'};gap:6px;text-align:${align};align-items:${align === 'center' ? 'center' : 'flex-start'}">${eyebrowHtml}${valHtml}${titleHtml}${bodyHtml}</div></div>`;
+      }
+
+      const vJustify = el.verticalAlign === 'middle' ? 'center' : el.verticalAlign === 'bottom' ? 'flex-end' : 'flex-start';
+      const pad = typeof el.padding === 'number' ? `${el.padding}px` : '6px 10px';
+      const txtStyle = [
+        posStyle,
+        `font-family:${cssSafeFont(el.fontFamily || (el.type === 'title' ? t.fontTitle : t.fontBody))}`,
+        `font-size:${el.fontSize || (el.type === 'title' ? 32 : el.type === 'subtitle' ? 18 : 16)}px`,
+        `color:${el.color || (el.type === 'title' ? t.titleColor : el.type === 'subtitle' ? t.mutedColor : t.bodyColor)}`,
+        el.gradient || el.bgColor ? `background:${el.gradient || el.bgColor}` : '',
+        el.bold || el.type === 'title' ? 'font-weight:700' : '',
+        el.italic ? 'font-style:italic' : '',
+        el.underline ? 'text-decoration:underline' : '',
+        el.strikethrough ? 'text-decoration:line-through' : '',
+        `text-align:${el.textAlign || 'left'}`,
+        `line-height:${el.lineHeight || 1.35}`,
+        el.letterSpacing ? `letter-spacing:${el.letterSpacing}px` : '',
+        el.borderRadius ? `border-radius:${el.borderRadius}px` : '',
+        el.borderColor && el.borderWidth ? `border:${el.borderWidth}px solid ${el.borderColor}` : '',
+        `padding:${pad}`,
+        `display:flex;flex-direction:column;justify-content:${vJustify};overflow:hidden`,
+      ]
+        .filter(Boolean)
+        .join(';');
+
+      const listFormatted =
+        el.listType && el.listType !== 'none' && el.content
+          ? el.content
+              .split('\n')
+              .map((line, li) => {
+                const clean = line.replace(/^\s*(?:•|\d+\.)\s*/, '');
+                return el.listType === 'numbered' ? `${li + 1}. ${clean}` : `• ${clean}`;
+              })
+              .join('\n')
+          : el.content || '';
+
+      const txtInner =
+        el.type === 'code'
+          ? `<pre style="margin:0;width:100%;height:100%;border-radius:8px;background:#111827;color:#6EE7B7;font-family:monospace;font-size:12px;padding:10px;box-sizing:border-box;overflow:hidden">${escapeXml(el.content || '')}</pre>`
+          : el.type === 'equation'
+          ? `<div style="text-align:center;font-family:Georgia,serif">${escapeXml(formatMathExpression(el.content || ''))}</div>`
+          : `<div style="white-space:pre-wrap">${escapeXml(listFormatted)}</div>`;
+
+      return `<div style="${txtStyle}">${txtInner}</div>`;
+    })
+    .join('');
+
+  const bgLayers = [
+    slide.bgImage
+      ? `<img src="${escapeXml(slide.bgImage)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:${slide.bgImageFit || 'cover'};opacity:${slide.bgImageOpacity ?? 1};pointer-events:none;z-index:0"/>`
+      : '',
+    slide.bgImage && slide.bgOverlayColor
+      ? `<div style="position:absolute;inset:0;background:${slide.bgOverlayColor};pointer-events:none;z-index:0"></div>`
+      : '',
+    slide.bgOverlayGradient
+      ? `<div style="position:absolute;inset:0;background:${slide.bgOverlayGradient};pointer-events:none;z-index:0"></div>`
+      : '',
+  ].join('');
+
+  const numPos = doc.slideNumberConfig?.position || 'bottom-right';
+  const numPosCss =
+    numPos === 'bottom-left'
+      ? 'bottom:10px;left:20px'
+      : numPos === 'bottom-center'
+      ? 'bottom:10px;left:50%;transform:translateX(-50%)'
+      : numPos === 'top-left'
+      ? 'top:10px;left:20px'
+      : numPos === 'top-right'
+      ? 'top:10px;right:20px'
+      : 'bottom:10px;right:20px';
+
+  const numHtml = shouldShowSlideNumber(doc, slide, idx)
+    ? `<div style="position:absolute;${numPosCss};z-index:20;font-size:${doc.slideNumberConfig?.fontSize || 11}px;color:${doc.slideNumberConfig?.color || t.mutedColor};font-family:monospace">${escapeXml(formatSlideNumberLabel(doc, idx))}</div>`
+    : '';
+  const ftrHtml = slide.footerText
+    ? `<div style="position:absolute;left:20px;bottom:10px;z-index:20;font-size:10px;color:${doc.slideNumberConfig?.color || t.mutedColor};opacity:0.85">${escapeXml(slide.footerText)}</div>`
+    : '';
+
+  const html = `<div style="position:relative;width:${widthPx}px;height:${heightPx}px;background:${bg};overflow:hidden;box-sizing:border-box;font-family:${cssSafeFont(t.fontBody)};-webkit-print-color-adjust:exact;print-color-adjust:exact">${bgLayers}${elsHtml}${ftrHtml}${numHtml}</div>`;
+  return { html, widthPx, heightPx };
+}
+
+async function waitForImagesInContainer(container: HTMLElement): Promise<void> {
+  const imgs = Array.from(container.querySelectorAll('img'));
+  await Promise.all(
+    imgs.map((img) => {
+      if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+      if (typeof img.decode === 'function') {
+        return img.decode().catch(() => undefined);
+      }
+      return new Promise<void>((resolve) => {
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+      });
+    })
+  );
+}
+
+/**
+ * Generates a self-contained HTML deck export (for Web sharing or offline viewing).
+ */
+export function exportPresentationToHtml(doc: PresentationItem): string {
+  const slideCards = doc.slides.map((slide, idx) => {
+    const { html, widthPx, heightPx } = renderSlideCanvasHtml(doc, slide, idx);
+    return `<section style="width:${widthPx}px;height:${heightPx}px;margin:24px auto;border-radius:10px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,.18)">${html}</section>`;
+  });
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeXml(doc.title)}</title></head><body style="margin:0;padding:24px;background:#0f172a;font-family:Calibri,sans-serif">${slideCards.join('')}</body></html>`;
+}
+
+/**
+ * Direct downloadable PDF export (matching Document workspace's Export PDF).
+ * Renders each slide offscreen smoothly (yielding between slides so the UI never freezes)
+ * and compiles a crisp multi-page aspect-matched PDF via jsPDF.
+ */
+export async function exportPresentationToPdf(
+  doc: PresentationItem,
+  includeNotes = false,
+  onProgress?: (current: number, total: number) => void
+): Promise<void> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const visibleSlides = doc.slides
+    .map((slide, idx) => ({ slide, idx }))
+    .filter(({ slide }) => !slide.hidden);
+  if (visibleSlides.length === 0) return;
+
+  const [{ jsPDF }, html2canvasMod] = await Promise.all([
+    import('jspdf'),
+    import('html2canvas-pro'),
+  ]);
+  const html2canvas = html2canvasMod.default || (html2canvasMod as any);
+
+  const { wMm, hMm } = getSlidePageSizeMm(doc.aspectRatio);
+  const pageHMm = includeNotes ? hMm + 48 : hMm;
+  const pdf = new jsPDF({
+    orientation: wMm >= pageHMm ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: [wMm, pageHMm],
+    compress: true,
+  });
+
+  const host = document.createElement('div');
+  host.style.cssText =
+    'position:fixed;left:-10000px;top:0;pointer-events:none;z-index:-1;opacity:1;background:transparent;';
+  document.body.appendChild(host);
+
+  try {
+    for (let i = 0; i < visibleSlides.length; i++) {
+      onProgress?.(i + 1, visibleSlides.length);
+      // Yield a paint frame so UI badges/spinners update cleanly without blocking/lagging
+      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+      const { slide, idx } = visibleSlides[i];
+      const { html, widthPx, heightPx } = renderSlideCanvasHtml(doc, slide, idx);
+      host.innerHTML = html;
+      const slideEl = host.firstElementChild as HTMLElement;
+      await waitForImagesInContainer(slideEl);
+
+      const canvas = await html2canvas(slideEl, {
+        width: widthPx,
+        height: heightPx,
+        scale: 1.5,
+        useCORS: true,
+        allowTaint: false,
+        backgroundColor: null,
+        logging: false,
+      });
+
+      const imgData = canvas.toDataURL('image/jpeg', 0.92);
+      if (i > 0) {
+        pdf.addPage([wMm, pageHMm], wMm >= pageHMm ? 'landscape' : 'portrait');
+      }
+      pdf.addImage(imgData, 'JPEG', 0, 0, wMm, hMm, undefined, 'FAST');
+
+      if (includeNotes) {
+        pdf.setFillColor(248, 250, 252);
+        pdf.rect(0, hMm, wMm, 48, 'F');
+        pdf.setDrawColor(226, 232, 240);
+        pdf.line(0, hMm, wMm, hMm);
+        pdf.setTextColor(71, 85, 105);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(9.5);
+        pdf.text(`Slide ${idx + 1} — Speaker Notes`, 10, hMm + 8);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setTextColor(30, 41, 59);
+        pdf.setFontSize(10);
+        const noteText = (slide.notes || 'No speaker notes for this slide.').trim();
+        const wrapped = pdf.splitTextToSize(noteText, wMm - 20);
+        pdf.text(wrapped.slice(0, 7), 10, hMm + 15);
+      }
+    }
+
+    const safeName = (doc.title || 'Presentation').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    pdf.save(`${safeName}${includeNotes ? '_Handout' : ''}.pdf`);
+  } finally {
+    host.remove();
+  }
+}
+
+/**
+ * Prints the entire deck as crisp aspect-matched pages (1 slide per page, zero UI chrome).
+ */
+export async function printPresentation(doc: PresentationItem, includeNotes = false): Promise<void> {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   const { wMm, hMm } = getSlidePageSizeMm(doc.aspectRatio);
+  const pageHMm = includeNotes ? hMm + 48 : hMm;
+  const mmToPx = 96 / 25.4;
 
   const styleId = 'docium-slide-print-page-styles';
   let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
@@ -609,7 +1382,7 @@ export function printPresentation(doc: PresentationItem, includeNotes = false): 
   styleEl.textContent = `
     @media print {
       @page {
-        size: ${wMm}mm ${includeNotes ? hMm + 50 : hMm}mm;
+        size: ${wMm}mm ${pageHMm}mm;
         margin: 0 !important;
       }
     }
@@ -619,62 +1392,23 @@ export function printPresentation(doc: PresentationItem, includeNotes = false): 
   if (oldRoot) oldRoot.remove();
 
   const pagesHtml = doc.slides
-    .filter((s) => !s.hidden)
-    .map((slide, idx) => {
-      const t = getThemeDefinition(slide.theme || doc.theme);
-      const bg = slide.bgGradient || slide.bgColor || t.bgGradient || t.bgColor;
-      const elsHtml = slide.elements
-        .filter((e) => !e.hidden)
-        .map((el) => {
-          const style = [
-            'position:absolute',
-            `left:${el.x}%`,
-            `top:${el.y}%`,
-            `width:${el.width}%`,
-            `height:${el.height}%`,
-            `font-family:${resolveFontFamilyValue(el.fontFamily)}`,
-            `font-size:${el.fontSize || 16}px`,
-            `color:${el.color || t.bodyColor}`,
-            el.bgColor ? `background:${el.bgColor}` : '',
-            el.bold ? 'font-weight:700' : '',
-            el.italic ? 'font-style:italic' : '',
-            el.underline ? 'text-decoration:underline' : '',
-            el.textAlign ? `text-align:${el.textAlign}` : '',
-            el.borderRadius ? `border-radius:${el.borderRadius}px` : '',
-            el.borderColor && el.borderWidth ? `border:${el.borderWidth}px solid ${el.borderColor}` : '',
-            'padding:8px;box-sizing:border-box;overflow:hidden',
-          ]
-            .filter(Boolean)
-            .join(';');
-          const inner =
-            el.type === 'image' && el.content
-              ? `<img src="${escapeXml(el.content)}" style="width:100%;height:100%;object-fit:${el.imageFit || 'contain'}"/>`
-              : `<div style="white-space:pre-wrap;line-height:1.4">${escapeXml(el.content)}</div>`;
-          return `<div style="${style}">${inner}</div>`;
-        })
-        .join('');
+    .map((slide, idx) => ({ slide, idx }))
+    .filter(({ slide }) => !slide.hidden)
+    .map(({ slide, idx }) => {
+      const { html, widthPx, heightPx } = renderSlideCanvasHtml(doc, slide, idx);
+      const targetWPx = wMm * mmToPx;
+      const targetHPx = hMm * mmToPx;
+      const scale = Math.min(targetWPx / widthPx, targetHPx / heightPx);
 
-      const notesBlock =
-        includeNotes && slide.notes
-          ? `<div style="padding:10px 24px;border-top:1px solid #e5e7eb;background:#fafafa;font-size:11pt;color:#374151;height:44mm;overflow:hidden"><strong>Speaker Notes:</strong> ${escapeXml(slide.notes)}</div>`
-          : '';
-
-      const bgImgPrint = slide.bgImage
-        ? `<img src="${escapeXml(slide.bgImage)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:${slide.bgImageFit || 'cover'};opacity:${slide.bgImageOpacity ?? 1};pointer-events:none"/>`
-        : '';
-      const numPrint = shouldShowSlideNumber(doc, slide, idx)
-        ? `<div style="position:absolute;right:16px;bottom:10px;font-size:${doc.slideNumberConfig?.fontSize || 9}pt;color:${doc.slideNumberConfig?.color || t.mutedColor};font-family:monospace">${escapeXml(formatSlideNumberLabel(doc, idx))}</div>`
-        : '';
-      const ftrPrint = slide.footerText
-        ? `<div style="position:absolute;left:16px;bottom:10px;font-size:9pt;color:${t.mutedColor}">${escapeXml(slide.footerText)}</div>`
+      const notesBlock = includeNotes
+        ? `<div style="padding:12px 24px;border-top:1px solid #cbd5e1;background:#f8fafc;font-family:Calibri,sans-serif;font-size:10.5pt;color:#1e293b;height:48mm;box-sizing:border-box;overflow:hidden"><div style="font-weight:700;color:#475569;margin-bottom:4px">Slide ${idx + 1} — Speaker Notes</div><div style="white-space:pre-wrap;line-height:1.45">${escapeXml(slide.notes || 'No speaker notes for this slide.')}</div></div>`
         : '';
 
-      return `<div class="docium-slide-print-page" style="width:${wMm}mm;height:${includeNotes ? hMm + 50 : hMm}mm;position:relative;overflow:hidden;background:#ffffff;page-break-after:always;break-after:page">
-        <div style="position:relative;width:${wMm}mm;height:${hMm}mm;background:${bg};overflow:hidden">
-          ${bgImgPrint}
-          ${elsHtml}
-          ${ftrPrint}
-          ${numPrint}
+      return `<div class="docium-slide-print-page" style="width:${wMm}mm;height:${pageHMm}mm;position:relative;overflow:hidden;background:#ffffff;page-break-after:always;break-after:page;-webkit-print-color-adjust:exact;print-color-adjust:exact">
+        <div style="position:relative;width:${wMm}mm;height:${hMm}mm;overflow:hidden">
+          <div style="width:${widthPx}px;height:${heightPx}px;transform:scale(${scale.toFixed(5)});transform-origin:top left">
+            ${html}
+          </div>
         </div>
         ${notesBlock}
       </div>`;
@@ -685,14 +1419,18 @@ export function printPresentation(doc: PresentationItem, includeNotes = false): 
   root.id = 'docium-slide-print-root';
   root.innerHTML = pagesHtml;
   document.body.appendChild(root);
+  await waitForImagesInContainer(root);
   document.body.classList.add('docium-slide-printing');
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     document.body.classList.remove('docium-slide-printing');
     document.getElementById('docium-slide-print-root')?.remove();
     window.removeEventListener('afterprint', cleanup);
   };
   window.addEventListener('afterprint', cleanup);
-  setTimeout(() => window.print(), 80);
+  setTimeout(() => window.print(), 120);
 }
 

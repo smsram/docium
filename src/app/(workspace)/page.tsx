@@ -40,6 +40,7 @@ export default function AiCreationHomepage() {
   const {
     createFromPrompt,
     addDocumentSource,
+    updateAiPanelState,
     documents,
     sheets,
     slides,
@@ -53,6 +54,11 @@ export default function AiCreationHomepage() {
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStep, setProcessingStep] = useState('Analyzing prompt...');
+  // Local fast state prevents synchronous multi-MB Zustand localStorage serialization lag when typing or switching Doc/Sheet/Slides
+  const [localPrompt, setLocalPrompt] = useState(composerDraft.prompt || '');
+  const [localFormat, setLocalFormat] = useState<'doc' | 'sheet' | 'slide'>(
+    composerDraft.format === 'sheet' || composerDraft.format === 'slide' ? composerDraft.format : 'doc'
+  );
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlInputValue, setUrlInputValue] = useState('');
   const [showToolsPopover, setShowToolsPopover] = useState(false);
@@ -117,6 +123,15 @@ export default function AiCreationHomepage() {
     setIsProcessing(false);
   }, []);
 
+  // Debounced background sync from fast local composer state into persisted draft
+  useEffect(() => {
+    if (localPrompt === composerDraft.prompt && localFormat === composerDraft.format) return;
+    const t = setTimeout(() => {
+      updateComposerDraft({ prompt: localPrompt, format: localFormat });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [localPrompt, localFormat, composerDraft.prompt, composerDraft.format, updateComposerDraft]);
+
   // Provider Availability Checks (strictly gated by Settings credentials)
   const isSearchProviderConfigured = isSearchConfiguredInSettings(providers);
   const isImageGenProviderConfigured = isImageGenConfiguredInSettings(providers, cloudflareConfig);
@@ -124,9 +139,8 @@ export default function AiCreationHomepage() {
   // Local open-source rendering engine for diagrams and charts (Mermaid & SVG) is always installed!
   const isDiagramsEngineAvailable = true;
 
-  // Ensure a concrete workspace type is always selected (Auto removed)
-  const selectedFormat: 'doc' | 'sheet' | 'slide' =
-    composerDraft.format === 'sheet' || composerDraft.format === 'slide' ? composerDraft.format : 'doc';
+  // Instant concrete workspace type selection (zero localStorage block)
+  const selectedFormat: 'doc' | 'sheet' | 'slide' = localFormat;
 
   // Active tools count (Image search is automatically governed by Web Search when enabled)
   const activeToolsCount = [
@@ -186,16 +200,16 @@ export default function AiCreationHomepage() {
   // Keyword auto-detection for prompt capabilities (only suggest when configured in Settings)
   const detectedSearch =
     isSearchProviderConfigured &&
-    /(search|browse|web|online|internet|latest|news|current events)/i.test(composerDraft.prompt) &&
+    /(search|browse|web|online|internet|latest|news|current events)/i.test(localPrompt) &&
     !composerDraft.enabledTools.internetSearch;
 
   const detectedImageGen =
     isImageGenProviderConfigured &&
-    /(generate (an |a )?image|draw|illustration|photo|visualize art)/i.test(composerDraft.prompt) &&
+    /(generate (an |a )?image|draw|illustration|photo|visualize art)/i.test(localPrompt) &&
     !composerDraft.enabledTools.imageGeneration;
 
   const detectedDiagram =
-    /(diagram|flowchart|architecture chart|sequence diagram|graph)/i.test(composerDraft.prompt) &&
+    /(diagram|flowchart|architecture chart|sequence diagram|graph)/i.test(localPrompt) &&
     !composerDraft.enabledTools.diagramsAndGraphs;
 
   // Suggested starter prompts
@@ -237,17 +251,23 @@ export default function AiCreationHomepage() {
     setProcessingStep('Creating workspace...');
 
     try {
-      const promptText = composerDraft.prompt.trim();
+      const promptText = localPrompt.trim();
       const draftAttachments = [...composerDraft.attachments];
       const draftUrls = [...composerDraft.urls];
 
-      // Create the workspace item of the selected concrete type immediately with blank content
-      // and store initialPrompt so WorkspaceAI starts live work inside the opened workspace.
+      updateComposerDraft({ prompt: promptText, format: selectedFormat });
+
+      // Only pass metadata-only attachments (no raw File object) to createFromPrompt;
+      // raw File objects are uploaded cleanly to /api/ai/sources/upload right below without duplicates.
+      const attachmentsWithoutRaw = draftAttachments.filter((a) => !rawFilesMapRef.current.has(a.id));
+
+      // Create the workspace item with a clean blank canvas; prompt & attached files are
+      // handed off directly into the workspace's AI chat composer input.
       const newId = createFromPrompt(
         promptText,
         selectedFormat,
-        draftAttachments.map((a) => ({ name: a.name, size: a.size, type: a.type })),
-        draftUrls,
+        attachmentsWithoutRaw.map((a) => ({ name: a.name, size: a.size, type: a.type })),
+        [],
         '<p></p>'
       );
 
@@ -271,15 +291,64 @@ export default function AiCreationHomepage() {
                 const uploaded = data?.sources?.[0] || data?.source;
                 if (uploaded) {
                   addDocumentSource(newId, uploaded);
+                  return;
                 }
               }
             } catch (err) {
               console.warn('[DOCIUM] Background source upload warning:', err);
             }
+            // Safe local fallback so the attachment still appears in chat without errors
+            addDocumentSource(newId, {
+              title: att.name,
+              type: att.type?.startsWith('image/') ? 'image' : att.name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'txt',
+              fileSize: att.size,
+              snippet: `Attached file (${att.size})`,
+              status: 'indexed',
+              tags: ['Upload'],
+            });
           })
         );
       }
 
+      // Index any attached URLs cleanly (with safe fallback)
+      if (draftUrls.length > 0) {
+        setProcessingStep('Indexing attached links...');
+        await Promise.allSettled(
+          draftUrls.map(async (u) => {
+            try {
+              const res = await fetch('/api/ai/sources/url', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: u, workspaceId: newId }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                const uploaded = data?.source || data?.sources?.[0];
+                if (uploaded) {
+                  addDocumentSource(newId, uploaded);
+                  return;
+                }
+              }
+            } catch (err) {
+              console.warn('[DOCIUM] Background URL ingest warning:', err);
+            }
+            addDocumentSource(newId, {
+              title: u.replace(/^https?:\/\//, ''),
+              type: 'url',
+              sourceUrl: u,
+              snippet: 'Web resource attached for reference.',
+              status: 'indexed',
+              tags: ['Web'],
+            });
+          })
+        );
+      }
+
+      if (promptText || draftAttachments.length > 0 || draftUrls.length > 0) {
+        updateAiPanelState(newId, { mode: 'docked' });
+      }
+
+      setLocalPrompt('');
       updateComposerDraft({ prompt: '', attachments: [], urls: [] });
       rawFilesMapRef.current.clear();
 
@@ -387,12 +456,12 @@ export default function AiCreationHomepage() {
   };
 
   const hasDraftContent =
-    composerDraft.prompt.trim().length > 0 ||
+    localPrompt.trim().length > 0 ||
     composerDraft.attachments.length > 0 ||
     composerDraft.urls.length > 0;
 
   return (
-    <div className="min-h-full flex flex-col justify-between p-4 sm:p-8 max-w-4xl mx-auto space-y-10">
+    <div className="docium-page-enter min-h-full flex flex-col justify-between p-4 sm:p-8 max-w-4xl mx-auto space-y-10">
       {/* Top Creation Area */}
       <div className="w-full space-y-6 pt-4 sm:pt-8">
         {/* Title & Tagline */}
@@ -447,6 +516,8 @@ export default function AiCreationHomepage() {
                     <button
                       type="button"
                       onClick={() => {
+                        setLocalPrompt('');
+                        setLocalFormat('doc');
                         resetComposerDraft();
                         setShowResetConfirm(false);
                       }}
@@ -462,8 +533,8 @@ export default function AiCreationHomepage() {
 
           {/* Prompt Textarea */}
           <textarea
-            value={composerDraft.prompt}
-            onChange={(e) => updateComposerDraft({ prompt: e.target.value })}
+            value={localPrompt}
+            onChange={(e) => setLocalPrompt(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isProcessing}
             rows={4}
@@ -906,15 +977,20 @@ export default function AiCreationHomepage() {
                 )}
               </div>
 
-              {/* Format Selector Pills (Explicit Doc / Sheet / Slides selection) */}
-              <div className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5 text-xs">
+              {/* Format Selector Pills (Instant Animated Doc / Sheet / Slides selection) */}
+              <div className="relative inline-grid grid-cols-3 items-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5 text-xs select-none">
+                <div
+                  aria-hidden="true"
+                  style={{
+                    transform: `translateX(${selectedFormat === 'doc' ? '0%' : selectedFormat === 'sheet' ? '100%' : '200%'})`,
+                  }}
+                  className="pointer-events-none absolute left-0.5 top-0.5 bottom-0.5 w-[calc((100%-4px)/3)] rounded-lg bg-[var(--primary)] shadow-xs transition-transform duration-200 ease-out"
+                />
                 <button
                   type="button"
-                  onClick={() => updateComposerDraft({ format: 'doc' })}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    selectedFormat === 'doc'
-                      ? 'bg-[var(--primary)] text-white shadow-2xs'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  onClick={() => setLocalFormat('doc')}
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 cursor-pointer ${
+                    selectedFormat === 'doc' ? 'text-white' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                   title="Document workspace"
                 >
@@ -923,11 +999,9 @@ export default function AiCreationHomepage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateComposerDraft({ format: 'sheet' })}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    selectedFormat === 'sheet'
-                      ? 'bg-[var(--primary)] text-white shadow-2xs'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  onClick={() => setLocalFormat('sheet')}
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 cursor-pointer ${
+                    selectedFormat === 'sheet' ? 'text-white' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                   title="Spreadsheet workspace"
                 >
@@ -936,11 +1010,9 @@ export default function AiCreationHomepage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateComposerDraft({ format: 'slide' })}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    selectedFormat === 'slide'
-                      ? 'bg-[var(--primary)] text-white shadow-2xs'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  onClick={() => setLocalFormat('slide')}
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 cursor-pointer ${
+                    selectedFormat === 'slide' ? 'text-white' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                   title="Presentation slide workspace"
                 >
@@ -1020,12 +1092,15 @@ export default function AiCreationHomepage() {
                 key={i}
                 type="button"
                 onClick={() => {
+                  const fmt = item.format === 'sheet' || item.format === 'slide' ? item.format : 'doc';
+                  setLocalPrompt(item.prompt);
+                  setLocalFormat(fmt);
                   updateComposerDraft({
                     prompt: item.prompt,
-                    format: item.format,
+                    format: fmt,
                   });
                 }}
-                className="group flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-left hover:border-[var(--primary)] hover:bg-[var(--accent)]/40 transition-all shadow-2xs"
+                className="docium-card-hover group flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 text-left hover:border-[var(--primary)] hover:bg-[var(--accent)]/40 shadow-2xs cursor-pointer"
               >
                 <div className="flex items-center justify-between w-full">
                   <span className="text-xs font-semibold text-[var(--text)] group-hover:text-[var(--primary)] transition-colors">
@@ -1065,7 +1140,7 @@ export default function AiCreationHomepage() {
               <Link
                 key={item.id}
                 href={`/workspace/${item.id}`}
-                className="group flex items-start gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 hover:border-[var(--primary)] hover:shadow-2xs transition-all"
+                className="docium-card-hover group flex items-start gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--primary)] hover:shadow-sm"
               >
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] shrink-0 group-hover:bg-[var(--primary-light)] transition-colors">
                   {item.itemType === 'doc' ? (

@@ -10,13 +10,14 @@ import {
   slideRegistry,
   summarizePresentationDoc,
 } from '@/lib/slides/slideRegistry';
-import { SLIDE_ANIMATION_CATALOG, SLIDE_TRANSITION_CATALOG } from '@/lib/slides/slideCatalog';
+import { SLIDE_ANIMATION_CATALOG, SLIDE_MOTION_STYLES, SLIDE_TRANSITION_CATALOG } from '@/lib/slides/slideCatalog';
 import {
   fetchAndVerifyRemoteImageAsDataUrl,
   resolveGeneratedImageAsset,
 } from './imageGenTools';
 import { getOriginalFile } from '@/lib/storage/sourceStorage';
-import { renderActiveSlideToJpeg } from '@/lib/slides/slideCanvasRenderer';
+import { renderActiveSlideToJpeg, estimateImageLuminance } from '@/lib/slides/slideCanvasRenderer';
+import { ANIMATED_SEQUENCE_KINDS, SLIDE_ARCHETYPE_IDS } from '@/lib/slides/slideComposer';
 import { executeVisionInspection, VisionImageInput } from '../vision/visionRunner';
 import type { PresentationItem, SlideElement, SlidePage } from '@/lib/types';
 
@@ -228,9 +229,12 @@ function buildDeterministicPayload(action: string, payload: Record<string, unkno
   const next = { ...payload };
   const shortTag = actionId.replace(/[^a-zA-Z0-9-]/g, '').slice(-10);
 
-  if (action === 'add_slide') {
+  if (action === 'add_slide' || action === 'compose_slide') {
     if (!next.slideId) next.slideId = `slide-${shortTag}`;
     if (!next.elementIdPrefix) next.elementIdPrefix = `el-${shortTag}`;
+  } else if (action === 'compose_animated_sequence') {
+    if (!next.slideIdPrefix) next.slideIdPrefix = `slide-seq-${shortTag}`;
+    if (!next.elementIdPrefix) next.elementIdPrefix = `el-seq-${shortTag}`;
   } else if (action === 'duplicate_slide') {
     if (!next.slideId) next.slideId = `slide-dup-${shortTag}`;
     if (!next.elementIdPrefix) next.elementIdPrefix = `el-dup-${shortTag}`;
@@ -242,7 +246,8 @@ function buildDeterministicPayload(action: string, payload: Record<string, unkno
     action === 'add_slide_element' ||
     action === 'insert_slide_table' ||
     action === 'insert_slide_chart' ||
-    action === 'insert_slide_image'
+    action === 'insert_slide_image' ||
+    action === 'insert_slide_media'
   ) {
     if (!next.elementId) next.elementId = `el-${shortTag}`;
   }
@@ -1230,10 +1235,438 @@ export const exportPresentationTool: ToolCatalogEntry = {
   execute: (args, context) => dispatchSlideAction('export_presentation', args, context),
 };
 
+export const composeSlideTool: ToolCatalogEntry = {
+  id: 'compose_slide',
+  name: 'compose_slide',
+  label: 'Compose Designer Slide',
+  description:
+    'PRIMARY SLIDE CREATION TOOL (Gamma / Beautiful.ai design-system engine). Composes a complete, balanced, high-contrast, theme-cohesive slide from a semantic blueprint in ONE call — automatically handling typography hierarchy, grid geometry, unified KPI/feature/milestone cards, theme-matched dark/light charts & tables, adaptive gradient image scrims (guaranteed WCAG text readability), and choreographed animations. Use this whenever creating a new slide or redesigning an existing slide.',
+  category: 'presentation',
+  workspace: ['slide'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      archetype: {
+        type: 'string',
+        enum: SLIDE_ARCHETYPE_IDS,
+        description:
+          'Visual layout archetype: "hero_cinematic" (cover with full-bleed scrimmed photo + left display typography), "hero_split" (55% clean typography + 45% cropped hero photo), "kpi_dashboard" (header + unified KPI cards + optional theme-matched chart/insights), "timeline_roadmap" (horizontal milestone track + date pills + detail cards), "bento_grid" (asymmetric modern Bento tiles), "data_table_spotlight" (theme-integrated table/chart + takeaway callout cards), "comparison_cards" (2-3 balanced columns), "image_feature" (framed rounded photo beside structured cards), "process_steps" (3-4 numbered steps with arrows), "quote_impact" (editorial quote card), "closing_cta" (impactful closing slide).',
+      },
+      mode: {
+        type: 'string',
+        enum: ['add', 'replace'],
+        description: 'Use "replace" (with slideNumber: 1) to replace the default starter slide 1, or "add" to insert a new slide.',
+      },
+      slideNumber: {
+        type: 'number',
+        description: '1-based slide index when redesigning/replacing an existing slide.',
+      },
+      position: {
+        type: 'number',
+        description: 'Optional 1-based insertion index when mode is "add".',
+      },
+      theme: {
+        type: 'string',
+        enum: ['docium_emerald', 'clean_light', 'midnight_slate', 'warm_editorial', 'royal_indigo', 'amber_horizon', 'monochrome_noir'],
+        description: 'Visual theme. Pick one cohesive theme for the deck (e.g. "midnight_slate" or "amber_horizon" for dark tech/space/pitch decks, "docium_emerald" / "clean_light" / "warm_editorial" / "royal_indigo" for clean editorial/executive decks).',
+      },
+      applyThemeToDeck: {
+        type: 'boolean',
+        description: 'Set true on Slide 1 to set the deck-wide theme automatically.',
+      },
+      deckTitle: {
+        type: 'string',
+        description: 'Optional presentation deck title (set on Slide 1 to rename "Untitled Presentation" to the deck title automatically).',
+      },
+      eyebrow: { type: 'string', description: 'Short uppercase kicker label (2-4 words, e.g. "Q4 EXECUTIVE BRIEF").' },
+      title: { type: 'string', description: 'Crisp display headline for the slide.' },
+      subtitle: { type: 'string', description: 'Concise supporting subtitle (1 short sentence).' },
+      body: { type: 'string', description: 'Optional body paragraph when needed.' },
+      bullets: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Concise bullet points (keep 3-5 max, scannable).',
+      },
+      metrics: {
+        type: 'array',
+        description: '2-4 KPI metrics for "kpi_dashboard", "data_table_spotlight", or "timeline_roadmap".',
+        items: {
+          type: 'object',
+          properties: {
+            value: { type: 'string', description: 'Big bold stat, e.g. "6,000+" or "$14.2M" or "42%".' },
+            label: { type: 'string', description: 'Short metric title.' },
+            detail: { type: 'string', description: 'Optional 1-line context.' },
+            badge: { type: 'string', description: 'Optional trend pill, e.g. "+28% YoY".' },
+            accentColor: { type: 'string' },
+          },
+          required: ['value', 'label'],
+        },
+      },
+      items: {
+        type: 'array',
+        description: 'Structured cards/columns/steps/takeaways for "bento_grid", "comparison_cards", "image_feature", "process_steps", "kpi_dashboard", "data_table_spotlight", or "closing_cta" (up to 3 takeaway cards). Supports per-item "imageUrl" for photo-panel Bento Grids & Comparison Cards!',
+        items: {
+          type: 'object',
+          properties: {
+            eyebrow: { type: 'string' },
+            title: { type: 'string' },
+            body: { type: 'string' },
+            bullets: { type: 'array', items: { type: 'string' } },
+            badge: { type: 'string' },
+            accentColor: { type: 'string' },
+            imageUrl: {
+              type: 'string',
+              description: 'Optional verified photo URL (from search_web_images) or assetRef (generated:...) rendered directly inside this Bento tile or card with automatic dark scrim contrast!',
+            },
+            imageSourceId: { type: 'string' },
+            imageAlt: { type: 'string' },
+            imageLayout: {
+              type: 'string',
+              enum: ['top', 'background'],
+              description: 'Photo placement inside card: "background" (full-bleed scrimmed photo card, default for 4-panel Bento Grid) or "top" (photo banner above text).',
+            },
+          },
+          required: ['title'],
+        },
+      },
+      transitionBadge: {
+        type: 'string',
+        description: 'Optional central glowing transition badge/arrow orb between 2 columns in "comparison_cards" (e.g. "→" or "AI").',
+      },
+      workflowNodes: {
+        type: 'array',
+        description: 'Optional 2–5 connected workflow diagram nodes rendered as a horizontal flow strip below "comparison_cards" (e.g. Data → AI Engine → Insight).',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            sublabel: { type: 'string' },
+            highlight: { type: 'boolean' },
+          },
+          required: ['label'],
+        },
+      },
+      morphGroup: {
+        type: 'string',
+        description: 'Optional shared Morph ID prefix (e.g. "ai-deck") to auto-pair titles, eyebrows, images, and cards across consecutive compose_slide calls for smooth Morph transitions.',
+      },
+      milestones: {
+        type: 'array',
+        description: '3-5 chronological milestones for "timeline_roadmap".',
+        items: {
+          type: 'object',
+          properties: {
+            date: { type: 'string', description: 'Year or phase label, e.g. "2027–28" or "Q1 2026".' },
+            title: { type: 'string' },
+            detail: { type: 'string' },
+            badge: { type: 'string' },
+          },
+          required: ['date', 'title'],
+        },
+      },
+      table: {
+        type: 'object',
+        description: 'Theme-integrated data table for "data_table_spotlight" or "kpi_dashboard".',
+        properties: {
+          rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+          headerRow: { type: 'boolean' },
+          accentColor: { type: 'string' },
+        },
+        required: ['rows'],
+      },
+      chart: {
+        type: 'object',
+        description: 'Theme-integrated SVG chart for "kpi_dashboard" or "data_table_spotlight".',
+        properties: {
+          chartType: { type: 'string', enum: ['bar', 'line', 'pie', 'area'] },
+          title: { type: 'string' },
+          categories: { type: 'array', items: { type: 'string' } },
+          series: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                values: { type: 'array', items: { type: 'number' } },
+                color: { type: 'string' },
+              },
+              required: ['name', 'values'],
+            },
+          },
+        },
+        required: ['chartType', 'categories', 'series'],
+      },
+      imageUrl: {
+        type: 'string',
+        description: 'Optional verified image URL (from search_web_images) or assetRef (generated:...) for hero_cinematic, hero_split, bento_grid, image_feature, quote_impact, or closing_cta.',
+      },
+      imageSourceId: { type: 'string', description: 'Optional attached workspace image sourceId or filename.' },
+      imageAlt: { type: 'string' },
+      imagePosition: { type: 'string', enum: ['left', 'right'], description: 'Image side for hero_split or image_feature.' },
+      clipShape: {
+        type: 'string',
+        enum: ['none', 'rounded', 'circle', 'pill', 'arch', 'hexagon', 'diamond', 'slant_right', 'slant_left'],
+        description: 'Optional artistic shape mask for hero_split / image_feature photography (e.g. "arch", "circle", "hexagon", "slant_right").',
+      },
+      quote: { type: 'string', description: 'Quote text for "quote_impact".' },
+      quoteAuthor: { type: 'string', description: 'Attribution for "quote_impact".' },
+      ctaText: { type: 'string', description: 'Action badge/pill for "hero_cinematic", "hero_split", or "closing_cta".' },
+      metadata: { type: 'string', description: 'Presenter/date metadata line for cover slide.' },
+      motionStyle: {
+        type: 'string',
+        enum: SLIDE_MOTION_STYLES.map((m) => m.id),
+        description:
+          'Optional high-impact motion style from the 15-style catalogue (e.g. "morph", "zoom", "circular_reveal", "door_curtain", "flip_3d", "kinetic_typography", "timeline_sweep", "progressive_infographic", "parallax", "pan_scroll", "photo_crop", "card_stack", "split_merge"). Automatically selects matching transition and entrance choreography.',
+      },
+      animationPreset: {
+        type: 'string',
+        enum: ['cinematic_reveal', 'stagger_cards', 'data_build', 'subtle_fade', 'none'],
+        description: 'Choreographed entrance animation cadence across elements (default: "stagger_cards").',
+      },
+      transition: {
+        type: 'string',
+        enum: SLIDE_TRANSITION_CATALOG.map((t) => t.id),
+        description: 'Slide transition effect (e.g. "fade", "morph", "push", "wipe").',
+      },
+      notes: { type: 'string', description: 'Presenter View speaker notes.' },
+      footerText: {
+        type: 'string',
+        description: 'Optional slide footer. Leave omitted/empty by default — ONLY set this if the user explicitly asks for a footer, copyright, or confidentiality notice.',
+      },
+      sectionName: { type: 'string', description: 'Optional PowerPoint Section name.' },
+    },
+    required: ['archetype', 'title'],
+  },
+  execute: async (args, context) => {
+    const nextArgs: Record<string, unknown> = { ...args };
+    const rawImage = typeof args.imageUrl === 'string' && args.imageUrl.trim() ? args.imageUrl.trim() : '';
+    const rawSourceId = typeof args.imageSourceId === 'string' && args.imageSourceId.trim() ? args.imageSourceId.trim() : '';
+
+    if (rawImage || rawSourceId) {
+      const resolved = await resolveImageForSlide(rawImage, rawSourceId, context);
+      if (resolved.ok) {
+        nextArgs.imageUrl = resolved.dataUrl;
+        // Calibrate adaptive gradient scrim opacity from actual pixel luminance for hero/quote/closing slides
+        const lum = await estimateImageLuminance(resolved.dataUrl);
+        if (lum) {
+          nextArgs.imageLuminance = lum;
+        }
+      } else {
+        // Gracefully proceed without broken external image rather than aborting slide creation
+        delete nextArgs.imageUrl;
+        delete nextArgs.imageSourceId;
+      }
+    }
+
+    // Resolve per-item imageUrl / imageSourceId in parallel for Photo Bento Grids & Cards
+    if (Array.isArray(args.items) && args.items.length > 0) {
+      const resolvedItems = await Promise.all(
+        (args.items as Record<string, unknown>[]).map(async (rawItem) => {
+          const itemCopy = { ...rawItem };
+          const itemImg = typeof itemCopy.imageUrl === 'string' && itemCopy.imageUrl.trim() ? itemCopy.imageUrl.trim() : '';
+          const itemSrc = typeof itemCopy.imageSourceId === 'string' && itemCopy.imageSourceId.trim() ? itemCopy.imageSourceId.trim() : '';
+          if (itemImg || itemSrc) {
+            const res = await resolveImageForSlide(itemImg, itemSrc, context);
+            if (res.ok) {
+              itemCopy.imageUrl = res.dataUrl;
+            } else {
+              delete itemCopy.imageUrl;
+              delete itemCopy.imageSourceId;
+            }
+          }
+          return itemCopy;
+        })
+      );
+      nextArgs.items = resolvedItems;
+    }
+
+    return dispatchSlideAction('compose_slide', nextArgs, context);
+  },
+};
+
+export const composeAnimatedSequenceTool: ToolCatalogEntry = {
+  id: 'compose_animated_sequence',
+  name: 'compose_animated_sequence',
+  label: 'Compose Animated Morph Sequence',
+  description:
+    'Generate a coordinated 2–5 slide PowerPoint-grade Morph transformation sequence with deterministic cross-slide morphIds, synchronized geometry, rotation, parallax, photo crop/masking, and presenter notes. Supports: "rotating_wheel" (concentric counter-rotating rings + orbiting nodes), "image_slider" (rounded vertical masked panels + active spotlight strip), "parallax_pan" (foreground/midground/background depth pan), "zoom_photo_crop" (cinematic zoom & crop shift into photography), "card_stack" (fanned rotating card deck), and "split_merge" (splitting & recombining geometry).',
+  category: 'presentation',
+  workspace: ['slide'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      sequenceKind: {
+        type: 'string',
+        enum: [...ANIMATED_SEQUENCE_KINDS],
+        description: 'Multi-slide Morph choreography template.',
+      },
+      theme: {
+        type: 'string',
+        enum: ['docium_emerald', 'midnight_slate', 'warm_editorial', 'royal_indigo', 'amber_horizon', 'clean_light'],
+        description: 'Visual design theme applied across the sequence.',
+      },
+      applyThemeToDeck: {
+        type: 'boolean',
+        description: 'Set true when starting a new deck so all slides share the same theme.',
+      },
+      deckTitle: {
+        type: 'string',
+        description: 'Optional presentation deck title to rename the active deck.',
+      },
+      replaceFromSlideNumber: {
+        type: 'number',
+        description: 'Optional 1-based slide index to start replacing existing slides (e.g. 1 on a fresh starter deck). Omit to append.',
+      },
+      position: {
+        type: 'number',
+        description: 'Optional 1-based insertion index when appending.',
+      },
+      sectionName: { type: 'string', description: 'Optional PowerPoint Section name placed on the first slide of the sequence.' },
+      bgImage: {
+        type: 'string',
+        description: 'Optional shared background image URL (from search_web_images) or assetRef (generated:...) used for parallax/wheel backdrop.',
+      },
+      steps: {
+        type: 'array',
+        description: '2 to 5 linked sequence scenes/steps. Each step becomes a slide that morphs seamlessly from the previous step.',
+        items: {
+          type: 'object',
+          properties: {
+            eyebrow: { type: 'string', description: 'Short uppercase kicker label.' },
+            title: { type: 'string', description: 'Headline for this step.' },
+            subtitle: { type: 'string', description: 'Supporting 1–2 line insight.' },
+            body: { type: 'string', description: 'Optional detailed description.' },
+            badge: { type: 'string', description: 'Short metric or phase pill.' },
+            imageUrl: {
+              type: 'string',
+              description: 'Optional verified image URL (from search_web_images) or assetRef (generated:...) for this step (especially powerful for image_slider & zoom_photo_crop).',
+            },
+            imageSourceId: { type: 'string', description: 'Optional workspace attached image sourceId.' },
+            clipShape: {
+              type: 'string',
+              enum: ['none', 'rounded', 'circle', 'pill', 'arch', 'hexagon', 'diamond', 'slant_right', 'slant_left'],
+            },
+            accentColor: { type: 'string' },
+            notes: { type: 'string', description: 'Speaker notes for Presenter View.' },
+          },
+          required: ['title'],
+        },
+      },
+    },
+    required: ['sequenceKind', 'steps'],
+  },
+  execute: async (args, context) => {
+    const nextArgs: Record<string, unknown> = { ...args };
+
+    if (typeof args.bgImage === 'string' && args.bgImage.trim()) {
+      const resolvedBg = await resolveImageForSlide(args.bgImage.trim(), undefined, context);
+      if (resolvedBg.ok) {
+        nextArgs.bgImage = resolvedBg.dataUrl;
+      } else {
+        delete nextArgs.bgImage;
+      }
+    }
+
+    if (Array.isArray(args.steps)) {
+      const resolvedSteps: Record<string, unknown>[] = [];
+      for (const rawStep of args.steps as Record<string, unknown>[]) {
+        const stepCopy = { ...rawStep };
+        const rawImg = typeof stepCopy.imageUrl === 'string' && stepCopy.imageUrl.trim() ? stepCopy.imageUrl.trim() : '';
+        const rawSrc = typeof stepCopy.imageSourceId === 'string' && stepCopy.imageSourceId.trim() ? stepCopy.imageSourceId.trim() : '';
+        if (rawImg || rawSrc) {
+          const resolved = await resolveImageForSlide(rawImg, rawSrc, context);
+          if (resolved.ok) {
+            stepCopy.imageUrl = resolved.dataUrl;
+          } else {
+            delete stepCopy.imageUrl;
+          }
+        }
+        resolvedSteps.push(stepCopy);
+      }
+      nextArgs.steps = resolvedSteps;
+    }
+
+    return dispatchSlideAction('compose_animated_sequence', nextArgs, context);
+  },
+};
+
+export const insertSlideMediaTool: ToolCatalogEntry = {
+  id: 'insert_slide_media',
+  name: 'insert_slide_media',
+  label: 'Insert Slide Video / Audio',
+  description:
+    'Insert a PowerPoint-compatible video or audio media element onto a slide. Supports YouTube/Vimeo links, direct MP4/WebM/MP3/WAV/OGG URLs, or embedded data URIs. Exports natively to .pptx (embedded binary media or clickable media card) and renders a styled visual media card in PDF & Print exports.',
+  category: 'presentation',
+  workspace: ['slide'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      slideNumber: { type: 'number', description: '1-based target slide number.' },
+      mediaType: { type: 'string', enum: ['video', 'audio'], description: 'Type of media to insert.' },
+      url: { type: 'string', description: 'YouTube/Vimeo URL, direct MP4/WebM/MP3/WAV URL, or data URI.' },
+      title: { type: 'string', description: 'Display title shown on the player and in PDF/Print export.' },
+      posterUrl: { type: 'string', description: 'Optional video poster/thumbnail image URL or assetRef (generated:...).' },
+      x: { type: 'number', description: 'Left position in % (0–100).' },
+      y: { type: 'number', description: 'Top position in % (0–100).' },
+      width: { type: 'number', description: 'Width in % (default 60 for video, 36 for audio).' },
+      height: { type: 'number', description: 'Height in % (default 58 for video, 16 for audio).' },
+      autoplay: { type: 'boolean', description: 'Automatically start playback when entering slide in Presenter/Slideshow mode.' },
+      loop: { type: 'boolean', description: 'Loop media continuously.' },
+      muted: { type: 'boolean', description: 'Start muted.' },
+      hideDuringShow: { type: 'boolean', description: 'Audio only: hide audio widget during Slideshow.' },
+      playAcrossSlides: { type: 'boolean', description: 'Audio only: continue playing background track across slides during Slideshow.' },
+      borderRadius: { type: 'number' },
+      morphId: { type: 'string', description: 'Optional Morph pairing ID.' },
+    },
+    required: ['mediaType', 'url'],
+  },
+  execute: async (args, context) => {
+    const nextArgs: Record<string, unknown> = { ...args };
+    const rawPoster = typeof args.posterUrl === 'string' && args.posterUrl.trim() ? args.posterUrl.trim() : '';
+    if (rawPoster) {
+      const resolved = await resolveImageForSlide(rawPoster, undefined, context);
+      if (resolved.ok) {
+        nextArgs.posterUrl = resolved.dataUrl;
+      } else {
+        delete nextArgs.posterUrl;
+      }
+    }
+    return dispatchSlideAction('insert_slide_media', nextArgs, context);
+  },
+};
+
+export const renamePresentationTool: ToolCatalogEntry = {
+  id: 'rename_presentation',
+  name: 'rename_presentation',
+  label: 'Rename Presentation Deck',
+  description: 'Rename the active presentation deck title (e.g., changing "Untitled Presentation" to the deck title).',
+  category: 'presentation',
+  workspace: ['slide'],
+  risk: 'modifying',
+  availability: 'implemented',
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: 'New title for the active presentation deck.' },
+    },
+    required: ['title'],
+  },
+  execute: async (args, context) => dispatchSlideAction('rename_presentation', args, context),
+};
+
 export const PRESENTATION_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   getDeckOverviewTool,
   readSlideDetailsTool,
   inspectActiveSlideTool,
+  renamePresentationTool,
+  composeSlideTool,
+  composeAnimatedSequenceTool,
   addSlideTool,
   updateSlideTool,
   deleteSlideTool,
@@ -1252,6 +1685,7 @@ export const PRESENTATION_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   insertSlideTableTool,
   insertSlideChartTool,
   insertSlideImageTool,
+  insertSlideMediaTool,
   configureSlideNumbersTool,
   manageSlideSectionsTool,
   setSlideSizeTool,

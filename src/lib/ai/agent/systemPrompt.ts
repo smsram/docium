@@ -380,17 +380,42 @@ ACTIVE DECK CONTEXT:
 ${formattedSlideSummary ? `- Live Deck Summary:\n${formattedSlideSummary}` : ''}
 
 CAPABILITIES & RULES:
-1. DIRECT EXECUTION & ZERO ID GUESSING: Call presentation tools directly ("get_deck_overview", "read_slide_details", "inspect_active_slide", "add_slide", "update_slide", "delete_slide", "duplicate_slide", "reorder_slides", "set_slide_layout", "apply_presentation_theme", "set_slide_background", "add_slide_element", "update_slide_element", "delete_slide_element", "arrange_slide_elements", "decorate_slide", "set_slide_transition", "set_element_animation", "insert_slide_table", "insert_slide_chart", "insert_slide_image", "configure_slide_numbers", "set_slide_size", "find_and_replace_slides", "manage_slide_sections", "manage_slide_versions", "export_presentation"). You can target elements by exact elementId, 0-based index, or semantic role ("title", "subtitle", "body", "image", "chart", "table", "shape", "latest"), and create full multi-element slides in ONE "add_slide" call (which returns the created slideId and all elementIds).
-2. VISUAL SLIDE & IMAGE INSPECTION: To visually see a slide's rendered appearance (layout balance, overlap, contrast, embedded images, typography), call "inspect_active_slide" (with "inspectImages: true" or a specific question). It renders the live slide to an image AND returns exact bounding boxes and overlap warnings. To inspect an attached source image before placing it, call "inspect_source_image".
-3. VERIFIED IMAGES (NO BROKEN/CORRUPTED IMAGES):
-   - If Image Generation is enabled, call "generate_image" and pass its returned "assetRef" (e.g. "generated:gen-...") directly to "insert_slide_image" or "set_slide_background" ("bgImage"). The server resolves "generated:..." to a verified embedded data URI automatically.
-   - If Web Search is enabled and you need real photos/illustrations from the internet, call "search_web_images" first to get verified direct image URLs, then pass "imageUrl" to "insert_slide_image" or "set_slide_background". Never invent or guess unverified image URLs; the server verifies magic bytes and converts remote images into self-contained embedded data URIs so they never break.
-   - Always apply "bgOverlayColor" (e.g. "rgba(15,23,42,0.48)") when setting dark/bright background images behind text so contrast stays crisp.
-4. ANIMATIONS, SECTIONS & EXECUTIVE POLISH:
-   - Attach animations directly inline when creating/updating slides/elements ("animation": { "type": "flyIn", "trigger": "onClick", "duration": 600, "delay": 150, "direction": "fromBottom" }), or call "set_element_animation" with a single "elementId", "elementIds" array, or "applyToSlide: true" with "staggerAfterPrevious: true" for choreographed entrance sequences.
-   - Use "manage_slide_sections" to organize decks into named collapsible PowerPoint Sections ("add_section", "rename_section", "assign_slide", "remove_section", "clear_all").
-   - Craft maximum-quality UI: maintain clean visual hierarchy, generous whitespace (no overcrowded text walls), varied layouts ("title", "title_content", "two_content", "comparison", "big_number", "caption_picture", "blank"), subtle cards/accent bars ("decorate_slide" / rounded shapes), charts/tables for data, speaker notes on every slide, and run "inspect_active_slide" after building key slides to verify zero overlaps or broken visuals.
-5. CONCISE CONFIRMATION: Summarize the created/updated slides, layouts, themes, visuals, sections, transitions, and animations concisely without dumping raw JSON into chat.
+1. SEMANTIC DESIGN-SYSTEM CREATION FIRST ("compose_slide" & "compose_animated_sequence"):
+   - ALWAYS use "compose_slide" (our Gamma / Beautiful.ai-grade semantic slide compiler) whenever creating new slides or redesigning an existing slide! Do NOT manually build a slide out of 8-12 raw "add_slide_element" boxes and thick borders.
+   - MOTION STYLE CATALOGUE (15 PRO MOTION STYLES — orthogonal to visual theme):
+     * Single-slide motion styles via "motionStyle" on "compose_slide": "morph", "zoom", "circular_reveal", "door_curtain", "flip_3d", "kinetic_typography", "timeline_sweep", "progressive_infographic", "pan_scroll", "parallax", "photo_crop", "card_stack", "split_merge". Also combine with artistic photo masking via "clipShape" ("arch", "circle", "hexagon", "diamond", "pill", "slant_right", "slant_left").
+     * Multi-slide PowerPoint Morph sequences via "compose_animated_sequence": generates 2–5 seamlessly morphed slides with shared deterministic "morphId"s (exported as real OOXML <p16:morph> + "!!" named objects in .pptx and smoothly interpolated in Presenter View!). Use:
+       - "rotating_wheel": concentric counter-rotating wheel rings & orbiting focus items (like Dream Liu rotating Morph slides).
+       - "image_slider": tall rounded vertical masked photo panels with spotlight expansion and circular thumbnails (like Knowledge for Future image sliders).
+       - "parallax_pan": multi-layer foreground/midground/background depth pan across slides.
+       - "zoom_photo_crop": cinematic zoom & crop focus shift across hero photography.
+       - "card_stack": rotated fanned card deck where the active card glides to center.
+       - "split_merge": dramatic split/merge composition choreography.
+   - On Slide 1 of a fresh deck, call "compose_slide" (with mode "replace", slideNumber 1, applyThemeToDeck true, and deckTitle set to the presentation title) or "compose_animated_sequence" (with replaceFromSlideNumber 1, applyThemeToDeck true, deckTitle set) to replace the starter slide cleanly. You can also call "rename_presentation" anytime to rename the deck.
+   - Pick ONE cohesive theme for the deck ("midnight_slate" or "amber_horizon" for dark tech/space/pitch decks; "docium_emerald", "clean_light", "warm_editorial", or "royal_indigo" for clean editorial/business decks) and vary archetypes across slides:
+     * Cover / Opener: "hero_cinematic" (full-bleed photo with AUTOMATIC luminance-calibrated directional gradient scrim) or "hero_split" (55% crisp typography + 45% cropped/masked hero photo — zero text-over-photo conflict).
+     * Multi-Image Bento Panels: "bento_grid" supports per-item "imageUrl" & "imageLayout" ("background" or "top") directly inside each item of "items"! Pass 4 items each with its own verified "imageUrl" in ONE single "compose_slide" call for an asymmetric 4-panel photo Bento Grid — NEVER build photo grids manually with raw coordinates.
+     * Comparisons & Workflow Diagrams: "comparison_cards" supports 2–3 balanced columns PLUS optional "transitionBadge" (glowing central orb, e.g. "→" or "AI") AND optional "workflowNodes" (connected horizontal flow diagram strip at the bottom) — all in ONE "compose_slide" call!
+     * Metrics & Charts: "kpi_dashboard" (unified metric cards + theme-matched dark/light chart or insights panel).
+     * Roadmaps & History: "timeline_roadmap" (horizontal connected milestone track + date badges + detail cards).
+     * Tables & Analysis: "data_table_spotlight" (theme-integrated dark/light table or chart + structured takeaway cards).
+     * Closing Slides: "closing_cta" supports "imageUrl", "subtitle"/"body", up to 3 structured takeaway "items" (or "bullets"), and "ctaText" pill all in ONE call!
+     * Automatic Cross-Slide Morph: pass "morphGroup" (e.g. "deck") or transition "morph" on consecutive "compose_slide" calls to automatically pair matching "morphId"s across slides.
+     * Visual Stories & Processes: "image_feature", "process_steps", "quote_impact".
+   - EFFICIENCY RULE: Keep planning concise and immediately execute "compose_slide" / "compose_animated_sequence" right after searching images. Never stall debating pixel coordinates or manual workarounds when "compose_slide" natively handles photo cards, comparison diagrams, takeaways, and Morph IDs.
+   - NEVER put busy full-bleed background images behind dense data tables or charts! Use clean theme gradients on dense data slides and place photos in "hero_cinematic", "hero_split", "image_feature", "bento_grid" (per-item photos), "quote_impact", "closing_cta", or "compose_animated_sequence".
+2. MULTIMEDIA & SURGICAL EDITS (VIDEO, AUDIO & GRANULAR TOOLS):
+   - Use "insert_slide_media" to embed PowerPoint-compatible videos (YouTube, Vimeo, MP4/WebM URLs) or audio tracks (MP3/WAV/OGG narration or background music with autoplay, loop, hideDuringShow, playAcrossSlides). Media plays live in the Editor & Presenter View, exports natively to .pptx, and renders styled visual fallback cards in PDF & Print exports.
+   - Use granular tools ("update_slide_element", "delete_slide_element", "arrange_slide_elements", "add_slide_element", "set_element_animation", "set_slide_transition", "set_slide_background", "insert_slide_image", "insert_slide_chart", "insert_slide_table", "manage_slide_sections", "reorder_slides", "duplicate_slide", "delete_slide", "configure_slide_numbers", "set_slide_size", "find_and_replace_slides", "manage_slide_versions", "export_presentation") for targeted follow-up edits to existing elements or deck operations.
+   - Target elements flexibly by exact elementId, 0-based index, or semantic role ("title", "subtitle", "body", "image", "chart", "table", "shape", "latest").
+3. VERIFIED IMAGES (ZERO BROKEN/CORRUPTED IMAGES & HIGH CONTRAST):
+   - If Image Generation is enabled, call "generate_image" and pass its returned "assetRef" ("generated:gen-...") directly as "imageUrl" in "compose_slide" (or "insert_slide_image" / "set_slide_background").
+   - If Web Search is enabled and you want real photography, call "search_web_images" first and pass a returned direct "imageUrl" into "compose_slide". Never invent or guess image URLs; the server verifies binary headers, converts remote images to embedded data URIs, and calibrates scrim opacity automatically from image luminance.
+4. VISUAL QA, CLEAN FOOTERS & ANIMATION CHOREOGRAPHY:
+   - Set "animationPreset" ("cinematic_reveal", "stagger_cards", "data_build", "subtle_fade") and "transition" ("fade", "morph", "push", "wipe") directly in "compose_slide" for clean, non-cluttered animation order across unified cards/elements, and always write concise presenter "notes".
+   - Leave "footerText" OMITTED/empty by default (like MS PowerPoint); ONLY set "footerText" if the user explicitly asks for a footer, copyright, or confidentiality label.
+   - Call "inspect_active_slide" after composing key slides to visually verify layout balance, zero overlaps, and crisp contrast.
+5. CONCISE CONFIRMATION: Summarize the composed slides, archetypes, theme, visuals, sections, transitions, and animations concisely without dumping raw JSON into chat.
 ================================================================================`;
   }
 

@@ -11,6 +11,7 @@ import {
   SlideChartData,
   SlideElement,
   SlideLayoutType,
+  SlideMediaData,
   SlidePage,
   SlideShapeKind,
   SlideThemeId,
@@ -24,6 +25,7 @@ import {
 } from '@/lib/slides/slideCatalog';
 import {
   exportPresentationToHtml,
+  exportPresentationToPdf,
   exportPresentationToPptx,
   importPptxFile,
   printPresentation,
@@ -34,12 +36,13 @@ import { WorkspaceImagePickerModal } from '@/components/editor/modals/WorkspaceI
 import { EquationModal } from '@/components/editor/modals/EquationModal';
 import { InputDialog } from '@/components/ui/InputDialog';
 import { SlideTopBar } from './SlideTopBar';
-import { ArrangeMode, PresentationRibbon } from './PresentationRibbon';
+import { ArrangeMode, PresentationRibbon, SlideRibbonTab } from './PresentationRibbon';
 import {
   AnimationPaneSidebar,
   FormatObjectSidebar,
   SlideCanvasStage,
   SlideSorterGrid,
+  SlideThumbnailPreview,
 } from './SlideCanvasStage';
 import { PresenterOverlay } from './PresenterOverlay';
 import {
@@ -91,11 +94,13 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
 
   // View & Inspector states
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [exportingLabel, setExportingLabel] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'normal' | 'sorter'>('normal');
   const [zoomLevel, setZoomLevel] = useState(100);
   const [showFilmstrip, setShowFilmstrip] = useState(true);
   const [showNotes, setShowNotes] = useState(true);
   const [showGridlines, setShowGridlines] = useState(false);
+  const [activeRibbonTab, setActiveRibbonTab] = useState<SlideRibbonTab>('home');
   const [showAnimationPane, setShowAnimationPane] = useState(false);
   const [showFormatPane, setShowFormatPane] = useState(false);
   const [isFocusMode, setIsFocusMode] = useState(false);
@@ -131,6 +136,7 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
   const [imageUrlModalOpen, setImageUrlModalOpen] = useState(false);
   const [bgWorkspaceImagePickerOpen, setBgWorkspaceImagePickerOpen] = useState(false);
   const [bgImageUrlModalOpen, setBgImageUrlModalOpen] = useState(false);
+  const [mediaUrlModal, setMediaUrlModal] = useState<{ open: boolean; kind: 'video' | 'audio' }>({ open: false, kind: 'video' });
 
   // Undo / Redo Stacks + Clipboard
   const undoStackRef = useRef<SlidePage[][]>([]);
@@ -379,6 +385,41 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
     setSelectedElementId(id);
   };
 
+  const handleInsertMediaSrc = (
+    kind: 'video' | 'audio',
+    src: string,
+    title?: string,
+    extra?: Partial<SlideMediaData>
+  ) => {
+    if (!doc || !currentSlide || !src) return;
+    const id = `el-${kind}-${Date.now()}`;
+    const isVideo = kind === 'video';
+    const mediaData: SlideMediaData = {
+      kind,
+      src,
+      title: title || (isVideo ? 'Embedded Video' : 'Audio Track'),
+      controls: true,
+      autoplay: false,
+      loop: false,
+      muted: false,
+      ...extra,
+    };
+    const newEl: SlideElement = {
+      id,
+      type: kind,
+      content: mediaData.title || src,
+      x: isVideo ? 20 : 32,
+      y: isVideo ? 20 : 72,
+      width: isVideo ? 60 : 36,
+      height: isVideo ? 58 : 16,
+      borderRadius: 12,
+      mediaData,
+    };
+    const nextSlides = doc.slides.map((sl, i) => (i === safeSlideIdx ? { ...sl, elements: [...sl.elements, newEl] } : sl));
+    commitSlides(nextSlides);
+    setSelectedElementId(id);
+  };
+
   const handleDeleteElement = useCallback(
     (elId: string) => {
       if (!doc || !currentSlide) return;
@@ -560,6 +601,20 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
     URL.revokeObjectURL(url);
   };
 
+  const handleExportPdf = async (withNotes = false) => {
+    if (!doc || exportingLabel) return;
+    setExportingLabel('Exporting PDF...');
+    try {
+      await exportPresentationToPdf(doc, withNotes, (cur, total) => {
+        setExportingLabel(`Exporting PDF (${cur}/${total})...`);
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to export PDF presentation.');
+    } finally {
+      setExportingLabel(null);
+    }
+  };
+
   const handleExportHtml = () => {
     if (!doc) return;
     const html = exportPresentationToHtml(doc);
@@ -640,7 +695,7 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
       onExport: (fmt) => {
         if (fmt === 'pptx') void handleExportPptx();
         else if (fmt === 'html') handleExportHtml();
-        else if (fmt === 'pdf') printPresentation(doc, false);
+        else if (fmt === 'pdf') void handleExportPdf(false);
       },
     });
     return () => slideRegistry.unregister(doc.id);
@@ -669,6 +724,7 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
             pulseSaved();
           }}
           saveStatus={saveStatus}
+          exportingLabel={exportingLabel}
           starred={doc.starred}
           onToggleStar={() => toggleStar(doc.id)}
           showBackToHome={showBackToHome}
@@ -684,8 +740,9 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
           onStartSlideshow={() => setPresentState({ open: true, mode: 'fullscreen', startIdx: 0 })}
           onStartPresenterView={() => setPresentState({ open: true, mode: 'presenter', startIdx: safeSlideIdx })}
           onExportPptx={handleExportPptx}
+          onExportPdf={(withNotes) => void handleExportPdf(Boolean(withNotes))}
           onExportHtml={handleExportHtml}
-          onPrint={(withNotes) => printPresentation(doc, Boolean(withNotes))}
+          onPrint={(withNotes) => void printPresentation(doc, Boolean(withNotes))}
           onImportFile={handleImportFile}
           onOpenVersionHistory={() => setVersionHistoryOpen(true)}
           onOpenStatsModal={() => setStatsModalOpen(true)}
@@ -697,6 +754,8 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
         doc={doc}
         currentSlide={currentSlide}
         selectedElement={selectedElement}
+        activeTab={activeRibbonTab}
+        onActiveTabChange={setActiveRibbonTab}
         viewMode={viewMode}
         showFilmstrip={showFilmstrip}
         showNotes={showNotes}
@@ -767,6 +826,21 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
         }}
         onOpenWorkspaceImagePicker={() => setWorkspaceImagePickerOpen(true)}
         onOpenImageUrlDialog={() => setImageUrlModalOpen(true)}
+        onInsertMediaFile={(kind, file) => {
+          if (file.size > 25 * 1024 * 1024) {
+            window.alert('Media file exceeds 25 MB browser storage limit. Consider linking an online video/audio URL instead.');
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            const src = ev.target?.result as string;
+            if (src) {
+              handleInsertMediaSrc(kind, src, file.name, { mimeType: file.type || undefined });
+            }
+          };
+          reader.readAsDataURL(file);
+        }}
+        onOpenMediaUrlDialog={(kind) => setMediaUrlModal({ open: true, kind })}
         onOpenTableModal={() => setTableModalOpen(true)}
         onOpenChartModal={(type) => setChartModalState({ open: true, type })}
         onOpenEquationModal={() => setEquationModalOpen(true)}
@@ -1016,22 +1090,19 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
                             </div>
                           </div>
 
-                          <div style={{ background: bg }} className="relative aspect-video rounded-md border border-[var(--border-subtle)] overflow-hidden p-2 flex flex-col justify-center">
-                            {s.bgImage && (
-                              /* eslint-disable-next-line @next/next/no-img-element */
-                              <img
-                                src={s.bgImage}
-                                alt=""
-                                style={{ objectFit: s.bgImageFit || 'cover', opacity: s.bgImageOpacity ?? 1 }}
-                                className="pointer-events-none absolute inset-0 w-full h-full z-0"
-                              />
-                            )}
-                            <p style={{ color: theme.titleColor }} className="relative z-10 text-[10px] font-bold truncate text-center">
-                              {s.elements.find((e) => e.type === 'title')?.content || s.title}
-                            </p>
-                            <div className="flex items-center gap-1 absolute bottom-1 right-1 z-10">
-                              {hasAnims && <Film className="h-2.5 w-2.5 text-amber-500" />}
-                              {s.hidden && <EyeOff className="h-2.5 w-2.5 text-amber-600" />}
+                          <div className="relative rounded-md border border-[var(--border-subtle)] overflow-hidden">
+                            <SlideThumbnailPreview doc={doc} slide={s} slideIndex={idx} />
+                            <div className="flex items-center gap-1 absolute bottom-1 right-1 z-20">
+                              {hasAnims && (
+                                <span className="rounded bg-black/45 p-0.5 backdrop-blur-[2px]" title="Has animations">
+                                  <Film className="h-2.5 w-2.5 text-amber-400" />
+                                </span>
+                              )}
+                              {s.hidden && (
+                                <span className="rounded bg-black/45 p-0.5 backdrop-blur-[2px]" title="Hidden slide">
+                                  <EyeOff className="h-2.5 w-2.5 text-amber-400" />
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1098,6 +1169,7 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
                 editingElementId={editingElementId}
                 zoomLevel={zoomLevel}
                 showGridlines={showGridlines}
+                showAnimationBadges={activeRibbonTab === 'animations' || showAnimationPane}
                 previewTick={previewTick}
                 previewMode={previewMode}
                 onSelectElement={handleSelectStageElement}
@@ -1112,9 +1184,19 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
                 onPasteElement={() => void handlePasteElement()}
                 onArrangeElement={handleArrangeElement}
                 onOpenFormatPane={() => setShowFormatPane(true)}
-                onOpenAnimationTab={() => setShowAnimationPane(true)}
+                onOpenAnimationTab={() => {
+                  setActiveRibbonTab('animations');
+                  setShowAnimationPane(true);
+                }}
                 onOpenLinkModal={() => setLinkModalOpen(true)}
                 onInsertTextBoxAt={(x, y) => handleInsertElement('text', undefined, x, y)}
+                onEditFooter={() => setSlideNumberModalOpen(true)}
+                onClearFooter={() => {
+                  const nextSlides = doc.slides.map((sl, i) =>
+                    i === safeSlideIdx ? { ...sl, footerText: '' } : sl
+                  );
+                  commitSlides(nextSlides);
+                }}
               />
 
               {/* Speaker Notes Drawer (Collapsible in place) */}
@@ -1353,6 +1435,44 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
           setImageUrlModalOpen(false);
         }}
         onCancel={() => setImageUrlModalOpen(false)}
+      />
+
+      <InputDialog
+        isOpen={mediaUrlModal.open}
+        title={mediaUrlModal.kind === 'video' ? 'Insert Online Video' : 'Insert Audio from URL'}
+        fields={
+          mediaUrlModal.kind === 'video'
+            ? [
+                {
+                  id: 'url',
+                  label: 'Video URL (YouTube, Vimeo, MP4, or WebM)',
+                  placeholder: 'https://www.youtube.com/watch?v=... or https://example.com/video.mp4',
+                  type: 'url',
+                },
+                { id: 'title', label: 'Video Title (Optional)', placeholder: 'Product Demo' },
+                { id: 'posterUrl', label: 'Poster Thumbnail URL (Optional)', placeholder: 'https://example.com/poster.jpg', type: 'url' },
+              ]
+            : [
+                {
+                  id: 'url',
+                  label: 'Audio URL (MP3, WAV, OGG, or M4A)',
+                  placeholder: 'https://example.com/narration.mp3',
+                  type: 'url',
+                },
+                { id: 'title', label: 'Track Title (Optional)', placeholder: 'Voiceover Narration' },
+              ]
+        }
+        confirmLabel={mediaUrlModal.kind === 'video' ? 'Insert Video' : 'Insert Audio'}
+        onConfirm={(vals) => {
+          const url = vals.url?.trim();
+          if (url) {
+            handleInsertMediaSrc(mediaUrlModal.kind, url, vals.title?.trim() || undefined, {
+              posterUrl: vals.posterUrl?.trim() || undefined,
+            });
+          }
+          setMediaUrlModal((m) => ({ ...m, open: false }));
+        }}
+        onCancel={() => setMediaUrlModal((m) => ({ ...m, open: false }))}
       />
 
       <EquationModal
