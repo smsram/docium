@@ -7,6 +7,7 @@ import {
   SlideElement,
   SlidePage,
 } from '@/lib/types';
+import { Select } from '@/components/ui/Select';
 import {
   formatSlideNumberLabel,
   getAnimationCssProps,
@@ -1236,20 +1237,21 @@ export function FormatObjectSidebar({
             </label>
           </div>
 
-          <label className="block space-y-1">
-            <span className="text-[10px] text-[var(--text-muted)]">Drop Shadow</span>
-            <select
+          <div className="space-y-1">
+            <span className="text-[10px] text-[var(--text-muted)] block">Drop Shadow</span>
+            <Select
               value={element.shadow || 'none'}
-              onChange={(e) => onUpdate({ shadow: e.target.value as SlideElement['shadow'] })}
-              className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 outline-none"
-            >
-              <option value="none">None</option>
-              <option value="sm">Soft Subtle</option>
-              <option value="md">Medium Lift</option>
-              <option value="lg">Deep Card</option>
-              <option value="glow">Theme Accent Glow</option>
-            </select>
-          </label>
+              onChange={(val) => onUpdate({ shadow: val as SlideElement['shadow'] })}
+              size="xs"
+              options={[
+                { value: 'none', label: 'None' },
+                { value: 'sm', label: 'Soft Subtle' },
+                { value: 'md', label: 'Medium Lift' },
+                { value: 'lg', label: 'Deep Card' },
+                { value: 'glow', label: 'Theme Accent Glow' },
+              ]}
+            />
+          </div>
 
           <label className="block space-y-1">
             <span className="text-[10px] text-[var(--text-muted)]">Vertical Align</span>
@@ -1272,24 +1274,25 @@ export function FormatObjectSidebar({
           {element.type === 'image' && (
             <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Image Mask & Crop</div>
-              <label className="block space-y-1">
-                <span className="text-[10px] text-[var(--text-muted)]">Shape Mask</span>
-                <select
+              <div className="space-y-1">
+                <span className="text-[10px] text-[var(--text-muted)] block">Shape Mask</span>
+                <Select
                   value={element.clipShape || 'none'}
-                  onChange={(e) => onUpdate({ clipShape: e.target.value as SlideElement['clipShape'] })}
-                  className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 outline-none"
-                >
-                  <option value="none">None (Rectangle)</option>
-                  <option value="rounded">Rounded Card</option>
-                  <option value="circle">Circle / Ellipse</option>
-                  <option value="pill">Pill / Capsule</option>
-                  <option value="arch">Arch Frame</option>
-                  <option value="hexagon">Hexagon</option>
-                  <option value="diamond">Diamond</option>
-                  <option value="slant_right">Slant Right</option>
-                  <option value="slant_left">Slant Left</option>
-                </select>
-              </label>
+                  onChange={(val) => onUpdate({ clipShape: val as SlideElement['clipShape'] })}
+                  size="xs"
+                  options={[
+                    { value: 'none', label: 'None (Rectangle)' },
+                    { value: 'rounded', label: 'Rounded Card' },
+                    { value: 'circle', label: 'Circle / Ellipse' },
+                    { value: 'pill', label: 'Pill / Capsule' },
+                    { value: 'arch', label: 'Arch Frame' },
+                    { value: 'hexagon', label: 'Hexagon' },
+                    { value: 'diamond', label: 'Diamond' },
+                    { value: 'slant_right', label: 'Slant Right' },
+                    { value: 'slant_left', label: 'Slant Left' },
+                  ]}
+                />
+              </div>
               <label className="block space-y-1">
                 <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
                   <span>Photo Zoom</span>

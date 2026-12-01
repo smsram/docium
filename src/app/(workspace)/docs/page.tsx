@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useWorkspaceStore } from '@/lib/store';
 import { normalizeWorkspaceItems, matchesSearchQuery } from '@/lib/itemNormalization';
+import { notifyNavigationStart } from '@/components/ui/NavigationProgressBar';
 import {
   FileText,
   Plus,
@@ -49,6 +50,7 @@ export default function DocsPage() {
         <button
           onClick={() => {
             const id = createDocument('doc');
+            notifyNavigationStart(`/workspace/${id}`);
             router.push(`/workspace/${id}`);
           }}
           className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--primary-hover)] transition-colors shadow-2xs shrink-0"
@@ -69,6 +71,7 @@ export default function DocsPage() {
               key={i}
               onClick={() => {
                 const id = tpl.templateId ? createFromTemplate(tpl.templateId) : createDocument('doc', 'Untitled Document', '<p></p>');
+                notifyNavigationStart(`/workspace/${id}`);
                 router.push(`/workspace/${id}`);
               }}
               className="docium-card-hover flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--primary)] hover:bg-[var(--accent)] cursor-pointer shadow-2xs group"

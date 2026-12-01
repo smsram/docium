@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { ProviderId } from '@/lib/types';
 
 interface ProviderLogoProps {
@@ -9,7 +9,60 @@ interface ProviderLogoProps {
   size?: number;
 }
 
+const LOCAL_PROVIDER_LOGOS: Record<string, { src: string; label: string; badge?: boolean; darkInvert?: boolean }> = {
+  anthropic: { src: '/logos/providers/anthropic.png', label: 'Anthropic', badge: true },
+  openai: { src: '/logos/providers/openai.png', label: 'OpenAI', badge: true },
+  gemini: { src: '/logos/providers/gemini.png', label: 'Google Gemini' },
+  groq: { src: '/logos/providers/groq.ico', label: 'Groq', badge: true },
+  openrouter: { src: '/logos/providers/openrouter.ico', label: 'OpenRouter', badge: true },
+  cloudflare: { src: '/logos/providers/cloudflare.png', label: 'Cloudflare' },
+  'cloudflare-flux': { src: '/logos/providers/cloudflare-flux.png', label: 'Cloudflare Flux', badge: true },
+  huggingface: { src: '/logos/providers/huggingface.png', label: 'Hugging Face' },
+  ollama: { src: '/logos/providers/ollama.png', label: 'Ollama', darkInvert: true },
+  brave: { src: '/logos/providers/brave.png', label: 'Brave Search' },
+  tavily: { src: '/logos/providers/tavily.ico', label: 'Tavily', badge: true },
+  serper: { src: '/logos/providers/serper.ico', label: 'Serper', badge: true },
+  serpapi: { src: '/logos/providers/serpapi.ico', label: 'SerpApi', badge: true },
+  searxng: { src: '/logos/providers/searxng.svg', label: 'SearXNG' },
+  'google-imagen': { src: '/logos/providers/google-imagen.png', label: 'Google Imagen' },
+  stability: { src: '/logos/providers/stability.png', label: 'Stability AI' },
+  fal: { src: '/logos/providers/fal.ico', label: 'fal.ai', badge: true },
+  replicate: { src: '/logos/providers/replicate.png', label: 'Replicate', badge: true },
+  together: { src: '/logos/providers/together.png', label: 'Together AI', badge: true },
+  'together-chat': { src: '/logos/providers/together.png', label: 'Together AI', badge: true },
+  github: { src: '/logos/providers/github.png', label: 'GitHub', badge: true },
+  slack: { src: '/logos/providers/slack.png', label: 'Slack' },
+  gdrive: { src: '/logos/providers/gdrive.png', label: 'Google Drive' },
+  notion: { src: '/logos/providers/notion.png', label: 'Notion', badge: true },
+  figma: { src: '/logos/providers/figma.png', label: 'Figma', badge: true },
+};
+
 export function ProviderLogo({ providerId, className = '', size = 20 }: ProviderLogoProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const asset = LOCAL_PROVIDER_LOGOS[providerId];
+
+  if (asset && !imgFailed) {
+    return (
+      <img
+        src={asset.src}
+        alt={asset.label}
+        width={size}
+        height={size}
+        loading="lazy"
+        decoding="async"
+        onError={() => setImgFailed(true)}
+        style={{ width: size, height: size }}
+        className={`object-contain shrink-0 select-none ${asset.badge ? 'rounded-[4px]' : ''} ${
+          asset.darkInvert ? 'dark:invert' : ''
+        } ${className}`}
+      />
+    );
+  }
+
+  return <ProviderFallbackVector providerId={providerId} className={className} size={size} />;
+}
+
+function ProviderFallbackVector({ providerId, className = '', size = 20 }: ProviderLogoProps) {
   switch (providerId) {
     // ================= AI PROVIDERS =================
     case 'anthropic':
@@ -386,6 +439,112 @@ export function ProviderLogo({ providerId, className = '', size = 20 }: Provider
           <path d="M8.5 8.5H12v6H8.5a3 3 0 1 1 0-6z" fill="#A259FF" />
           <circle cx="15" cy="11.5" r="3" fill="#1ABCFE" />
           <path d="M8.5 14.5H12v3a3 3 0 1 1-3.5-3z" fill="#0ACF83" />
+        </svg>
+      );
+
+    case 'linear':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <circle cx="12" cy="12" r="9.5" fill="#5E6AD2" />
+          <path d="M5.5 13.5l5 5M4.5 10.5l9 9M6.5 7.5l10 10" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'jira':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M12 2l9.5 9.5-4 4L12 10l-5.5 5.5-4-4L12 2z" fill="#2684FF" />
+          <path d="M12 10l4.5 4.5-4.5 4.5-4.5-4.5L12 10z" fill="#0052CC" />
+        </svg>
+      );
+
+    case 'onedrive':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M9.5 7.5a5.5 5.5 0 0 1 9.8 2.3A4.2 4.2 0 0 1 18.5 18H7a4.5 4.5 0 0 1-.8-8.9A5.5 5.5 0 0 1 9.5 7.5z" fill="#0078D4" />
+          <path d="M14.5 11.2a4.3 4.3 0 0 1 4 6.8H9.8a3.8 3.8 0 0 1 4.7-6.8z" fill="#28A8EA" />
+        </svg>
+      );
+
+    case 'dropbox':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M7 4l5 3.2L7 10.4 2 7.2 7 4zm10 0l5 3.2-5 3.2-5-3.2L17 4zM2 13.6l5-3.2 5 3.2-5 3.2-5-3.2zm15-3.2l5 3.2-5 3.2-5-3.2 5-3.2zM7 18l5-3.2 5 3.2-5 3.2L7 18z" fill="#0061FF" />
+        </svg>
+      );
+
+    case 'discord':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2" y="4" width="20" height="16" rx="5" fill="#5865F2" />
+          <circle cx="9" cy="12" r="1.7" fill="#fff" />
+          <circle cx="15" cy="12" r="1.7" fill="#fff" />
+        </svg>
+      );
+
+    case 'confluence':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M4.2 14.8c2.4 2.4 6.1 3.1 9.8 1l5.2-3a1 1 0 0 1 1.4.4l1.1 2a1 1 0 0 1-.4 1.3l-5.2 3c-5.2 3-10.7 1.9-14-1.5a1 1 0 0 1 0-1.4l1.1-1.8a1 1 0 0 1 1-.0z" fill="#2684FF" />
+          <path d="M19.8 9.2c-2.4-2.4-6.1-3.1-9.8-1l-5.2 3a1 1 0 0 1-1.4-.4l-1.1-2a1 1 0 0 1 .4-1.3l5.2-3c5.2-3 10.7-1.9 14 1.5a1 1 0 0 1 0 1.4l-1.1 1.8a1 1 0 0 1-1 0z" fill="#0052CC" />
+        </svg>
+      );
+
+    case 'airtable':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M11.5 3.5L3.5 6.8l8 3.3 8-3.3-8-3.3z" fill="#FCB400" />
+          <path d="M12.5 11.4v8.8l8.5-3.5V7.9l-8.5 3.5z" fill="#18BFFF" />
+          <path d="M3 8v8.6l8 3.5v-8.8L3 8z" fill="#F82B60" />
+        </svg>
+      );
+
+    case 'zapier':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <circle cx="12" cy="12" r="9.5" fill="#FF4F00" />
+          <path d="M12 6v12M6 12h12M7.8 7.8l8.4 8.4M16.2 7.8l-8.4 8.4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'hubspot':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <circle cx="13.5" cy="12.5" r="4.5" stroke="#FF7A59" strokeWidth="2.4" />
+          <circle cx="13.5" cy="5" r="1.8" fill="#FF7A59" />
+          <circle cx="6" cy="15.5" r="2" fill="#FF7A59" />
+          <circle cx="19" cy="18" r="1.8" fill="#FF7A59" />
+          <path d="M13.5 8V6.8M9.5 14l-2 1M16.8 15.8l1.2 1.2" stroke="#FF7A59" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'mistral':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="3" y="4" width="4" height="4" fill="#F7D046" />
+          <rect x="17" y="4" width="4" height="4" fill="#F7D046" />
+          <rect x="3" y="8" width="8" height="4" fill="#F2A73B" />
+          <rect x="13" y="8" width="8" height="4" fill="#F2A73B" />
+          <rect x="3" y="12" width="18" height="4" fill="#EE792F" />
+          <rect x="3" y="16" width="4" height="4" fill="#E14D2A" />
+          <rect x="10" y="16" width="4" height="4" fill="#E14D2A" />
+          <rect x="17" y="16" width="4" height="4" fill="#E14D2A" />
+        </svg>
+      );
+
+    case 'xai':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#111827" />
+          <path d="M7.5 16.5L16.5 7.5M10 7.5l6.5 9M7.5 7.5l4 5.5" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'fireworks':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <circle cx="12" cy="12" r="9.5" fill="#6D28D9" />
+          <path d="M12 5v4M12 15v4M5 12h4M15 12h4M7.2 7.2l2.8 2.8M14 14l2.8 2.8M16.8 7.2L14 10M10 14l-2.8 2.8" stroke="#FDE047" strokeWidth="1.9" strokeLinecap="round" />
         </svg>
       );
 

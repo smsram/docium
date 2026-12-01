@@ -4,6 +4,7 @@ import React, { Suspense } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { TopNav } from '@/components/layout/TopNav';
 import { CommandPalette } from '@/components/layout/CommandPalette';
+import { AppRouteSkeleton } from '@/components/workspace/AppRouteSkeleton';
 
 export default function WorkspaceLayout({
   children,
@@ -24,7 +25,7 @@ export default function WorkspaceLayout({
         </Suspense>
 
         <main className="flex-1 overflow-y-auto min-w-0">
-          <Suspense fallback={<div className="p-8 text-xs text-[var(--text-muted)]">Loading workspace...</div>}>
+          <Suspense fallback={<AppRouteSkeleton />}>
             {children}
           </Suspense>
         </main>

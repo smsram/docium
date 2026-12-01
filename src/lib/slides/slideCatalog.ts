@@ -411,20 +411,37 @@ export const SLIDE_SHAPE_CATEGORIES: Array<{
   shapes: Array<{ kind: SlideShapeKind; label: string }>;
 }> = [
   {
+    category: 'Perfect Shapes',
+    shapes: [
+      { kind: 'square', label: 'Perfect Square' },
+      { kind: 'circle', label: 'Perfect Circle' },
+      { kind: 'equilateral_triangle', label: 'Equilateral Tri' },
+      { kind: 'ring', label: 'Hollow Ring' },
+      { kind: 'pill', label: 'Capsule / Pill' },
+    ],
+  },
+  {
     category: 'Basic Shapes',
     shapes: [
       { kind: 'rectangle', label: 'Rectangle' },
       { kind: 'rounded_rect', label: 'Rounded Rect' },
-      { kind: 'ellipse', label: 'Circle / Oval' },
+      { kind: 'ellipse', label: 'Oval' },
       { kind: 'triangle', label: 'Triangle' },
       { kind: 'right_triangle', label: 'Right Triangle' },
       { kind: 'diamond', label: 'Diamond' },
+      { kind: 'parallelogram', label: 'Parallelogram' },
+      { kind: 'trapezoid', label: 'Trapezoid' },
       { kind: 'pentagon', label: 'Pentagon' },
       { kind: 'hexagon', label: 'Hexagon' },
+      { kind: 'heptagon', label: 'Heptagon' },
       { kind: 'octagon', label: 'Octagon' },
       { kind: 'cross', label: 'Cross / Plus' },
       { kind: 'heart', label: 'Heart' },
       { kind: 'cloud', label: 'Cloud' },
+      { kind: 'crescent', label: 'Crescent' },
+      { kind: 'bolt', label: 'Lightning Bolt' },
+      { kind: 'shield', label: 'Shield' },
+      { kind: 'cube', label: '3D Cube' },
     ],
   },
   {
@@ -438,12 +455,14 @@ export const SLIDE_SHAPE_CATEGORIES: Array<{
     ],
   },
   {
-    category: 'Block Arrows',
+    category: 'Block Arrows & Chevrons',
     shapes: [
       { kind: 'arrow_right', label: 'Block Right' },
       { kind: 'arrow_left', label: 'Block Left' },
       { kind: 'arrow_up', label: 'Block Up' },
       { kind: 'arrow_down', label: 'Block Down' },
+      { kind: 'chevron_right', label: 'Chevron Right' },
+      { kind: 'chevron_left', label: 'Chevron Left' },
     ],
   },
   {
@@ -462,10 +481,15 @@ export const SLIDE_SHAPE_CATEGORIES: Array<{
     shapes: [
       { kind: 'star', label: '5-Point Star' },
       { kind: 'star_4', label: '4-Point Star' },
+      { kind: 'star_6', label: '6-Point Star' },
+      { kind: 'star_8', label: '8-Point Star' },
+      { kind: 'burst_12', label: '12-Point Burst' },
       { kind: 'banner', label: 'Ribbon Banner' },
       { kind: 'badge', label: 'Pill Badge' },
       { kind: 'callout', label: 'Speech Callout' },
       { kind: 'oval_callout', label: 'Oval Callout' },
+      { kind: 'thought_cloud', label: 'Thought Cloud' },
+      { kind: 'folded_note', label: 'Folded Note' },
     ],
   },
 ];

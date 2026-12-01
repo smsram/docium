@@ -75,7 +75,7 @@ export function Toggle({
           } peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--primary)]/40 peer-focus-visible:outline-none`}
         >
           <span
-            className={`absolute ${knobClass} bg-white rounded-full transition-transform duration-200 ease-in-out shadow-sm pointer-events-none motion-reduce:transition-none ${translateClass}`}
+            className={`absolute ${knobClass} bg-white rounded-full transition-transform duration-150 ease-out will-change-transform shadow-sm pointer-events-none motion-reduce:transition-none ${translateClass}`}
           />
         </label>
       </div>

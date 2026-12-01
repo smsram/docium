@@ -256,6 +256,29 @@ function RenderSlideStage({
     isDualPush && (slide.transition?.contentOnly ?? slidesShareBackground(prevSlide, slide))
   );
 
+  // Canonical stage scaling: render the current slide's content at its design size
+  // (exactly like SlideThumbnailPreview renders the outgoing slide during pushes)
+  // so element/text sizes stay identical between the editor, the presenter stage,
+  // and slide-to-slide transitions instead of stretching with the viewport.
+  const canonicalW = doc.aspectRatio === '4:3' ? 800 : 960;
+  const canonicalH = doc.aspectRatio === '4:3' ? 600 : doc.aspectRatio === '16:10' ? 600 : 540;
+  const canonicalWrapRef = useRef<HTMLDivElement>(null);
+  const [stageScale, setStageScale] = useState(canonicalW / 960);
+  useLayoutEffect(() => {
+    const el = canonicalWrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 10) setStageScale(w / canonicalW);
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [canonicalW]);
+
   // Detect true cross-slide or in-slide virtual object Morph when prevSlide shares morphId keys
   const morphPairs = useMemo(() => {
     const map = new Map<string, SlideElement>();
@@ -519,6 +542,16 @@ function RenderSlideStage({
         style={{ background: isContentPush ? 'transparent' : bg }}
         className="absolute inset-0 z-[2] overflow-hidden"
       >
+        <div ref={canonicalWrapRef} className="absolute inset-0">
+          <div
+            style={{
+              width: `${canonicalW}px`,
+              height: `${canonicalH}px`,
+              transform: `scale(${stageScale})`,
+              transformOrigin: 'top left',
+            }}
+            className="relative overflow-hidden"
+          >
       {!isContentPush && slide.bgImage && (
         <>
           {hasLiveObjectMorph && prevSlide?.bgImage && prevSlide.bgImage !== slide.bgImage && (
@@ -800,6 +833,8 @@ function RenderSlideStage({
           {formatSlideNumberLabel(doc, actualIdx)}
         </div>
       )}
+          </div>
+        </div>
 
       {laserPos && (
         <div

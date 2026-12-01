@@ -34,6 +34,8 @@ export interface PdfExportOptions {
   pageBorderColor?: string;
   pageBorderWidth?: number;
   pageBorderOffset?: 'edge' | 'margin' | 'wide';
+  /** Optional progress callback: done pages rendered, and total when known up-front. */
+  onProgress?: (done: number, total?: number) => void;
 }
 
 type RgbTuple = [number, number, number];
@@ -610,6 +612,8 @@ export async function buildVectorPdf(
       paintPageBg();
       currentCol = 0;
       cursorY = contentTopMm;
+      // Vector path grows pages incrementally — report pages so far (total unknown yet).
+      options?.onProgress?.(pdf.getNumberOfPages(), undefined);
     }
   };
 
@@ -1183,6 +1187,7 @@ export async function buildVectorPdf(
   }
 
   const totalPages = pdf.getNumberOfPages();
+  options?.onProgress?.(totalPages, totalPages);
   renderPdfChromePass(pdf, totalPages, pdfWidthMm, pdfHeightMm, margins, options, resolveFallbackFont, 'Calibri');
 
   return { pdf, filename: `${safeTitle}.pdf` };
@@ -2163,6 +2168,7 @@ async function renderDomWorkspaceToPdf(
 
     for (let pIdx = 0; pIdx < totalPages; pIdx++) {
       if (pIdx > 0) pdf.addPage([pdfWidthMm, pdfHeightMm], orientation);
+      options?.onProgress?.(pIdx + 1, totalPages);
 
       if (isNonWhiteBg) {
         pdf.setFillColor(pageBgRgb[0], pageBgRgb[1], pageBgRgb[2]);

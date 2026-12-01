@@ -4,6 +4,7 @@ import React, { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyn
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Check, Settings, AlertCircle } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import { ProviderId, ModelOption } from '@/lib/types';
 import { PROVIDER_CATALOG, getChatVisionModels } from '@/lib/ai/providers';
@@ -43,7 +44,12 @@ export function ModelSelectorPopover({
   const popoverRef = useRef<HTMLDivElement>(null);
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [coords, setCoords] = React.useState<PopoverCoords | null>(null);
-  const { providers, ollamaInstalledModels } = useWorkspaceStore();
+  const { providers, ollamaInstalledModels } = useWorkspaceStore(
+    useShallow((s) => ({
+      providers: s.providers,
+      ollamaInstalledModels: s.ollamaInstalledModels,
+    }))
+  );
 
   // Calculate dynamic viewport-aware position (prevents overflow and clipping)
   const updatePosition = useCallback(() => {

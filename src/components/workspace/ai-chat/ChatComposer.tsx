@@ -27,6 +27,7 @@ import { ProviderLogo } from '@/components/ai/ProviderLogos';
 import { ProviderId } from '@/lib/types';
 import { getModelById } from '@/lib/ai/providers';
 import { useWorkspaceStore } from '@/lib/store';
+import { useShallow } from 'zustand/react/shallow';
 
 export interface ComposerAttachmentItem {
   id: string;
@@ -262,7 +263,15 @@ export function ChatComposer({
   const [autocompleteQuery, setAutocompleteQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
-  const { getDocumentSources, sources, getActiveConversation } = useWorkspaceStore();
+  // Shallow-compared subscription: actions are stable, so this re-renders only
+  // when the `sources` slice actually changes.
+  const { getDocumentSources, sources, getActiveConversation } = useWorkspaceStore(
+    useShallow((s) => ({
+      getDocumentSources: s.getDocumentSources,
+      sources: s.sources,
+      getActiveConversation: s.getActiveConversation,
+    }))
+  );
 
   // Strictly aggregate ONLY document sources belonging to the current workspace
   const candidateSources = useMemo(() => {
@@ -540,9 +549,9 @@ export function ChatComposer({
         </div>
       )}
 
-      {/* Attached Source Chips */}
+      {/* Attached Source Chips — single side-by-side row, horizontally scrollable */}
       {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mb-2 max-h-24 overflow-y-auto">
+        <div className="flex flex-nowrap items-center gap-1.5 mb-2 overflow-x-auto pb-0.5 shrink-0">
           {attachments.map((att) => {
             const Icon = getSourceIcon(att.type, att.name);
             const iconColor = getSourceIconColor(att.type, att.name);

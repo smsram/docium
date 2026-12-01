@@ -6,15 +6,24 @@ import { AiAvatar } from './AiAvatar';
 
 interface ChatEmptyStateProps {
   onSelectPrompt: (prompt: string) => void;
+  mode?: 'workspace' | 'general';
 }
 
-export function ChatEmptyState({ onSelectPrompt }: ChatEmptyStateProps) {
-  const suggestions = [
-    'Synthesize attached sources and outline key takeaways',
-    'Compare quarterly performance trends with a bar chart',
-    'Search the web for recent architectural specifications',
-    'Calculate revenue projections and growth percentages',
-  ];
+export function ChatEmptyState({ onSelectPrompt, mode = 'workspace' }: ChatEmptyStateProps) {
+  const suggestions =
+    mode === 'general'
+      ? [
+          'Explain a complex topic step by step with clear examples',
+          'Research the latest benchmarks and summarize key trade-offs',
+          'Brainstorm 5 creative product angles and outline a strategy',
+          'Analyze my uploaded file or image and highlight key insights',
+        ]
+      : [
+          'Synthesize attached sources and outline key takeaways',
+          'Compare quarterly performance trends with a bar chart',
+          'Search the web for recent architectural specifications',
+          'Calculate revenue projections and growth percentages',
+        ];
 
   return (
     <div className="relative z-10 flex flex-col items-center justify-center py-10 px-4 text-center select-none my-auto">

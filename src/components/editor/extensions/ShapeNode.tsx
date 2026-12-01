@@ -18,22 +18,39 @@ import {
 
 export type ShapeType =
   | 'rectangle'
+  | 'square'
   | 'rounded-rectangle'
+  | 'pill'
   | 'ellipse'
+  | 'circle'
+  | 'ring'
   | 'triangle'
+  | 'equilateral-triangle'
   | 'right-triangle'
   | 'diamond'
+  | 'parallelogram'
+  | 'trapezoid'
   | 'pentagon'
   | 'hexagon'
+  | 'heptagon'
   | 'octagon'
   | 'cross'
   | 'heart'
   | 'cloud'
+  | 'crescent'
+  | 'bolt'
+  | 'shield'
+  | 'cube'
   | 'star'
   | 'star-4'
+  | 'star-6'
+  | 'star-8'
+  | 'burst-12'
   | 'banner'
   | 'callout'
   | 'oval-callout'
+  | 'thought-cloud'
+  | 'folded-note'
   | 'line'
   | 'arrow'
   | 'left-arrow'
@@ -42,6 +59,8 @@ export type ShapeType =
   | 'block-arrow-left'
   | 'block-arrow-up'
   | 'block-arrow-down'
+  | 'chevron-right'
+  | 'chevron-left'
   | 'connector'
   | 'process'
   | 'decision'
@@ -113,10 +132,19 @@ export function generateShapeSvg(attrs: ShapeAttributes, includeText = true): st
       pathData = `<rect x="${pad}" y="${pad}" width="${w - 2 * pad}" height="${h - 2 * pad}" ${commonAttrs} />`;
       break;
 
+    case 'square': {
+      const side = Math.min(w, h) - 2 * pad;
+      const sx = (w - side) / 2;
+      const sy = (h - side) / 2;
+      pathData = `<rect x="${sx}" y="${sy}" width="${side}" height="${side}" ${commonAttrs} />`;
+      break;
+    }
+
     case 'rounded-rectangle':
       pathData = `<rect x="${pad}" y="${pad}" width="${w - 2 * pad}" height="${h - 2 * pad}" rx="14" ry="14" ${commonAttrs} />`;
       break;
 
+    case 'pill':
     case 'terminator':
       pathData = `<rect x="${pad}" y="${pad}" width="${w - 2 * pad}" height="${h - 2 * pad}" rx="${Math.min(w, h) / 2 - pad}" ry="${Math.min(w, h) / 2 - pad}" ${commonAttrs} />`;
       break;
@@ -125,9 +153,32 @@ export function generateShapeSvg(attrs: ShapeAttributes, includeText = true): st
       pathData = `<ellipse cx="${cx}" cy="${cy}" rx="${cx - pad}" ry="${cy - pad}" ${commonAttrs} />`;
       break;
 
+    case 'circle': {
+      const r = Math.max(8, Math.min(cx, cy) - pad);
+      pathData = `<circle cx="${cx}" cy="${cy}" r="${r}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'ring': {
+      const outerR = Math.max(10, Math.min(cx, cy) - pad);
+      const innerR = outerR * 0.54;
+      pathData = `<path d="M ${cx} ${cy - outerR} A ${outerR} ${outerR} 0 1 0 ${cx} ${cy + outerR} A ${outerR} ${outerR} 0 1 0 ${cx} ${cy - outerR} Z M ${cx} ${cy - innerR} A ${innerR} ${innerR} 0 1 1 ${cx} ${cy + innerR} A ${innerR} ${innerR} 0 1 1 ${cx} ${cy - innerR} Z" fill-rule="evenodd" ${commonAttrs} />`;
+      break;
+    }
+
     case 'triangle':
       pathData = `<polygon points="${cx},${pad} ${w - pad},${h - pad} ${pad},${h - pad}" ${commonAttrs} />`;
       break;
+
+    case 'equilateral-triangle': {
+      const maxH = h - 2 * pad;
+      const maxW = w - 2 * pad;
+      const side = Math.min(maxW, (maxH * 2) / Math.sqrt(3));
+      const triH = (side * Math.sqrt(3)) / 2;
+      const topY = (h - triH) / 2;
+      pathData = `<polygon points="${cx},${topY} ${cx + side / 2},${topY + triH} ${cx - side / 2},${topY + triH}" ${commonAttrs} />`;
+      break;
+    }
 
     case 'right-triangle':
       pathData = `<polygon points="${pad},${pad} ${w - pad},${h - pad} ${pad},${h - pad}" ${commonAttrs} />`;
@@ -299,6 +350,120 @@ export function generateShapeSvg(attrs: ShapeAttributes, includeText = true): st
       pathData = `
         <path d="M ${pad} ${pad + ry} L ${pad} ${h - pad - ry} A ${cx - pad} ${ry} 0 0 0 ${w - pad} ${h - pad - ry} L ${w - pad} ${pad + ry} Z" ${commonAttrs} />
         <ellipse cx="${cx}" cy="${pad + ry}" rx="${cx - pad}" ry="${ry}" ${commonAttrs} />
+      `;
+      break;
+    }
+
+    case 'parallelogram': {
+      const skew = Math.min(w * 0.2, 28);
+      pathData = `<polygon points="${pad + skew},${pad} ${w - pad},${pad} ${w - pad - skew},${h - pad} ${pad},${h - pad}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'trapezoid': {
+      const inset = Math.min(w * 0.2, 28);
+      pathData = `<polygon points="${pad + inset},${pad} ${w - pad - inset},${pad} ${w - pad},${h - pad} ${pad},${h - pad}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'chevron-right': {
+      const tip = Math.min(w * 0.22, 28);
+      pathData = `<polygon points="${pad},${pad} ${w - pad - tip},${pad} ${w - pad},${cy} ${w - pad - tip},${h - pad} ${pad},${h - pad} ${pad + tip},${cy}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'chevron-left': {
+      const tip = Math.min(w * 0.22, 28);
+      pathData = `<polygon points="${pad + tip},${pad} ${w - pad},${pad} ${w - pad - tip},${cy} ${w - pad},${h - pad} ${pad + tip},${h - pad} ${pad},${cy}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'heptagon': {
+      const pts: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        const a = (i * 2 * Math.PI) / 7 - Math.PI / 2;
+        pts.push(`${cx + (cx - pad) * Math.cos(a)},${cy + (cy - pad) * Math.sin(a)}`);
+      }
+      pathData = `<polygon points="${pts.join(' ')}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'star-6': {
+      const pts: string[] = [];
+      const outerR = Math.min(cx, cy) - pad;
+      const innerR = outerR * 0.5;
+      for (let i = 0; i < 12; i++) {
+        const r = i % 2 === 0 ? outerR : innerR;
+        const a = (i * Math.PI) / 6 - Math.PI / 2;
+        pts.push(`${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`);
+      }
+      pathData = `<polygon points="${pts.join(' ')}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'star-8': {
+      const pts: string[] = [];
+      const outerR = Math.min(cx, cy) - pad;
+      const innerR = outerR * 0.44;
+      for (let i = 0; i < 16; i++) {
+        const r = i % 2 === 0 ? outerR : innerR;
+        const a = (i * Math.PI) / 8 - Math.PI / 2;
+        pts.push(`${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`);
+      }
+      pathData = `<polygon points="${pts.join(' ')}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'burst-12': {
+      const pts: string[] = [];
+      const outerR = Math.min(cx, cy) - pad;
+      const innerR = outerR * 0.72;
+      for (let i = 0; i < 24; i++) {
+        const r = i % 2 === 0 ? outerR : innerR;
+        const a = (i * Math.PI) / 12 - Math.PI / 2;
+        pts.push(`${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`);
+      }
+      pathData = `<polygon points="${pts.join(' ')}" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'bolt':
+      pathData = `<polygon points="${w * 0.56},${pad} ${w * 0.24},${h * 0.54} ${w * 0.48},${h * 0.54} ${w * 0.4},${h - pad} ${w * 0.76},${h * 0.44} ${w * 0.52},${h * 0.44}" ${commonAttrs} />`;
+      break;
+
+    case 'crescent': {
+      const r = Math.min(cx, cy) - pad;
+      pathData = `<path d="M ${cx + r * 0.35} ${cy - r * 0.9} A ${r} ${r} 0 1 0 ${cx + r * 0.35} ${cy + r * 0.9} A ${r * 0.76} ${r * 0.76} 0 1 1 ${cx + r * 0.35} ${cy - r * 0.9} Z" ${commonAttrs} />`;
+      break;
+    }
+
+    case 'shield':
+      pathData = `<path d="M ${cx} ${pad} L ${w - pad} ${h * 0.22} V ${h * 0.54} C ${w - pad} ${h * 0.78} ${cx} ${h - pad} ${cx} ${h - pad} C ${cx} ${h - pad} ${pad} ${h * 0.78} ${pad} ${h * 0.54} V ${h * 0.22} Z" ${commonAttrs} />`;
+      break;
+
+    case 'cube': {
+      const d = Math.min(w * 0.2, h * 0.2, 24);
+      pathData = `
+        <polygon points="${pad},${pad + d} ${pad + d},${pad} ${w - pad},${pad} ${w - pad},${h - pad - d} ${w - pad - d},${h - pad} ${pad},${h - pad}" ${commonAttrs} />
+        <polyline points="${pad},${pad + d} ${w - pad - d},${pad + d} ${w - pad},${pad}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" />
+        <line x1="${w - pad - d}" y1="${pad + d}" x2="${w - pad - d}" y2="${h - pad}" stroke="${stroke}" stroke-width="${strokeWidth}" />
+      `;
+      break;
+    }
+
+    case 'thought-cloud':
+      pathData = `
+        <path d="M ${w * 0.26} ${h * 0.68} H ${w * 0.76} C ${w * 0.88} ${h * 0.68} ${w - pad} ${h * 0.56} ${w - pad} ${h * 0.45} C ${w - pad} ${h * 0.34} ${w * 0.86} ${h * 0.26} ${w * 0.75} ${h * 0.26} C ${w * 0.7} ${h * 0.12} ${w * 0.52} ${pad} ${w * 0.38} ${h * 0.14} C ${w * 0.24} ${h * 0.14} ${w * 0.14} ${h * 0.24} ${w * 0.16} ${h * 0.36} C ${pad} ${h * 0.4} ${pad} ${h * 0.54} ${w * 0.12} ${h * 0.62} C ${w * 0.16} ${h * 0.66} ${w * 0.2} ${h * 0.68} ${w * 0.26} ${h * 0.68} Z" ${commonAttrs} />
+        <circle cx="${w * 0.26}" cy="${h * 0.8}" r="${Math.max(4, h * 0.055)}" ${commonAttrs} />
+        <circle cx="${w * 0.16}" cy="${h * 0.91}" r="${Math.max(2.5, h * 0.035)}" ${commonAttrs} />
+      `;
+      break;
+
+    case 'folded-note': {
+      const fold = Math.min(w * 0.2, h * 0.24, 22);
+      pathData = `
+        <polygon points="${pad},${pad} ${w - pad},${pad} ${w - pad},${h - pad - fold} ${w - pad - fold},${h - pad} ${pad},${h - pad}" ${commonAttrs} />
+        <polyline points="${w - pad - fold},${h - pad} ${w - pad - fold},${h - pad - fold} ${w - pad},${h - pad - fold}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" />
       `;
       break;
     }

@@ -2,6 +2,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --background: #F7F7F2;
     --surface: #FFFFFF;
     --surface-elevated: #FDFDFB;
@@ -32,6 +33,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: #101412;
     --surface: #161B18;
     --surface-elevated: #1E2521;
@@ -97,9 +99,23 @@
 body {
   background-color: var(--background);
   color: var(--text);
-  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-ui, var(--font-geist-sans)), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-compact="true"] {
+  font-size: 14.5px;
+}
+
+html[data-compact="true"] aside {
+  --sidebar-pad: 0.5rem;
+}
+
+html[data-compact="true"] header,
+html[data-compact="true"] .docium-ribbon {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
 }
 
 /* Custom scrollbars */

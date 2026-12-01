@@ -1,212 +1,258 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { useWorkspaceStore } from '@/lib/store';
 import { RICH_TEMPLATES, RichTemplateDefinition } from '@/lib/templatesCatalog';
+import { TemplatePreview } from '@/components/templates/TemplatePreview';
+import { notifyNavigationStart } from '@/components/ui/NavigationProgressBar';
 import {
+  LayoutTemplate,
   FileText,
-  Table,
+  Table2,
   Presentation,
   ArrowRight,
+  Eye,
+  X,
   Search,
-  Layers,
-  Sparkles,
 } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+type TypeFilter = 'all' | 'doc' | 'sheet' | 'slide';
 
 export default function TemplatesPage() {
   const router = useRouter();
-  const { createFromTemplate } = useWorkspaceStore();
-  const [selectedType, setSelectedType] = useState<'all' | 'doc' | 'sheet' | 'slide'>('all');
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const createFromTemplate = useWorkspaceStore((s) => s.createFromTemplate);
+
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [search, setSearch] = useState('');
+  const [previewTemplate, setPreviewTemplate] = useState<RichTemplateDefinition | null>(null);
 
-  const typeFilters: Array<{ id: 'all' | 'doc' | 'sheet' | 'slide'; label: string; icon: any; count: number }> = [
-    { id: 'all', label: 'All Templates', icon: Layers, count: RICH_TEMPLATES.length },
-    { id: 'doc', label: 'Documents', icon: FileText, count: RICH_TEMPLATES.filter((t) => t.type === 'doc').length },
-    { id: 'sheet', label: 'Spreadsheets', icon: Table, count: RICH_TEMPLATES.filter((t) => t.type === 'sheet').length },
-    { id: 'slide', label: 'Presentations', icon: Presentation, count: RICH_TEMPLATES.filter((t) => t.type === 'slide').length },
-  ];
-
-  const categories = ['All', 'Business', 'Engineering', 'Marketing', 'Design', 'Personal'];
-
-  const filtered = useMemo(() => {
+  const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
     return RICH_TEMPLATES.filter((t) => {
-      const matchType = selectedType === 'all' || t.type === selectedType;
-      const matchCat = selectedCategory === 'All' || t.category === selectedCategory;
-      const matchSearch =
-        !q ||
+      if (typeFilter !== 'all' && t.type !== typeFilter) return false;
+      if (!q) return true;
+      return (
         t.title.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.previewSnippet.toLowerCase().includes(q) ||
-        (t.tags || []).some((tag) => tag.toLowerCase().includes(q));
-      return matchType && matchCat && matchSearch;
+        t.category.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q)
+      );
     });
-  }, [selectedType, selectedCategory, search]);
+  }, [typeFilter, search]);
 
-  const handleUseTemplate = (tpl: RichTemplateDefinition) => {
-    const id = createFromTemplate(tpl.id);
-    router.push(`/workspace/${id}`);
+  const handleUseTemplate = (templateId: string) => {
+    const newId = createFromTemplate(templateId);
+    if (newId) {
+      notifyNavigationStart();
+      router.push(`/workspace/${newId}`);
+    }
   };
 
-  const getFormatBadge = (type: RichTemplateDefinition['type']) => {
+  const formatBadge = (type: RichTemplateDefinition['type']) => {
     if (type === 'doc') {
-      return {
-        label: 'Document',
-        icon: FileText,
-        iconBg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
-      };
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400">
+          <FileText className="w-3 h-3" /> Doc
+        </span>
+      );
     }
     if (type === 'sheet') {
-      return {
-        label: 'Spreadsheet',
-        icon: Table,
-        iconBg: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20',
-      };
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+          <Table2 className="w-3 h-3" /> Sheet
+        </span>
+      );
     }
-    return {
-      label: 'Presentation',
-      icon: Presentation,
-      iconBg: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20',
-    };
+    return (
+      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
+        <Presentation className="w-3 h-3" /> Slides
+      </span>
+    );
   };
 
   return (
-    <div className="docium-page-enter p-4 sm:p-8 max-w-7xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
+    <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">Template Gallery</h1>
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary-light)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--primary)]">
-              <Sparkles className="h-3 w-3" /> {RICH_TEMPLATES.length} Ready
-            </span>
-          </div>
-          <p className="text-xs text-[var(--text-muted)] mt-1">
-            Launch production-grade documents, formula-driven financial models, and semantic presentation decks in one click.
+          <h1 className="text-2xl font-bold text-[var(--text)] flex items-center gap-2.5">
+            <LayoutTemplate className="w-6 h-6 text-[var(--primary)]" />
+            Templates Gallery
+          </h1>
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Launch production-ready documents, financial models, and presentation decks in one click.
           </p>
         </div>
 
-        {/* Workspace Format Switcher */}
-        <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 text-xs overflow-x-auto">
-          {typeFilters.map((tf) => {
-            const Icon = tf.icon;
-            const active = selectedType === tf.id;
-            return (
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 gap-1">
+            {[
+              { id: 'all' as const, label: 'All' },
+              { id: 'doc' as const, label: 'Docs' },
+              { id: 'sheet' as const, label: 'Sheets' },
+              { id: 'slide' as const, label: 'Slides' },
+            ].map((tab) => (
               <button
-                key={tf.id}
+                key={tab.id}
                 type="button"
-                onClick={() => setSelectedType(tf.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-all cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[var(--primary)] text-white shadow-2xs'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
-                }`}
+                onClick={() => setTypeFilter(tab.id)}
+                className={cn(
+                  'px-3 py-1 rounded-md text-xs font-medium transition-colors',
+                  typeFilter === tab.id
+                    ? 'bg-[var(--primary)] text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                )}
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tf.label}</span>
-                <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${active ? 'bg-white/20 text-white' : 'bg-[var(--accent)] text-[var(--text-muted)]'}`}>
-                  {tf.count}
-                </span>
+                {tab.label}
               </button>
-            );
-          })}
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 text-[var(--text-faint)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search templates..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--primary)]"
+            />
+          </div>
         </div>
       </div>
 
-      {/* Category Pills & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto text-xs pb-1 sm:pb-0">
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setSelectedCategory(cat)}
-              className={`rounded-lg px-3 py-1.5 font-medium transition-all cursor-pointer whitespace-nowrap ${
-                selectedCategory === cat
-                  ? 'bg-[var(--accent)] border border-[var(--primary)]/40 text-[var(--primary)] font-semibold'
-                  : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]/40'
-              }`}
+      {/* Templates Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        {filteredTemplates.map((tpl) => (
+          <div
+            key={tpl.id}
+            className="group rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden hover:border-[var(--primary)] hover:shadow-lg transition-all flex flex-col"
+          >
+            {/* Visual Thumbnail Preview */}
+            <div
+              onClick={() => setPreviewTemplate(tpl)}
+              className="relative aspect-[16/10] w-full border-b border-[var(--border)] overflow-hidden cursor-pointer"
             >
-              {cat}
-            </button>
-          ))}
-        </div>
+              <TemplatePreview template={tpl} />
+              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 text-white text-xs font-medium backdrop-blur-xs shadow-lg">
+                  <Eye className="w-3.5 h-3.5" />
+                  Preview
+                </span>
+              </div>
+              {tpl.badge && (
+                <span className="absolute top-2.5 right-2.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--surface)]/90 text-[var(--text)] border border-[var(--border)] shadow-xs backdrop-blur-xs">
+                  {tpl.badge}
+                </span>
+              )}
+            </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search templates or tags..."
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-8 pr-3 py-1.5 text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--primary)] transition-colors"
-          />
-        </div>
+            {/* Clean Compact Footer */}
+            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  {formatBadge(tpl.type)}
+                  <span className="text-[11px] font-medium text-[var(--text-faint)]">{tpl.category}</span>
+                </div>
+                <h3 className="text-sm font-semibold text-[var(--text)] leading-snug line-clamp-1">
+                  {tpl.title}
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2 leading-relaxed">
+                  {tpl.description}
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewTemplate(tpl)}
+                  className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+                >
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUseTemplate(tpl.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary)] text-white text-xs font-semibold hover:opacity-90 transition-opacity"
+                >
+                  Use Template
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
       </div>
 
-      {/* Template Cards Grid */}
-      {filtered.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-12 text-center">
-          <Layers className="h-8 w-8 mx-auto text-[var(--text-muted)] opacity-40 mb-2" />
-          <p className="text-sm font-semibold text-[var(--text)]">No matching templates</p>
-          <p className="text-xs text-[var(--text-muted)] mt-1">Try switching the workspace format or clearing your search query.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filtered.map((tpl) => {
-            const meta = getFormatBadge(tpl.type);
-            const Icon = meta.icon;
-            return (
-              <div
-                key={tpl.id}
-                className="docium-card-hover group flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xs hover:border-[var(--primary)]/60 hover:shadow-md"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className={`flex h-10 w-10 items-center justify-center rounded-xl border ${meta.iconBg} mb-3`}>
-                      <Icon className="h-5 w-5" />
-                    </div>
-
-                    {tpl.badge && (
-                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                        {tpl.badge}
-                      </span>
-                    )}
-                  </div>
-
-                  <h3 className="text-sm font-semibold text-[var(--text)] group-hover:text-[var(--primary)] transition-colors">
-                    {tpl.title}
-                  </h3>
-                  <p className="mt-1.5 text-xs text-[var(--text-muted)] leading-relaxed">
-                    {tpl.description}
-                  </p>
-
-                  <div className="mt-3 rounded-xl bg-[var(--accent)]/60 p-2.5 text-[11px] text-[var(--text-muted)] line-clamp-2 border border-[var(--border-subtle)] leading-snug">
-                    {tpl.previewSnippet}
-                  </div>
-                </div>
-
-                <div className="mt-5 pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                  <span className="text-[10px] uppercase font-mono text-[var(--text-muted)]">
-                    {tpl.category} • {meta.label}
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => handleUseTemplate(tpl)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--primary-hover)] transition-all shadow-2xs cursor-pointer"
-                  >
-                    <span>Use Template</span>
-                    <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+      {filteredTemplates.length === 0 && (
+        <div className="rounded-xl border border-dashed border-[var(--border)] p-12 text-center text-sm text-[var(--text-muted)]">
+          No templates match your current filter.
         </div>
       )}
+
+      {/* Template Preview Modal (Fixed Viewport Portal) */}
+      {previewTemplate &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+            onClick={() => setPreviewTemplate(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            >
+              <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {formatBadge(previewTemplate.type)}
+                  <h2 className="text-sm font-semibold text-[var(--text)] truncate">
+                    {previewTemplate.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewTemplate(null)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div className="aspect-[16/10] w-full rounded-xl border border-[var(--border)] overflow-hidden">
+                  <TemplatePreview template={previewTemplate} expanded />
+                </div>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  {previewTemplate.description}
+                </p>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface-2)]/60 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewTemplate(null)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-2)] border border-[var(--border)]"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = previewTemplate.id;
+                    setPreviewTemplate(null);
+                    handleUseTemplate(id);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-white hover:opacity-90"
+                >
+                  Use This Template
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

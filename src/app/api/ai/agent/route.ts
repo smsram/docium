@@ -15,6 +15,12 @@ function resolveProviderApiKey(providerId: string, clientKey?: string): string {
       return process.env.GROQ_API_KEY || '';
     case 'mistral':
       return process.env.MISTRAL_API_KEY || '';
+    case 'xai':
+      return process.env.XAI_API_KEY || '';
+    case 'fireworks':
+      return process.env.FIREWORKS_API_KEY || '';
+    case 'together-chat':
+      return process.env.TOGETHER_API_KEY || '';
     case 'deepseek':
       return process.env.DEEPSEEK_API_KEY || '';
     case 'openrouter':
@@ -65,6 +71,14 @@ function resolveProviderDefaultModel(providerId: string, requestedModel?: string
       return 'llama-3.2-11b-vision-preview';
     case 'openrouter':
       return 'meta-llama/llama-3.2-11b-vision-instruct';
+    case 'mistral':
+      return 'pixtral-large-latest';
+    case 'xai':
+      return 'grok-2-vision-1212';
+    case 'fireworks':
+      return 'accounts/fireworks/models/llama4-maverick-instruct-basic';
+    case 'together-chat':
+      return 'meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8';
     case 'ollama':
       return 'llama3.2-vision';
     case 'cloudflare':

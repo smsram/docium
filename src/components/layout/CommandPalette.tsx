@@ -1,282 +1,466 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useWorkspaceStore } from '@/lib/store';
+import { useShallow } from 'zustand/react/shallow';
+import { RICH_TEMPLATES } from '@/lib/templatesCatalog';
+import { notifyNavigationStart } from '@/components/ui/NavigationProgressBar';
 import {
   Search,
   FileText,
-  Table,
+  Table2,
   Presentation,
-  FileCheck,
-  FolderKanban,
-  Sparkles,
-  Settings,
+  Plus,
   Moon,
   Sun,
-  Plus,
-  ArrowRight,
-  X,
+  Monitor,
+  Settings,
+  Home,
+  Sparkles,
+  MessageSquare,
+  FolderOpen,
+  LayoutTemplate,
+  Trash2,
+  Palette,
+  SlidersHorizontal,
+  Plug,
+  PanelLeft,
 } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+interface PaletteItem {
+  id: string;
+  label: string;
+  description?: string;
+  category: 'Actions' | 'Navigation' | 'Files' | 'AI Chats' | 'Templates';
+  keywords?: string;
+  icon: React.ReactNode;
+  action: () => void;
+}
 
 export function CommandPalette() {
+  const [query, setQuery] = useState('');
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const router = useRouter();
+
   const {
-    commandPaletteOpen,
-    setCommandPaletteOpen,
+    open,
+    setOpen,
     documents,
     sheets,
     slides,
     pdfs,
-    projects,
-    theme,
+    generalConversations,
     setTheme,
+    toggleSidebar,
     createDocument,
-  } = useWorkspaceStore();
+    createNewGeneralConversation,
+    createFromTemplate,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      open: s.commandPaletteOpen,
+      setOpen: s.setCommandPaletteOpen,
+      documents: s.documents,
+      sheets: s.sheets,
+      slides: s.slides,
+      pdfs: s.pdfs,
+      generalConversations: s.generalConversations,
+      setTheme: s.setTheme,
+      toggleSidebar: s.toggleSidebar,
+      createDocument: s.createDocument,
+      createNewGeneralConversation: s.createNewGeneralConversation,
+      createFromTemplate: s.createFromTemplate,
+    }))
+  );
 
-  const [query, setQuery] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  // Keyboard shortcut listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setCommandPaletteOpen(!commandPaletteOpen);
+        setOpen(!useWorkspaceStore.getState().commandPaletteOpen);
       }
-      if (e.key === 'Escape' && commandPaletteOpen) {
-        setCommandPaletteOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [commandPaletteOpen, setCommandPaletteOpen]);
+  }, [setOpen]);
 
-  // Combine items
-  const allItems = useMemo(() => {
-    const list: {
-      id: string;
-      title: string;
-      subtitle: string;
-      category: 'Recent Files' | 'Actions' | 'Navigation';
-      icon: any;
-      action: () => void;
-    }[] = [];
+  const navigateTo = (href: string) => {
+    notifyNavigationStart();
+    router.push(href);
+  };
 
-    // Quick Actions
-    list.push(
-      {
-        id: 'act-new-ai',
-        title: 'New AI Creation',
-        subtitle: 'Synthesize documents, spreadsheets or slides with AI',
-        category: 'Actions',
-        icon: Sparkles,
-        action: () => router.push('/'),
-      },
+  const allItems = useMemo<PaletteItem[]>(() => {
+    const list: PaletteItem[] = [
+      // Quick Creation & UI Actions
       {
         id: 'act-new-doc',
-        title: 'New Document',
-        subtitle: 'Create a rich A4 document',
+        label: 'New Document',
+        description: 'Create a blank rich-text document',
         category: 'Actions',
-        icon: Plus,
+        keywords: 'create write paper report',
+        icon: <Plus className="w-4 h-4 text-[var(--primary)]" />,
         action: () => {
           const id = createDocument('doc');
-          router.push(`/workspace/${id}`);
+          navigateTo(`/workspace/${id}`);
         },
       },
       {
         id: 'act-new-sheet',
-        title: 'New Spreadsheet',
-        subtitle: 'Create a financial or data sheet',
+        label: 'New Spreadsheet',
+        description: 'Create a blank spreadsheet with formulas',
         category: 'Actions',
-        icon: Table,
+        keywords: 'create excel table data',
+        icon: <Table2 className="w-4 h-4 text-emerald-500" />,
         action: () => {
           const id = createDocument('sheet');
-          router.push(`/workspace/${id}`);
+          navigateTo(`/workspace/${id}`);
         },
       },
       {
         id: 'act-new-slide',
-        title: 'New Presentation',
-        subtitle: 'Create a slide deck',
+        label: 'New Presentation',
+        description: 'Create a blank slide deck',
         category: 'Actions',
-        icon: Presentation,
+        keywords: 'create pptx keynote deck',
+        icon: <Presentation className="w-4 h-4 text-amber-500" />,
         action: () => {
           const id = createDocument('slide');
-          router.push(`/workspace/${id}`);
+          navigateTo(`/workspace/${id}`);
         },
       },
       {
-        id: 'act-toggle-theme',
-        title: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`,
-        subtitle: 'Toggle workspace theme appearance',
+        id: 'act-new-chat',
+        label: 'New AI Chat',
+        description: 'Start a fresh standalone AI conversation',
         category: 'Actions',
-        icon: theme === 'dark' ? Sun : Moon,
-        action: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
-      }
-    );
-
-    // Recent Files
-    documents.filter((d) => !d.trashed).slice(0, 5).forEach((d) => {
-      list.push({
-        id: `doc-${d.id}`,
-        title: d.title,
-        subtitle: `Document • Updated ${new Date(d.updatedAt).toLocaleDateString()}`,
-        category: 'Recent Files',
-        icon: FileText,
-        action: () => router.push(`/workspace/${d.id}`),
-      });
-    });
-
-    sheets.filter((s) => !s.trashed).slice(0, 3).forEach((s) => {
-      list.push({
-        id: `sheet-${s.id}`,
-        title: s.title,
-        subtitle: 'Spreadsheet',
-        category: 'Recent Files',
-        icon: Table,
-        action: () => router.push(`/workspace/${s.id}`),
-      });
-    });
-
-    slides.filter((sl) => !sl.trashed).slice(0, 3).forEach((sl) => {
-      list.push({
-        id: `slide-${sl.id}`,
-        title: sl.title,
-        subtitle: 'Presentation',
-        category: 'Recent Files',
-        icon: Presentation,
-        action: () => router.push(`/workspace/${sl.id}`),
-      });
-    });
-
-    // Navigation
-    list.push(
-      {
-        id: 'nav-home',
-        title: 'New Item (Home)',
-        subtitle: 'AI prompt creation interface',
-        category: 'Navigation',
-        icon: Sparkles,
-        action: () => router.push('/'),
+        keywords: 'assistant prompt conversation',
+        icon: <MessageSquare className="w-4 h-4 text-violet-500" />,
+        action: () => {
+          const conv = createNewGeneralConversation('New AI Chat');
+          navigateTo(`/chat?chatId=${conv.id}`);
+        },
       },
       {
-        id: 'nav-files',
-        title: 'Library',
-        subtitle: 'Browse all documents, spreadsheets and presentations',
+        id: 'act-toggle-sidebar',
+        label: 'Toggle Sidebar',
+        description: 'Collapse or expand the left navigation sidebar',
+        category: 'Actions',
+        keywords: 'layout panel hide show',
+        icon: <PanelLeft className="w-4 h-4" />,
+        action: () => toggleSidebar(),
+      },
+      {
+        id: 'act-theme-light',
+        label: 'Theme: Light Mode',
+        description: 'Switch workspace to light theme',
+        category: 'Actions',
+        keywords: 'appearance color bright',
+        icon: <Sun className="w-4 h-4 text-amber-500" />,
+        action: () => setTheme('light'),
+      },
+      {
+        id: 'act-theme-dark',
+        label: 'Theme: Dark Mode',
+        description: 'Switch workspace to dark theme',
+        category: 'Actions',
+        keywords: 'appearance color night',
+        icon: <Moon className="w-4 h-4 text-indigo-400" />,
+        action: () => setTheme('dark'),
+      },
+      {
+        id: 'act-theme-system',
+        label: 'Theme: System Default',
+        description: 'Match your operating system theme',
+        category: 'Actions',
+        keywords: 'appearance auto os',
+        icon: <Monitor className="w-4 h-4" />,
+        action: () => setTheme('system'),
+      },
+
+      // Full Website Navigation
+      {
+        id: 'nav-home',
+        label: 'Home',
+        description: 'AI workspace launcher & prompt composer',
         category: 'Navigation',
-        icon: FileText,
-        action: () => router.push('/files'),
+        icon: <Home className="w-4 h-4" />,
+        action: () => navigateTo('/'),
       },
       {
         id: 'nav-chat',
-        title: 'AI Chat',
-        subtitle: 'Workspace conversational intelligence',
+        label: 'AI Chat',
+        description: 'Standalone AI assistant & chat history',
         category: 'Navigation',
-        icon: Sparkles,
-        action: () => router.push('/chat'),
+        icon: <Sparkles className="w-4 h-4 text-[var(--primary)]" />,
+        action: () => navigateTo('/chat'),
+      },
+      {
+        id: 'nav-files',
+        label: 'All Files',
+        description: 'Browse all documents, sheets, slides, and PDFs',
+        category: 'Navigation',
+        icon: <FolderOpen className="w-4 h-4" />,
+        action: () => navigateTo('/files'),
+      },
+      {
+        id: 'nav-docs',
+        label: 'Documents',
+        description: 'Filter library to documents',
+        category: 'Navigation',
+        icon: <FileText className="w-4 h-4 text-blue-500" />,
+        action: () => navigateTo('/docs'),
+      },
+      {
+        id: 'nav-sheets',
+        label: 'Spreadsheets',
+        description: 'Filter library to spreadsheets',
+        category: 'Navigation',
+        icon: <Table2 className="w-4 h-4 text-emerald-500" />,
+        action: () => navigateTo('/sheets'),
+      },
+      {
+        id: 'nav-slides',
+        label: 'Presentations',
+        description: 'Filter library to slide decks',
+        category: 'Navigation',
+        icon: <Presentation className="w-4 h-4 text-amber-500" />,
+        action: () => navigateTo('/slides'),
       },
       {
         id: 'nav-templates',
-        title: 'Template Gallery',
-        subtitle: 'Ready-to-use documents and spreadsheets',
+        label: 'Templates Gallery',
+        description: 'Start from curated docs, sheets, and decks',
         category: 'Navigation',
-        icon: Sparkles,
-        action: () => router.push('/templates'),
+        icon: <LayoutTemplate className="w-4 h-4" />,
+        action: () => navigateTo('/templates'),
       },
       {
-        id: 'nav-settings',
-        title: 'Settings',
-        subtitle: 'AI provider keys and application preferences',
+        id: 'nav-trash',
+        label: 'Trash',
+        description: 'Recover or permanently delete trashed files',
         category: 'Navigation',
-        icon: Settings,
-        action: () => router.push('/settings/ai'),
-      }
-    );
+        icon: <Trash2 className="w-4 h-4 text-rose-500" />,
+        action: () => navigateTo('/trash'),
+      },
+      {
+        id: 'nav-settings-ai',
+        label: 'Settings: AI & Models',
+        description: 'Configure API keys, Ollama, Cloudflare, and models',
+        category: 'Navigation',
+        keywords: 'providers openai anthropic gemini groq mistral xai',
+        icon: <Settings className="w-4 h-4" />,
+        action: () => navigateTo('/settings/ai'),
+      },
+      {
+        id: 'nav-settings-general',
+        label: 'Settings: General',
+        description: 'Defaults, page size, currency, backups & data',
+        category: 'Navigation',
+        keywords: 'backup export import reset',
+        icon: <SlidersHorizontal className="w-4 h-4" />,
+        action: () => navigateTo('/settings/general'),
+      },
+      {
+        id: 'nav-settings-appearance',
+        label: 'Settings: Appearance',
+        description: 'Theme, density, font scale & layout',
+        category: 'Navigation',
+        icon: <Palette className="w-4 h-4" />,
+        action: () => navigateTo('/settings/appearance'),
+      },
+      {
+        id: 'nav-settings-integrations',
+        label: 'Settings: Integrations',
+        description: 'Connect GitHub, Linear, Jira, Drive, Slack, Notion & more',
+        category: 'Navigation',
+        icon: <Plug className="w-4 h-4" />,
+        action: () => navigateTo('/settings/integrations'),
+      },
+    ];
+
+    // Workspace Files
+    [...documents, ...sheets, ...slides, ...pdfs]
+      .filter((item) => !item.trashed)
+      .slice(0, 25)
+      .forEach((file) => {
+        const icon =
+          file.type === 'doc' ? (
+            <FileText className="w-4 h-4 text-blue-500" />
+          ) : file.type === 'sheet' ? (
+            <Table2 className="w-4 h-4 text-emerald-500" />
+          ) : file.type === 'slide' ? (
+            <Presentation className="w-4 h-4 text-amber-500" />
+          ) : (
+            <FileText className="w-4 h-4 text-rose-500" />
+          );
+        list.push({
+          id: `file-${file.id}`,
+          label: file.title,
+          description: `${file.type.toUpperCase()} • ${file.tags?.[0] || 'Workspace'}`,
+          category: 'Files',
+          keywords: file.tags?.join(' '),
+          icon,
+          action: () => navigateTo(`/workspace/${file.id}`),
+        });
+      });
+
+    // General AI Chats
+    generalConversations.slice(0, 15).forEach((conv) => {
+      list.push({
+        id: `chat-${conv.id}`,
+        label: conv.title,
+        description: `${conv.messages.length} messages`,
+        category: 'AI Chats',
+        icon: <MessageSquare className="w-4 h-4 text-violet-500" />,
+        action: () => {
+          navigateTo(`/chat?chatId=${conv.id}`);
+        },
+      });
+    });
+
+    // Templates
+    RICH_TEMPLATES.forEach((tpl) => {
+      const icon =
+        tpl.type === 'doc' ? (
+          <FileText className="w-4 h-4 text-blue-500" />
+        ) : tpl.type === 'sheet' ? (
+          <Table2 className="w-4 h-4 text-emerald-500" />
+        ) : (
+          <Presentation className="w-4 h-4 text-amber-500" />
+        );
+      list.push({
+        id: `tpl-${tpl.id}`,
+        label: `Use Template: ${tpl.title}`,
+        description: `${tpl.category} • ${tpl.type.toUpperCase()}`,
+        category: 'Templates',
+        keywords: `${tpl.description} ${tpl.category}`,
+        icon,
+        action: () => {
+          const id = createFromTemplate(tpl.id);
+          if (id) navigateTo(`/workspace/${id}`);
+        },
+      });
+    });
 
     return list;
-  }, [documents, sheets, slides, pdfs, projects, theme, createDocument, router, setTheme]);
+  }, [
+    documents,
+    sheets,
+    slides,
+    pdfs,
+    generalConversations,
+    createDocument,
+    createNewGeneralConversation,
+    createFromTemplate,
+    setTheme,
+    toggleSidebar,
+  ]);
 
-  const filteredItems = useMemo(() => {
-    if (!query.trim()) return allItems;
-    const q = query.toLowerCase();
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return allItems.slice(0, 18);
     return allItems.filter(
-      (item) => (item.title || '').toLowerCase().includes(q) || (item.subtitle || '').toLowerCase().includes(q)
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        (item.description && item.description.toLowerCase().includes(q)) ||
+        (item.keywords && item.keywords.toLowerCase().includes(q))
     );
   }, [allItems, query]);
 
-  const handleSelect = (item: (typeof allItems)[0]) => {
-    item.action();
-    setCommandPaletteOpen(false);
-    setQuery('');
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [query, open]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedIndex((prev) => (prev + 1) % Math.max(1, filtered.length));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedIndex((prev) => (prev - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = filtered[selectedIndex];
+      if (target) {
+        target.action();
+        setOpen(false);
+        setQuery('');
+      }
+    }
   };
 
-  if (!commandPaletteOpen) return null;
+  if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 backdrop-blur-xs pt-[14vh] p-4">
-      <div className="w-full max-w-xl rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-100">
-        <div className="flex items-center px-4 py-3 border-b border-[var(--border)]">
-          <Search className="h-4 w-4 text-[var(--text-muted)] mr-2 shrink-0" />
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] bg-black/45 backdrop-blur-xs"
+      onClick={() => setOpen(false)}
+    >
+      <div
+        className="w-full max-w-xl bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center px-4 py-3 border-b border-[var(--border)] gap-3">
+          <Search className="w-4 h-4 text-[var(--text-muted)]" />
           <input
-            autoFocus
             type="text"
+            autoFocus
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setSelectedIndex(0);
-            }}
-            placeholder="Search documents, commands, or jump to..."
-            className="w-full bg-transparent text-sm text-[var(--text)] placeholder-[var(--text-muted)] outline-none"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Search pages, files, AI chats, templates, or actions..."
+            className="flex-1 bg-transparent text-sm text-[var(--text)] placeholder:text-[var(--text-faint)] outline-none"
           />
-          <kbd className="hidden sm:inline-flex items-center gap-1 rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-muted)] border border-[var(--border)]">
+          <kbd className="text-[11px] font-mono bg-[var(--surface-2)] border border-[var(--border)] px-1.5 py-0.5 rounded text-[var(--text-faint)]">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2">
-          {filteredItems.length === 0 ? (
-            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-              No matching files or commands found.
+        <div className="max-h-96 overflow-y-auto p-1.5 space-y-1">
+          {filtered.length === 0 ? (
+            <div className="py-8 text-center text-sm text-[var(--text-muted)]">
+              No matching commands or files found.
             </div>
           ) : (
-            filteredItems.map((item, index) => {
-              const Icon = item.icon;
-              const isSelected = index === selectedIndex;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => handleSelect(item)}
-                  onMouseEnter={() => setSelectedIndex(index)}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left transition-colors ${
-                    isSelected ? 'bg-[var(--accent)] text-[var(--text)]' : 'text-[var(--text)] hover:bg-[var(--accent)]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)]">
-                      <Icon className="h-3.5 w-3.5 text-[var(--primary)]" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium truncate text-[var(--text)]">{item.title}</div>
-                      <div className="text-[10px] text-[var(--text-muted)] truncate">{item.subtitle}</div>
-                    </div>
+            filtered.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  item.action();
+                  setOpen(false);
+                  setQuery('');
+                }}
+                onMouseEnter={() => setSelectedIndex(idx)}
+                className={cn(
+                  'w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors',
+                  idx === selectedIndex
+                    ? 'bg-[var(--primary-subtle)] text-[var(--primary)]'
+                    : 'text-[var(--text)] hover:bg-[var(--surface-2)]'
+                )}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="shrink-0">{item.icon}</div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{item.label}</div>
+                    {item.description && (
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                        {item.description}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0 text-[10px] text-[var(--text-muted)]">
-                    <span>{item.category}</span>
-                    <ArrowRight className="h-3 w-3 opacity-60" />
-                  </div>
-                </button>
-              );
-            })
+                </div>
+                <span className="text-[11px] text-[var(--text-faint)] shrink-0 ml-3">
+                  {item.category}
+                </span>
+              </button>
+            ))
           )}
-        </div>
-
-        <div className="flex items-center justify-between px-3 py-2 bg-[var(--accent)] border-t border-[var(--border)] text-[10px] text-[var(--text-muted)]">
-          <div className="flex items-center gap-3">
-            <span>↑↓ Navigate</span>
-            <span>↵ Select</span>
-          </div>
-          <span>Docium Fast Search</span>
         </div>
       </div>
     </div>

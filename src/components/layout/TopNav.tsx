@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import {
   Search,
@@ -13,7 +14,12 @@ import {
 
 export function TopNav() {
   const pathname = usePathname();
-  const { setCommandPaletteOpen, toggleSidebar } = useWorkspaceStore();
+  const { setCommandPaletteOpen, toggleSidebar } = useWorkspaceStore(
+    useShallow((s) => ({
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      toggleSidebar: s.toggleSidebar,
+    }))
+  );
 
   // Helper to format clean page title
   const getPageTitle = () => {

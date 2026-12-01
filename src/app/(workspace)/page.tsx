@@ -1,13 +1,16 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import { OutputFormat, ComposerAttachment } from '@/lib/types';
 import { convertMarkdownToDocumentHtml } from '@/components/editor/utils/markdownToHtml';
 import { Toggle } from '@/components/ui/Toggle';
+import { notifyNavigationStart } from '@/components/ui/NavigationProgressBar';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   isSearchConfiguredInSettings,
   isImageGenConfiguredInSettings,
@@ -46,19 +49,37 @@ export default function AiCreationHomepage() {
     slides,
     providers,
     cloudflareConfig,
-    defaultProvider,
     composerDraft,
     updateComposerDraft,
     resetComposerDraft,
-  } = useWorkspaceStore();
+    generalSettings,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      createFromPrompt: s.createFromPrompt,
+      addDocumentSource: s.addDocumentSource,
+      updateAiPanelState: s.updateAiPanelState,
+      documents: s.documents,
+      sheets: s.sheets,
+      slides: s.slides,
+      providers: s.providers,
+      cloudflareConfig: s.cloudflareConfig,
+      composerDraft: s.composerDraft,
+      updateComposerDraft: s.updateComposerDraft,
+      resetComposerDraft: s.resetComposerDraft,
+      generalSettings: s.generalSettings,
+    }))
+  );
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStep, setProcessingStep] = useState('Analyzing prompt...');
-  // Local fast state prevents synchronous multi-MB Zustand localStorage serialization lag when typing or switching Doc/Sheet/Slides
+  // Local fast state prevents synchronous Zustand re-renders/persistence lag when typing, switching format, or toggling tools
   const [localPrompt, setLocalPrompt] = useState(composerDraft.prompt || '');
   const [localFormat, setLocalFormat] = useState<'doc' | 'sheet' | 'slide'>(
-    composerDraft.format === 'sheet' || composerDraft.format === 'slide' ? composerDraft.format : 'doc'
+    composerDraft.format === 'sheet' || composerDraft.format === 'slide'
+      ? composerDraft.format
+      : generalSettings?.defaultFormat || 'doc'
   );
+  const [localEnabledTools, setLocalEnabledTools] = useState(composerDraft.enabledTools);
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlInputValue, setUrlInputValue] = useState('');
   const [showToolsPopover, setShowToolsPopover] = useState(false);
@@ -125,12 +146,16 @@ export default function AiCreationHomepage() {
 
   // Debounced background sync from fast local composer state into persisted draft
   useEffect(() => {
-    if (localPrompt === composerDraft.prompt && localFormat === composerDraft.format) return;
+    const toolsChanged =
+      localEnabledTools.internetSearch !== composerDraft.enabledTools.internetSearch ||
+      localEnabledTools.imageGeneration !== composerDraft.enabledTools.imageGeneration ||
+      localEnabledTools.diagramsAndGraphs !== composerDraft.enabledTools.diagramsAndGraphs;
+    if (localPrompt === composerDraft.prompt && localFormat === composerDraft.format && !toolsChanged) return;
     const t = setTimeout(() => {
-      updateComposerDraft({ prompt: localPrompt, format: localFormat });
-    }, 350);
+      updateComposerDraft({ prompt: localPrompt, format: localFormat, enabledTools: localEnabledTools });
+    }, 300);
     return () => clearTimeout(t);
-  }, [localPrompt, localFormat, composerDraft.prompt, composerDraft.format, updateComposerDraft]);
+  }, [localPrompt, localFormat, localEnabledTools, composerDraft.prompt, composerDraft.format, composerDraft.enabledTools, updateComposerDraft]);
 
   // Provider Availability Checks (strictly gated by Settings credentials)
   const isSearchProviderConfigured = isSearchConfiguredInSettings(providers);
@@ -144,9 +169,9 @@ export default function AiCreationHomepage() {
 
   // Active tools count (Image search is automatically governed by Web Search when enabled)
   const activeToolsCount = [
-    composerDraft.enabledTools.internetSearch && isSearchProviderConfigured,
-    composerDraft.enabledTools.imageGeneration && isImageGenProviderConfigured,
-    composerDraft.enabledTools.diagramsAndGraphs && isDiagramsEngineAvailable,
+    localEnabledTools.internetSearch && isSearchProviderConfigured,
+    localEnabledTools.imageGeneration && isImageGenProviderConfigured,
+    localEnabledTools.diagramsAndGraphs && isDiagramsEngineAvailable,
   ].filter(Boolean).length;
 
   // Tools configuration matching chat interface icons & automatic image search via Web Search API
@@ -156,44 +181,44 @@ export default function AiCreationHomepage() {
       name: 'Web Search',
       icon: Globe,
       isAvailable: isSearchProviderConfigured,
-      isEnabled: composerDraft.enabledTools.internetSearch,
+      isEnabled: localEnabledTools.internetSearch,
       description: isSearchProviderConfigured
         ? 'Searches the web in real time (and automatically includes web images when supported by your selected Search API).'
         : 'Requires an active search provider. Configure in AI Settings.',
       onToggle: (checked: boolean) =>
-        updateComposerDraft({
-          enabledTools: {
-            ...composerDraft.enabledTools,
-            internetSearch: checked,
-            imageSearch: checked,
-          },
-        }),
+        setLocalEnabledTools((prev) => ({
+          ...prev,
+          internetSearch: checked,
+          imageSearch: checked,
+        })),
     },
     {
       id: 'imageGeneration' as const,
       name: 'Image Generation',
       icon: ImageIcon,
       isAvailable: isImageGenProviderConfigured,
-      isEnabled: composerDraft.enabledTools.imageGeneration,
+      isEnabled: localEnabledTools.imageGeneration,
       description: isImageGenProviderConfigured
         ? 'Synthesizes custom AI illustrations, mock-ups, and visual assets for the workspace.'
         : 'Requires an image generation provider. Configure in AI Settings.',
       onToggle: (checked: boolean) =>
-        updateComposerDraft({
-          enabledTools: { ...composerDraft.enabledTools, imageGeneration: checked },
-        }),
+        setLocalEnabledTools((prev) => ({
+          ...prev,
+          imageGeneration: checked,
+        })),
     },
     {
       id: 'diagramsAndGraphs' as const,
       name: 'Charts & Visualization',
       icon: BarChart3,
       isAvailable: isDiagramsEngineAvailable,
-      isEnabled: composerDraft.enabledTools.diagramsAndGraphs,
+      isEnabled: localEnabledTools.diagramsAndGraphs,
       description: 'Generates Mermaid diagrams, flowcharts, and dynamic interactive charts.',
       onToggle: (checked: boolean) =>
-        updateComposerDraft({
-          enabledTools: { ...composerDraft.enabledTools, diagramsAndGraphs: checked },
-        }),
+        setLocalEnabledTools((prev) => ({
+          ...prev,
+          diagramsAndGraphs: checked,
+        })),
     },
   ];
 
@@ -201,16 +226,16 @@ export default function AiCreationHomepage() {
   const detectedSearch =
     isSearchProviderConfigured &&
     /(search|browse|web|online|internet|latest|news|current events)/i.test(localPrompt) &&
-    !composerDraft.enabledTools.internetSearch;
+    !localEnabledTools.internetSearch;
 
   const detectedImageGen =
     isImageGenProviderConfigured &&
     /(generate (an |a )?image|draw|illustration|photo|visualize art)/i.test(localPrompt) &&
-    !composerDraft.enabledTools.imageGeneration;
+    !localEnabledTools.imageGeneration;
 
   const detectedDiagram =
     /(diagram|flowchart|architecture chart|sequence diagram|graph)/i.test(localPrompt) &&
-    !composerDraft.enabledTools.diagramsAndGraphs;
+    !localEnabledTools.diagramsAndGraphs;
 
   // Suggested starter prompts
   const suggestions = [
@@ -236,14 +261,18 @@ export default function AiCreationHomepage() {
     },
   ];
 
-  // Combine and sort recent items
-  const allItems = [
-    ...documents.filter((d) => !d.trashed).map((d) => ({ ...d, itemType: 'doc' as const })),
-    ...sheets.filter((s) => !s.trashed).map((s) => ({ ...s, itemType: 'sheet' as const })),
-    ...slides.filter((s) => !s.trashed).map((s) => ({ ...s, itemType: 'slide' as const })),
-  ].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-
-  const recentItems = allItems.slice(0, 6);
+  // Combine and sort recent items (memoized so typing/toggling never re-sorts)
+  const recentItems = useMemo(
+    () =>
+      [
+        ...documents.filter((d) => !d.trashed).map((d) => ({ ...d, itemType: 'doc' as const })),
+        ...sheets.filter((s) => !s.trashed).map((s) => ({ ...s, itemType: 'sheet' as const })),
+        ...slides.filter((s) => !s.trashed).map((s) => ({ ...s, itemType: 'slide' as const })),
+      ]
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+        .slice(0, 6),
+    [documents, sheets, slides]
+  );
 
   const handleCreate = async () => {
     if (isProcessing) return;
@@ -255,7 +284,7 @@ export default function AiCreationHomepage() {
       const draftAttachments = [...composerDraft.attachments];
       const draftUrls = [...composerDraft.urls];
 
-      updateComposerDraft({ prompt: promptText, format: selectedFormat });
+      updateComposerDraft({ prompt: promptText, format: selectedFormat, enabledTools: localEnabledTools });
 
       // Only pass metadata-only attachments (no raw File object) to createFromPrompt;
       // raw File objects are uploaded cleanly to /api/ai/sources/upload right below without duplicates.
@@ -352,6 +381,7 @@ export default function AiCreationHomepage() {
       updateComposerDraft({ prompt: '', attachments: [], urls: [] });
       rawFilesMapRef.current.clear();
 
+      notifyNavigationStart(`/workspace/${newId}`);
       router.push(`/workspace/${newId}`);
     } finally {
       setIsProcessing(false);
@@ -385,7 +415,7 @@ export default function AiCreationHomepage() {
 
     Array.from(files).forEach((file) => {
       if (file.size > maxSizeBytes) {
-        alert(`File ${file.name} exceeds the 25MB limit.`);
+        void showAppAlert(`File ${file.name} exceeds the 25MB limit.`, { title: 'File Too Large', tone: 'warning' });
         return;
       }
 
@@ -517,7 +547,13 @@ export default function AiCreationHomepage() {
                       type="button"
                       onClick={() => {
                         setLocalPrompt('');
-                        setLocalFormat('doc');
+                        setLocalFormat(generalSettings?.defaultFormat || 'doc');
+                        setLocalEnabledTools({
+                          internetSearch: false,
+                          imageSearch: false,
+                          imageGeneration: false,
+                          diagramsAndGraphs: true,
+                        });
                         resetComposerDraft();
                         setShowResetConfirm(false);
                       }}
@@ -561,9 +597,7 @@ export default function AiCreationHomepage() {
                 <button
                   type="button"
                   onClick={() =>
-                    updateComposerDraft({
-                      enabledTools: { ...composerDraft.enabledTools, internetSearch: true },
-                    })
+                    setLocalEnabledTools((prev) => ({ ...prev, internetSearch: true, imageSearch: true }))
                   }
                   className="font-medium text-[var(--primary)] hover:underline inline-flex items-center gap-1"
                 >
@@ -574,9 +608,7 @@ export default function AiCreationHomepage() {
                 <button
                   type="button"
                   onClick={() =>
-                    updateComposerDraft({
-                      enabledTools: { ...composerDraft.enabledTools, imageGeneration: true },
-                    })
+                    setLocalEnabledTools((prev) => ({ ...prev, imageGeneration: true }))
                   }
                   className="font-medium text-[var(--primary)] hover:underline inline-flex items-center gap-1"
                 >
@@ -587,9 +619,7 @@ export default function AiCreationHomepage() {
                 <button
                   type="button"
                   onClick={() =>
-                    updateComposerDraft({
-                      enabledTools: { ...composerDraft.enabledTools, diagramsAndGraphs: true },
-                    })
+                    setLocalEnabledTools((prev) => ({ ...prev, diagramsAndGraphs: true }))
                   }
                   className="font-medium text-[var(--primary)] hover:underline inline-flex items-center gap-1"
                 >

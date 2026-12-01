@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { type Editor } from '@tiptap/react';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   MessageSquarePlus,
   MessageSquare,
@@ -45,7 +46,7 @@ export function ReviewTab({
   const handleAcceptAll = () => {
     // Clean up suggestion highlights to permanent content
     editor.chain().focus().unsetHighlight().run();
-    alert('All suggestions accepted into document.');
+    void showAppAlert('All suggestions accepted into document.', { title: 'Review', tone: 'success' });
   };
 
   const handleRejectAll = () => {
@@ -54,7 +55,7 @@ export function ReviewTab({
     if (from !== to) {
       editor.chain().focus().deleteSelection().run();
     } else {
-      alert('Select suggestion text to reject.');
+      void showAppAlert('Select suggestion text to reject.', { title: 'Review', tone: 'info' });
     }
   };
 

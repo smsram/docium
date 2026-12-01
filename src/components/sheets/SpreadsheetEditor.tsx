@@ -2,12 +2,14 @@
 
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { Minimize2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import { WorkspaceAI } from '@/components/workspace/WorkspaceAI';
 import { CellData, ConditionalFormat, EditorActionResult, SheetChart, SheetData, SheetVersionSnapshot } from '@/lib/types';
 import { sheetRegistry } from '@/lib/sheets/sheetRegistry';
 import { WorkspaceImagePickerModal } from '@/components/editor/modals/WorkspaceImagePickerModal';
 import { InputDialog } from '@/components/ui/InputDialog';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   CellCoord,
   CellRange,
@@ -75,7 +77,7 @@ interface InternalClipboard {
 
 export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: SpreadsheetEditorProps) {
   const {
-    sheets,
+    doc,
     updateSpreadsheet,
     updateSheetCells,
     updateSheetData,
@@ -89,9 +91,26 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
     toggleStar,
     getAiPanelState,
     updateAiPanelState,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      doc: s.sheets.find((sh) => sh.id === sheetDocId) || s.sheets[0],
+      updateSpreadsheet: s.updateSpreadsheet,
+      updateSheetCells: s.updateSheetCells,
+      updateSheetData: s.updateSheetData,
+      addSheetTab: s.addSheetTab,
+      renameSheetTab: s.renameSheetTab,
+      deleteSheetTab: s.deleteSheetTab,
+      duplicateSheetTab: s.duplicateSheetTab,
+      reorderSheetTab: s.reorderSheetTab,
+      setSheetTabColor: s.setSheetTabColor,
+      replaceWorkbookSheets: s.replaceWorkbookSheets,
+      toggleStar: s.toggleStar,
+      getAiPanelState: s.getAiPanelState,
+      updateAiPanelState: s.updateAiPanelState,
+      panelStateForDoc: s.aiPanelState?.[sheetDocId],
+    }))
+  );
 
-  const doc = useMemo(() => sheets.find((s) => s.id === sheetDocId) || sheets[0], [sheets, sheetDocId]);
   const activeTabId = doc?.activeSheetId || doc?.sheets[0]?.id || 's1';
   const currentSheet = useMemo(
     () => doc?.sheets.find((s) => s.id === activeTabId) || doc?.sheets[0],
@@ -151,13 +170,9 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHistoryAtRef = useRef<number>(0);
 
-  const cloneSheetsSafe = (list: SheetData[]): SheetData[] => {
-    try {
-      return typeof structuredClone === 'function' ? structuredClone(list) : JSON.parse(JSON.stringify(list));
-    } catch {
-      return JSON.parse(JSON.stringify(list));
-    }
-  };
+  // Zustand stores immutable sheet snapshots on every mutation, so O(1) structural snapshot sharing
+  // is 100% safe and eliminates synchronous multi-MB structuredClone freezes during Undo/Redo.
+  const cloneSheetsSafe = (list: SheetData[]): SheetData[] => [...list];
 
   const pushUndoSnapshot = useCallback(() => {
     const liveDoc = useWorkspaceStore.getState().sheets.find((s) => s.id === sheetDocId) || doc;
@@ -329,12 +344,18 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
           if (dv.type === 'number') {
             const n = Number(editDraft);
             if (!Number.isFinite(n) || (dv.min !== undefined && n < dv.min) || (dv.max !== undefined && n > dv.max)) {
-              alert(`Data Validation Error: Value must be a number between ${dv.min ?? '-∞'} and ${dv.max ?? '∞'}.`);
+              void showAppAlert(
+                `Value must be a number between ${dv.min ?? '-∞'} and ${dv.max ?? '∞'}.`,
+                { title: 'Data Validation Error', tone: 'warning' }
+              );
               return;
             }
           } else if (dv.type === 'text') {
             if ((dv.min !== undefined && editDraft.length < dv.min) || (dv.max !== undefined && editDraft.length > dv.max)) {
-              alert(`Data Validation Error: Text length must be between ${dv.min ?? 0} and ${dv.max ?? '∞'}.`);
+              void showAppAlert(
+                `Text length must be between ${dv.min ?? 0} and ${dv.max ?? '∞'}.`,
+                { title: 'Data Validation Error', tone: 'warning' }
+              );
               return;
             }
           }
@@ -1182,7 +1203,10 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
       replaceWorkbookSheets(doc.id, importedSheets, importedSheets[0].id);
       pulseSaved();
     } catch (err: any) {
-      alert(err?.message || 'Failed to import spreadsheet file.');
+      void showAppAlert(err?.message || 'Failed to import spreadsheet file.', {
+        title: 'Import Failed',
+        tone: 'danger',
+      });
     }
   };
 

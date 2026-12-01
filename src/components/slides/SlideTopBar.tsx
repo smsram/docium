@@ -3,6 +3,7 @@
 import React, { useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   Presentation,
   ArrowLeft,
@@ -82,7 +83,7 @@ export function SlideTopBar({
 
   const handleShare = () => {
     navigator.clipboard.writeText(window.location.href);
-    alert('Presentation link copied to clipboard!');
+    void showAppAlert('Presentation link copied to clipboard!', { title: 'Share Link Copied', tone: 'success' });
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -246,6 +247,16 @@ export function SlideTopBar({
 
       {/* Right Actions */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenVersionHistory}
+          className="hidden sm:flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--accent)] cursor-pointer"
+          title="Version History & Snapshots"
+        >
+          <History className="h-3.5 w-3.5 text-[var(--primary)]" />
+          <span className="hidden lg:inline">History</span>
+        </button>
+
         <button
           type="button"
           onClick={onStartSlideshow}

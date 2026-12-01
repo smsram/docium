@@ -121,18 +121,23 @@ const StepRow = memo(function StepRow({
         )}
       </button>
 
-      {/* Indented Step Content — Conversational Assistant Progress */}
-      {isExpanded && hasContent && (
-        <div className="ml-3 pl-1 mt-0.5 mb-1 text-[11px] text-[var(--text-muted)] leading-relaxed animate-in fade-in duration-150 space-y-1 select-text">
-          {hasUpdates ? (
-            updates.map((upd) => (
-              <p key={upd.id || `upd-${upd.sequence}`} className="whitespace-pre-wrap break-words select-text">
-                {upd.content}
-              </p>
-            ))
-          ) : (
-            <p className="whitespace-pre-wrap break-words select-text">{stepContent}</p>
-          )}
+      {/* Indented Step Content — Smoothly expands/collapses via CSS grid-template-rows */}
+      {hasContent && (
+        <div
+          className={`activity-steps-panel ${isExpanded ? 'activity-steps-panel--open' : ''}`}
+          aria-hidden={!isExpanded}
+        >
+          <div className="ml-3 pl-1 mt-0.5 mb-1 text-[11px] text-[var(--text-muted)] leading-relaxed space-y-1 select-text">
+            {hasUpdates ? (
+              updates.map((upd) => (
+                <p key={upd.id || `upd-${upd.sequence}`} className="whitespace-pre-wrap break-words select-text">
+                  {upd.content}
+                </p>
+              ))
+            ) : (
+              <p className="whitespace-pre-wrap break-words select-text">{stepContent}</p>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -220,21 +225,23 @@ export const ActivityTimeline = memo(
     const isActivelyWorking = isGenerating && !isFinalResponseStarted;
 
     // ── Auto-expand / auto-collapse parent "Working" ─────────────────────────
-    const [isExpanded, setIsExpanded] = useState<boolean>(isGenerating && !isFinalResponseStarted);
+    const [isExpanded, setIsExpanded] = useState<boolean>(isActivelyWorking);
     const userToggledContainerRef = useRef<boolean>(false);
     const prevGeneratingRef = useRef<boolean>(isGenerating);
     const prevFinalRef = useRef<boolean>(isFinalResponseStarted);
 
-    // Expand when generation begins
+    // Keep Working expanded whenever actively working (unless user manually collapsed)
     useEffect(() => {
       if (!prevGeneratingRef.current && isGenerating) {
         userToggledContainerRef.current = false;
+      }
+      if (isActivelyWorking && !userToggledContainerRef.current) {
         setIsExpanded(true);
       }
       prevGeneratingRef.current = isGenerating;
-    }, [isGenerating]);
+    }, [isGenerating, isActivelyWorking]);
 
-    // Auto-collapse when final response begins (unless user manually reopened)
+    // Auto-collapse when final response begins (unless user manually toggled)
     useEffect(() => {
       if (!prevFinalRef.current && isFinalResponseStarted && !userToggledContainerRef.current) {
         setIsExpanded(false);
@@ -252,16 +259,55 @@ export const ActivityTimeline = memo(
       setIsExpanded((prev) => !prev);
     }, []);
 
-    // ── Active step tracking for default open state ───────────────────────────
+    // ── Active streaming / working step tracking ──────────────────────────────
+    //    Always expand ONLY the currently running/streaming step (and collapse
+    //    completed steps). When no step is marked running yet during active work,
+    //    expand the latest step that has narrative updates or body content.
+    const getStepKey = useCallback(
+      (evt: AgentActivityEvent, idx: number) => evt.id || evt.stepId || `step-${idx}`,
+      []
+    );
+
     const activeStepKey = useMemo(() => {
       if (!isActivelyWorking || uniqueEvents.length === 0) return null;
-      const running = [...uniqueEvents].reverse().find((e) => e.status === 'running');
-      const target = running || uniqueEvents[uniqueEvents.length - 1];
-      return target.id || target.stepId || null;
-    }, [isActivelyWorking, uniqueEvents]);
+      const hasStepBody = (e: AgentActivityEvent) =>
+        Boolean(
+          (e.updates && e.updates.length > 0) ||
+            (e.safeSummary && e.safeSummary.trim()) ||
+            (e.description && e.description.trim())
+        );
+
+      // 1. Prefer the latest currently running step (whether streaming narrative or executing)
+      for (let i = uniqueEvents.length - 1; i >= 0; i--) {
+        if (uniqueEvents[i].status === 'running') {
+          return getStepKey(uniqueEvents[i], i);
+        }
+      }
+
+      // 2. Otherwise expand the latest step that has body content / updates
+      for (let i = uniqueEvents.length - 1; i >= 0; i--) {
+        if (hasStepBody(uniqueEvents[i])) {
+          return getStepKey(uniqueEvents[i], i);
+        }
+      }
+
+      return getStepKey(uniqueEvents[uniqueEvents.length - 1], uniqueEvents.length - 1);
+    }, [isActivelyWorking, uniqueEvents, getStepKey]);
 
     // ── User step overrides for manual disclosure toggling ────────────────────
     const [userStepOverrides, setUserStepOverrides] = useState<Map<string, boolean>>(new Map());
+    const prevActiveStepRef = useRef<string | null>(activeStepKey);
+
+    // When active step advances during generation, clear overrides so completed steps
+    // collapse automatically and the newly active streaming/working step expands.
+    useEffect(() => {
+      if (activeStepKey !== prevActiveStepRef.current) {
+        if (isActivelyWorking) {
+          setUserStepOverrides(new Map());
+        }
+      }
+      prevActiveStepRef.current = activeStepKey;
+    }, [activeStepKey, isActivelyWorking]);
 
     const handleToggleStep = useCallback((key: string) => {
       setUserStepOverrides((prev) => {
@@ -325,7 +371,7 @@ export const ActivityTimeline = memo(
               aria-label="Working steps"
             >
               {uniqueEvents.map((evt, idx) => {
-                const stepKey = evt.id || evt.stepId || `step-${idx}`;
+                const stepKey = getStepKey(evt, idx);
                 const isStepExpanded = userStepOverrides.has(stepKey)
                   ? userStepOverrides.get(stepKey)!
                   : isActivelyWorking && stepKey === activeStepKey;

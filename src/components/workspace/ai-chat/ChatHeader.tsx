@@ -12,8 +12,10 @@ import {
   Minus,
   Paperclip,
   Layers,
+  PanelLeft,
 } from 'lucide-react';
 import { WorkspaceConversation } from '@/lib/types';
+import { showAppConfirm } from '@/components/ui/AppDialog';
 
 interface ChatHeaderProps {
   currentConversation: WorkspaceConversation;
@@ -29,6 +31,9 @@ interface ChatHeaderProps {
   artifactsOpen?: boolean;
   onToggleArtifacts?: () => void;
   onMinimize: () => void;
+  hideMinimize?: boolean;
+  onToggleHistory?: () => void;
+  historyOpen?: boolean;
 }
 
 export function ChatHeader({
@@ -45,6 +50,9 @@ export function ChatHeader({
   artifactsOpen = false,
   onToggleArtifacts,
   onMinimize,
+  hideMinimize = false,
+  onToggleHistory,
+  historyOpen = false,
 }: ChatHeaderProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -90,8 +98,22 @@ export function ChatHeader({
 
   return (
     <div className="flex h-12 items-center justify-between border-b border-[var(--border)] px-3.5 bg-[var(--surface)] shrink-0 select-none">
-      {/* Left: Conversation Selector */}
+      {/* Left: Optional History Toggle + Conversation Selector */}
       <div className="relative flex items-center gap-1.5 min-w-0" ref={dropdownRef}>
+        {onToggleHistory && (
+          <button
+            type="button"
+            onClick={onToggleHistory}
+            className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              historyOpen
+                ? 'bg-[var(--primary-light)] text-[var(--primary)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--accent)] hover:text-[var(--text)]'
+            }`}
+            title={historyOpen ? 'Hide chat history' : 'Show chat history'}
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setDropdownOpen(!dropdownOpen)}
@@ -187,9 +209,15 @@ export function ChatHeader({
                       {workspaceConversations.length > 1 && (
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation();
-                            if (confirm(`Delete conversation "${conv.title}"?`)) {
+                            if (
+                              await showAppConfirm(`Delete conversation "${conv.title}"?`, {
+                                title: 'Delete Conversation',
+                                confirmLabel: 'Delete',
+                                tone: 'danger',
+                              })
+                            ) {
                               onDeleteConversation(conv.id);
                             }
                           }}
@@ -258,14 +286,16 @@ export function ChatHeader({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onMinimize}
-          className="rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-          title="Minimize AI panel"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
+        {!hideMinimize && (
+          <button
+            type="button"
+            onClick={onMinimize}
+            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
+            title="Minimize AI panel"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
     </div>
   );

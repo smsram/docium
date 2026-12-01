@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react';
 import { WorkspaceClient } from './WorkspaceClient';
+import { WorkspaceSkeletonFallback } from '@/components/workspace/WorkspaceSkeleton';
 
 export function generateStaticParams() {
   return [
@@ -29,14 +30,7 @@ export default function WorkspaceItemPage({
   params: Promise<{ itemId: string }>;
 }) {
   return (
-    <Suspense
-      fallback={
-        <div className="h-screen w-screen flex flex-col items-center justify-center bg-[var(--background)] text-[var(--text-muted)] text-xs space-y-2">
-          <div className="h-5 w-5 border-2 border-[var(--primary)] border-t-transparent rounded-full animate-spin" />
-          <span>Opening workspace...</span>
-        </div>
-      }
-    >
+    <Suspense fallback={<WorkspaceSkeletonFallback />}>
       <WorkspaceLoader params={params} />
     </Suspense>
   );

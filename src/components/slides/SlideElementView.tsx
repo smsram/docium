@@ -231,18 +231,43 @@ export function SlideShapeSvg({
   const sw = strokeWidth || (isLineKind ? 4 : 0);
   const sc = stroke || (isLineKind ? fill : 'transparent');
   const lineClr = stroke && stroke !== 'transparent' ? stroke : fill;
+  const hasStroke = sw > 0 && sc !== 'none' && sc !== 'transparent';
+  // Round line caps extend sw/2 beyond the endpoint; inset the endpoints by
+  // exactly that so the cap's outer edge touches the element bounding box.
+  const lineHalf = Math.max(4, sw * 2) / 2;
 
   const renderShape = () => {
     switch (kind) {
+      // Axis-aligned rect family + ellipse render edge-to-edge so the element's
+      // bounding box is honored (matches the PPTX export and edge-to-edge bars,
+      // divider lines and glow strips). Visible strokes may extend slightly
+      // past the viewBox, which the svg's overflow: visible allows.
+      case 'square':
+        return <rect x="4" y="4" width="92" height="92" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'circle':
+        return <circle cx="50" cy="50" r="47" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'ring':
+        return (
+          <path
+            d="M 50 4 A 46 46 0 1 0 50 96 A 46 46 0 1 0 50 4 Z M 50 25 A 25 25 0 1 1 50 75 A 25 25 0 1 1 50 25 Z"
+            fillRule="evenodd"
+            fill={fill}
+            stroke={sc}
+            strokeWidth={sw}
+          />
+        );
+      case 'equilateral_triangle':
+        return <polygon points="50,8 96,88 4,88" fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'ellipse':
-        return <ellipse cx="50" cy="50" rx="48" ry="48" fill={fill} stroke={sc} strokeWidth={sw} />;
+        return <ellipse cx="50" cy="50" rx="50" ry="50" fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'rounded_rect':
       case 'badge':
-        return <rect x="2" y="2" width="96" height="96" rx={kind === 'badge' ? 46 : 14} fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'pill':
+        return <rect x="0" y="0" width="100" height="100" rx={kind === 'badge' || kind === 'pill' ? 48 : 14} fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'terminator':
-        return <rect x="2" y="8" width="96" height="84" rx="42" ry="42" fill={fill} stroke={sc} strokeWidth={sw} />;
+        return <rect x="0" y="8" width="100" height="84" rx="42" ry="42" fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'process':
-        return <rect x="2" y="6" width="96" height="88" fill={fill} stroke={sc} strokeWidth={sw} />;
+        return <rect x="0" y="6" width="100" height="88" fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'triangle':
         return <polygon points="50,3 97,95 3,95" fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'right_triangle':
@@ -348,27 +373,27 @@ export function SlideShapeSvg({
           </>
         );
       case 'line':
-        return <line x1="2" y1="50" x2="98" y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />;
+        return <line x1={lineHalf} y1="50" x2={100 - lineHalf} y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />;
       case 'line_arrow':
         return (
           <>
-            <line x1="2" y1="50" x2="84" y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />
-            <polygon points="80,35 98,50 80,65" fill={lineClr} />
+            <line x1={lineHalf} y1="50" x2="84" y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />
+            <polygon points="82,35 100,50 82,65" fill={lineClr} />
           </>
         );
       case 'line_left_arrow':
         return (
           <>
-            <line x1="16" y1="50" x2="98" y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />
-            <polygon points="20,35 2,50 20,65" fill={lineClr} />
+            <line x1="16" y1="50" x2={100 - lineHalf} y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />
+            <polygon points="18,35 0,50 18,65" fill={lineClr} />
           </>
         );
       case 'line_double_arrow':
         return (
           <>
-            <line x1="16" y1="50" x2="84" y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />
-            <polygon points="20,35 2,50 20,65" fill={lineClr} />
-            <polygon points="80,35 98,50 80,65" fill={lineClr} />
+            <line x1="18" y1="50" x2="82" y2="50" stroke={lineClr} strokeWidth={Math.max(4, sw * 2)} strokeLinecap="round" />
+            <polygon points="18,35 0,50 18,65" fill={lineClr} />
+            <polygon points="82,35 100,50 82,65" fill={lineClr} />
           </>
         );
       case 'connector':
@@ -429,17 +454,110 @@ export function SlideShapeSvg({
         return <polygon points="14,0 100,0 86,100 0,100" fill={fill} stroke={sc} strokeWidth={sw} />;
       case 'gradient_scrim':
         return <rect x="0" y="0" width="100" height="100" fill={fill} />;
+      case 'parallelogram':
+        return <polygon points="20,6 96,6 80,94 4,94" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'trapezoid':
+        return <polygon points="22,6 78,6 96,94 4,94" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'chevron_right':
+        return <polygon points="4,10 74,10 96,50 74,90 4,90 26,50" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'chevron_left':
+        return <polygon points="26,10 96,10 74,50 96,90 26,90 4,50" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'heptagon':
+        return <polygon points="50,3 87,21 96,61 71,94 29,94 4,61 13,21" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'star_6':
+        return (
+          <polygon
+            points="50,3 62,28 90,27 75,50 90,73 62,72 50,97 38,72 10,73 25,50 10,27 38,28"
+            fill={fill}
+            stroke={sc}
+            strokeWidth={sw}
+          />
+        );
+      case 'star_8':
+        return (
+          <polygon
+            points="50,3 59,28 83,17 72,41 97,50 72,59 83,83 59,72 50,97 41,72 17,83 28,59 3,50 28,41 17,17 41,28"
+            fill={fill}
+            stroke={sc}
+            strokeWidth={sw}
+          />
+        );
+      case 'burst_12':
+        return (
+          <polygon
+            points="50,3 57,17 73,9 72,25 91,26 81,40 97,50 81,60 91,74 72,75 73,91 57,83 50,97 43,83 27,91 28,75 9,74 19,60 3,50 19,40 9,26 28,25 27,9 43,17"
+            fill={fill}
+            stroke={sc}
+            strokeWidth={sw}
+          />
+        );
+      case 'bolt':
+        return <polygon points="56,3 24,54 48,54 40,97 76,44 52,44" fill={fill} stroke={sc} strokeWidth={sw} />;
+      case 'crescent':
+        return (
+          <path
+            d="M 64 10 A 42 42 0 1 0 64 90 A 32 32 0 1 1 64 10 Z"
+            fill={fill}
+            stroke={sc}
+            strokeWidth={sw}
+          />
+        );
+      case 'shield':
+        return (
+          <path
+            d="M 50 4 L 94 22 V 54 C 94 78 50 96 50 96 C 50 96 6 78 6 54 V 22 Z"
+            fill={fill}
+            stroke={sc}
+            strokeWidth={sw}
+          />
+        );
+      case 'cube':
+        return (
+          <>
+            <polygon points="8,24 26,8 92,8 92,76 74,92 8,92" fill={fill} stroke={sc} strokeWidth={sw} />
+            <polyline points="8,24 74,24 92,8" fill="none" stroke={sc !== 'transparent' ? sc : '#ffffff'} strokeWidth={Math.max(1.5, sw)} />
+            <line x1="74" y1="24" x2="74" y2="92" stroke={sc !== 'transparent' ? sc : '#ffffff'} strokeWidth={Math.max(1.5, sw)} />
+          </>
+        );
+      case 'thought_cloud':
+        return (
+          <>
+            <path
+              d="M 26 68 H 76 C 88 68 96 56 96 45 C 96 34 86 26 75 26 C 70 12 52 4 38 14 C 24 14 14 24 16 36 C 5 40 4 54 12 62 C 16 66 20 68 26 68 Z"
+              fill={fill}
+              stroke={sc}
+              strokeWidth={sw}
+            />
+            <circle cx="26" cy="80" r="5.5" fill={fill} stroke={sc} strokeWidth={sw} />
+            <circle cx="16" cy="91" r="3.5" fill={fill} stroke={sc} strokeWidth={sw} />
+          </>
+        );
+      case 'folded_note':
+        return (
+          <>
+            <polygon points="8,6 92,6 92,74 72,94 8,94" fill={fill} stroke={sc} strokeWidth={sw} />
+            <polyline points="72,94 72,74 92,74" fill="none" stroke={sc !== 'transparent' ? sc : '#ffffff'} strokeWidth={Math.max(1.5, sw)} />
+          </>
+        );
       default:
-        return <rect x="2" y="2" width="96" height="96" fill={fill} stroke={sc} strokeWidth={sw} />;
+        return <rect x="0" y="0" width="100" height="100" fill={fill} stroke={sc} strokeWidth={sw} />;
     }
   };
 
-  const keepCircular = kind === 'donut_ring' || kind === 'dashed_ring' || kind === 'arc_segment';
+  const keepCircular =
+    kind === 'square' ||
+    kind === 'circle' ||
+    kind === 'ring' ||
+    kind === 'equilateral_triangle' ||
+    kind === 'donut_ring' ||
+    kind === 'dashed_ring' ||
+    kind === 'arc_segment';
 
   return (
     <svg
       viewBox="0 0 100 100"
       preserveAspectRatio={keepCircular ? 'xMidYMid meet' : 'none'}
+      style={!keepCircular && hasStroke ? { overflow: 'visible' } : undefined}
       className="w-full h-full pointer-events-none"
     >
       {renderShape()}

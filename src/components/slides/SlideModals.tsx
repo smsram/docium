@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { SlideChartData, SlideNumberConfig, SlidePage, SlideVersionSnapshot } from '@/lib/types';
+import { Select } from '@/components/ui/Select';
 import { X, History, RotateCcw, Search, Table as TableIcon, BarChart3, Link2, Hash } from 'lucide-react';
 
 // 1. Insert Table Modal
@@ -312,12 +313,14 @@ export function SlideVersionHistoryModal({
   snapshots,
   onSaveSnapshot,
   onRestore,
+  onDeleteSnapshot,
 }: {
   isOpen: boolean;
   onClose: () => void;
   snapshots: SlideVersionSnapshot[];
   onSaveSnapshot: (label?: string) => void;
   onRestore: (snap: SlideVersionSnapshot) => void;
+  onDeleteSnapshot?: (snapshotId: string) => void;
 }) {
   const [label, setLabel] = useState('');
   if (!isOpen) return null;
@@ -360,18 +363,29 @@ export function SlideVersionHistoryModal({
             ) : (
               snapshots.map((snap) => (
                 <div key={snap.id} className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2">
-                  <div>
-                    <div className="font-semibold">{snap.label || 'Saved Snapshot'}</div>
+                  <div className="min-w-0 pr-2">
+                    <div className="font-semibold truncate">{snap.label || 'Saved Snapshot'}</div>
                     <div className="text-[10px] text-[var(--text-muted)]">
                       {new Date(snap.timestamp).toLocaleString()} • {snap.slideCount} slides
                     </div>
                   </div>
-                  <button
-                    onClick={() => { onRestore(snap); onClose(); }}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 hover:bg-[var(--primary-light)] hover:text-[var(--primary)] cursor-pointer"
-                  >
-                    <RotateCcw className="h-3 w-3" /> Restore
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => { onRestore(snap); onClose(); }}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 hover:bg-[var(--primary-light)] hover:text-[var(--primary)] cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Restore
+                    </button>
+                    {onDeleteSnapshot && (
+                      <button
+                        onClick={() => onDeleteSnapshot(snap.id)}
+                        className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 cursor-pointer"
+                        title="Delete Snapshot"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))
             )}
@@ -510,35 +524,37 @@ export function SlideNumberModal({
           </label>
 
           <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--text-muted)]">Position on Slide</span>
-              <select
+            <div className="space-y-1">
+              <span className="font-medium text-[var(--text-muted)] block">Position on Slide</span>
+              <Select
                 value={position}
-                onChange={(e) => setPosition(e.target.value as NonNullable<SlideNumberConfig['position']>)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 outline-none"
-              >
-                <option value="bottom-right">Bottom Right</option>
-                <option value="bottom-center">Bottom Center</option>
-                <option value="bottom-left">Bottom Left</option>
-                <option value="top-right">Top Right</option>
-                <option value="top-left">Top Left</option>
-              </select>
-            </label>
+                onChange={(val) => setPosition(val as NonNullable<SlideNumberConfig['position']>)}
+                size="sm"
+                options={[
+                  { value: 'bottom-right', label: 'Bottom Right' },
+                  { value: 'bottom-center', label: 'Bottom Center' },
+                  { value: 'bottom-left', label: 'Bottom Left' },
+                  { value: 'top-right', label: 'Top Right' },
+                  { value: 'top-left', label: 'Top Left' },
+                ]}
+              />
+            </div>
 
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--text-muted)]">Number Format</span>
-              <select
+            <div className="space-y-1">
+              <span className="font-medium text-[var(--text-muted)] block">Number Format</span>
+              <Select
                 value={format}
-                onChange={(e) => setFormat(e.target.value as NonNullable<SlideNumberConfig['format']>)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 outline-none"
-              >
-                <option value="number">1, 2, 3...</option>
-                <option value="number_of_total">1 / 10</option>
-                <option value="slide_n">Slide 1</option>
-                <option value="slide_n_of_total">Slide 1 of 10</option>
-                <option value="custom">Custom Template</option>
-              </select>
-            </label>
+                onChange={(val) => setFormat(val as NonNullable<SlideNumberConfig['format']>)}
+                size="sm"
+                options={[
+                  { value: 'number', label: '1, 2, 3...' },
+                  { value: 'number_of_total', label: '1 / 10' },
+                  { value: 'slide_n', label: 'Slide 1' },
+                  { value: 'slide_n_of_total', label: 'Slide 1 of 10' },
+                  { value: 'custom', label: 'Custom Template' },
+                ]}
+              />
+            </div>
           </div>
 
           {format === 'custom' && (
@@ -609,18 +625,19 @@ export function SlideNumberModal({
             </label>
           </div>
 
-          <label className="block space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Current Slide Override</span>
-            <select
+          <div className="space-y-1">
+            <span className="font-medium text-[var(--text-muted)] block">Current Slide Override</span>
+            <Select
               value={overrideMode}
-              onChange={(e) => setOverrideMode(e.target.value as 'inherit' | 'show' | 'hide')}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 outline-none"
-            >
-              <option value="inherit">Use Deck Setting (Recommended)</option>
-              <option value="show">Always Show on This Slide</option>
-              <option value="hide">Hide on This Slide Only</option>
-            </select>
-          </label>
+              onChange={(val) => setOverrideMode(val as 'inherit' | 'show' | 'hide')}
+              size="sm"
+              options={[
+                { value: 'inherit', label: 'Use Deck Setting (Recommended)' },
+                { value: 'show', label: 'Always Show on This Slide' },
+                { value: 'hide', label: 'Hide on This Slide Only' },
+              ]}
+            />
+          </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
             <button onClick={onClose} className="rounded-lg border border-[var(--border)] px-3 py-1.5 hover:bg-[var(--accent)] cursor-pointer">Cancel</button>

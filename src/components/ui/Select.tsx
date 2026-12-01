@@ -294,7 +294,7 @@ export function Select({
         minWidth: `${Math.max(position.width, 140)}px`,
         visibility: isPositioned ? 'visible' : 'hidden',
       }}
-      className={`z-50 ${menuWidth || ''} max-h-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl animate-in fade-in-50 zoom-in-95 duration-100 select-none text-xs flex flex-col`}
+      className={`z-50 ${menuWidth || ''} max-h-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-xl select-none text-xs flex flex-col`}
     >
       {searchable && (
         <div className="sticky top-0 z-10 bg-[var(--surface)] px-1.5 pt-1 pb-1.5 border-b border-[var(--border-subtle)] mb-1">

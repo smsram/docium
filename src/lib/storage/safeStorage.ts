@@ -3,16 +3,50 @@
  *
  * Provides resilient, quota-immune local storage:
  * 1. IndexedDB is the authoritative store for all documents, conversations, messages, sources, and activity logs.
- * 2. Coalesced flush queue eliminates multi-MB write storms during rapid typing and flushes on pagehide/visibilitychange.
- * 3. Synchronous compact title journal (`docium-workspace-titles-v1`) in localStorage ensures edited titles survive
+ * 2. DEFERRED persistence: zustand persist hands us the state OBJECT (not a string), so the expensive
+ *    full-state JSON.stringify + localStorage extractions + IndexedDB write are coalesced and run on a
+ *    short debounce (and on pagehide/visibilitychange) instead of synchronously on EVERY store update.
+ *    This keeps undo/redo/AI updates and general UI interaction lag-free even with multi-MB workspaces.
+ * 3. Compact title journal (`docium-workspace-titles-v1`) in localStorage ensures edited titles survive
  *    even immediate server stops / reloads before async IndexedDB transactions complete.
- * 4. LocalStorage stores only lightweight bootstrap state (< 15KB) + title backup to avoid QuotaExceededError.
+ * 4. LocalStorage stores only lightweight bootstrap state (< 15KB) + title/type backup to avoid QuotaExceededError.
  */
 
-import { StateStorage } from 'zustand/middleware';
+import { PersistStorage, StorageValue } from 'zustand/middleware';
 import { idbSet, idbGet, idbDelete } from './indexedDbStorage';
 
 const TITLE_JOURNAL_KEY = 'docium-workspace-titles-v1';
+const ITEM_TYPES_KEY = 'docium-workspace-storage-v1-item-types';
+const THEME_STORAGE_KEY = 'docium-theme';
+/** Quiet-period delay before the deferred persistence flush runs. */
+const FLUSH_DELAY_MS = 750;
+
+let lastWrittenItemTypesJson = '';
+let lastWrittenTitleJournalJson = '';
+
+/** Synchronously persists a single item's workspace type so refresh skeletons match immediately. */
+export function recordItemTypeHint(id: string, type: 'doc' | 'sheet' | 'slide' | 'pdf') {
+  if (typeof window === 'undefined' || !id) return;
+  try {
+    const raw = window.localStorage.getItem(ITEM_TYPES_KEY);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    if (map[id] === type) return;
+    map[id] = type;
+    window.localStorage.setItem(ITEM_TYPES_KEY, JSON.stringify(map));
+  } catch {
+    // Non-fatal
+  }
+}
+
+/** Synchronously persists theme choice so `<head>` script prevents any light-mode flash on refresh. */
+export function recordThemePreference(theme: 'light' | 'dark' | 'system') {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // Non-fatal
+  }
+}
 
 interface TitleJournalEntry {
   title: string;
@@ -52,21 +86,23 @@ function writeTitleJournal(state: Record<string, unknown>) {
         }
       }
     }
-    window.localStorage.setItem(TITLE_JOURNAL_KEY, JSON.stringify(journal));
+    const nextJson = JSON.stringify(journal);
+    if (nextJson !== lastWrittenTitleJournalJson) {
+      lastWrittenTitleJournalJson = nextJson;
+      window.localStorage.setItem(TITLE_JOURNAL_KEY, nextJson);
+    }
   } catch {
     // Non-fatal if localStorage unavailable
   }
 }
 
-function reconcileTitlesIntoRawJson(rawJson: string): string {
+/** Reconciles backup titles from the synchronous journal into the freshly loaded state (object mutation, no re-stringify). */
+function applyTitleJournal(state: Record<string, unknown> | undefined) {
   try {
+    if (!state || typeof state !== 'object') return;
     const journal = readTitleJournal();
-    if (Object.keys(journal).length === 0) return rawJson;
-    const parsed = JSON.parse(rawJson);
-    const state = parsed?.state;
-    if (!state || typeof state !== 'object') return rawJson;
+    if (Object.keys(journal).length === 0) return;
 
-    let changed = false;
     const collections = ['documents', 'sheets', 'slides', 'pdfs'] as const;
     for (const key of collections) {
       const list = state[key];
@@ -86,46 +122,146 @@ function reconcileTitlesIntoRawJson(rawJson: string): string {
 
         if ((curIsGeneric && !backupIsGeneric) || (backupTime > curTime && backup.title !== curTitle)) {
           rec.title = backup.title;
-          changed = true;
         }
       }
     }
-    return changed ? JSON.stringify(parsed) : rawJson;
   } catch {
-    return rawJson;
+    // Non-fatal
   }
 }
 
-export function createSafeWorkspaceStorage(): StateStorage {
-  let latestPending: { name: string; value: string } | null = null;
+/**
+ * Deferred object-based persistence storage.
+ *
+ * zustand persist calls `setItem(name, { state, version })` with the live (partialized)
+ * state OBJECT on every store update. Because store updates are immutable, the snapshot
+ * reference stays valid — so we can safely hold it and defer the expensive work
+ * (JSON.stringify of the entire state + localStorage extractions + IndexedDB write),
+ * coalescing bursts of updates into a single flush after a short quiet period.
+ */
+export function createDeferredWorkspaceStorage<S>(): PersistStorage<S, Promise<void>> {
+  let latestPending: { name: string; value: StorageValue<S> } | null = null;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushPromise: Promise<void> | null = null;
   let lifecycleHooked = false;
+
+  const persistSnapshot = async (name: string, value: StorageValue<S>) => {
+    if (typeof window === 'undefined') return;
+    const state = value.state as unknown as Record<string, unknown> | undefined;
+
+    // 1. Authoritative write to IndexedDB (structured object — offloads cloning from main thread, zero JSON.stringify freeze)
+    try {
+      await idbSet('workspaceData', name, value);
+    } catch (idbErr) {
+      console.warn('[DOCIUM Storage] Error writing authoritative state to IndexedDB:', idbErr);
+    }
+
+    // 2. Lightweight synchronous extractions to localStorage (< 20KB)
+    try {
+      if (state) {
+        writeTitleJournal(state);
+
+        // Tiny id → workspace-type index so pages can render a type-specific
+        // loading skeleton synchronously on refresh, before the async
+        // IndexedDB hydration completes.
+        const itemTypes: Record<string, string> = {};
+        const typeCollections = [
+          ['documents', 'doc'],
+          ['sheets', 'sheet'],
+          ['slides', 'slide'],
+          ['pdfs', 'pdf'],
+        ] as const;
+        for (const [key, type] of typeCollections) {
+          const list = state[key];
+          if (!Array.isArray(list)) continue;
+          for (const it of list) {
+            const rec = it as Record<string, unknown>;
+            if (rec && typeof rec.id === 'string' && rec.id) itemTypes[rec.id] = type;
+          }
+        }
+        const itemTypesJson = JSON.stringify(itemTypes);
+        if (itemTypesJson !== lastWrittenItemTypesJson) {
+          lastWrittenItemTypesJson = itemTypesJson;
+          window.localStorage.setItem(`${name}-item-types`, itemTypesJson);
+        }
+        if (typeof state.theme === 'string') {
+          window.localStorage.setItem(THEME_STORAGE_KEY, state.theme);
+        }
+
+        const bootstrapState = {
+          theme: state.theme,
+          sidebarCollapsed: state.sidebarCollapsed,
+          userProfile: state.userProfile,
+          defaultProvider: state.defaultProvider,
+          apiKeys: state.apiKeys,
+          providers: state.providers,
+          lastSelectedChatId: state.lastSelectedChatId,
+          tokensUsedTotal: state.tokensUsedTotal,
+          appearanceSettings: state.appearanceSettings,
+        };
+        window.localStorage.setItem(
+          `${name}-bootstrap`,
+          JSON.stringify({ state: bootstrapState, version: value.version })
+        );
+      }
+    } catch (err: unknown) {
+      const error = err as { name?: string; code?: number };
+      const isQuota =
+        error?.name === 'QuotaExceededError' ||
+        error?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+        error?.code === 22 ||
+        error?.code === 1014;
+
+      if (isQuota) {
+        console.warn(
+          '[DOCIUM Storage] localStorage quota reached. Safely bypassed — authoritative data is preserved in IndexedDB.'
+        );
+      } else {
+        console.warn('[DOCIUM Storage] localStorage setItem error:', err);
+      }
+    }
+  };
 
   const drainWrites = async () => {
     while (latestPending) {
       const batch = latestPending;
       latestPending = null;
-      try {
-        await idbSet('workspaceData', batch.name, batch.value);
-      } catch (idbErr) {
-        console.warn('[DOCIUM Storage] Error writing authoritative state to IndexedDB:', idbErr);
-      }
+      await persistSnapshot(batch.name, batch.value);
     }
   };
 
   const triggerFlush = () => {
     if (!flushPromise && latestPending) {
-      flushPromise = drainWrites().finally(() => {
-        flushPromise = null;
-        if (latestPending) triggerFlush();
-      });
+      flushPromise = drainWrites()
+        .catch((e) => console.warn('[DOCIUM Storage] Deferred flush error:', e))
+        .finally(() => {
+          flushPromise = null;
+          if (latestPending) triggerFlush();
+        });
     }
+  };
+
+  const scheduleFlush = () => {
+    if (flushTimer) return;
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      const w = typeof window !== 'undefined' ? (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }) : undefined;
+      if (w?.requestIdleCallback) {
+        w.requestIdleCallback(() => triggerFlush(), { timeout: 1200 });
+      } else {
+        triggerFlush();
+      }
+    }, FLUSH_DELAY_MS);
   };
 
   const ensureLifecycleHooks = () => {
     if (lifecycleHooked || typeof window === 'undefined') return;
     lifecycleHooked = true;
     const flushNow = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
       if (latestPending) triggerFlush();
     };
     window.addEventListener('pagehide', flushNow);
@@ -136,90 +272,70 @@ export function createSafeWorkspaceStorage(): StateStorage {
   };
 
   return {
-    getItem: async (name: string): Promise<string | null> => {
+    getItem: async (name: string): Promise<StorageValue<S> | null> => {
       if (typeof window === 'undefined') return null;
 
+      let raw: string | StorageValue<S> | null = null;
       try {
-        // 1. IndexedDB is authoritative store
-        const idbData = await idbGet<string>('workspaceData', name);
-        if (idbData && typeof idbData === 'string' && idbData.trim().length > 0) {
-          return reconcileTitlesIntoRawJson(idbData);
+        // 1. IndexedDB is authoritative store (supports both structured object and legacy JSON string)
+        const idbData = await idbGet<string | StorageValue<S>>('workspaceData', name);
+        if (idbData && typeof idbData === 'object' && 'state' in idbData) {
+          raw = idbData;
+        } else if (idbData && typeof idbData === 'string' && idbData.trim().length > 0) {
+          raw = idbData;
         }
 
         // 2. Fall back to legacy localStorage if IndexedDB is empty (first migration)
-        const legacyData = window.localStorage.getItem(name);
-        if (legacyData && legacyData.trim().length > 0) {
-          console.log('[DOCIUM Storage] Migrating legacy localStorage data to authoritative IndexedDB...');
-          const reconciled = reconcileTitlesIntoRawJson(legacyData);
-          try {
-            await idbSet('workspaceData', name, reconciled);
-          } catch (mErr) {
-            console.warn('[DOCIUM Storage] Migration write error:', mErr);
+        if (!raw) {
+          const legacyData = window.localStorage.getItem(name);
+          if (legacyData && legacyData.trim().length > 0) {
+            console.log('[DOCIUM Storage] Migrating legacy localStorage data to authoritative IndexedDB...');
+            raw = legacyData;
+            try {
+              await idbSet('workspaceData', name, raw);
+            } catch (mErr) {
+              console.warn('[DOCIUM Storage] Migration write error:', mErr);
+            }
           }
-          return reconciled;
         }
-
-        return null;
       } catch (err) {
         console.warn('[DOCIUM Storage] Error in getItem:', err);
-        const fallback = window.localStorage.getItem(name);
-        return fallback ? reconcileTitlesIntoRawJson(fallback) : null;
+        raw = window.localStorage.getItem(name);
+      }
+
+      if (!raw) return null;
+      try {
+        const parsed =
+          typeof raw === 'string'
+            ? raw.trim()
+              ? (JSON.parse(raw) as StorageValue<S>)
+              : null
+            : raw;
+        if (!parsed || typeof parsed !== 'object' || !('state' in parsed)) return null;
+        applyTitleJournal(parsed.state as unknown as Record<string, unknown>);
+        return parsed;
+      } catch {
+        return null;
       }
     },
 
-    setItem: async (name: string, value: string): Promise<void> => {
+    setItem: async (name: string, value: StorageValue<S>): Promise<void> => {
       if (typeof window === 'undefined') return;
       ensureLifecycleHooks();
 
-      // 1. Coalesce IndexedDB writes (stores only latest snapshot, eliminating multi-MB write storms)
+      // Coalesce: keep only the latest snapshot; the expensive work happens on
+      // the debounced flush (or on pagehide/visibilitychange), never inline with
+      // the store update that triggered it.
       latestPending = { name, value };
-      triggerFlush();
-
-      // 2. Extract lightweight bootstrap + synchronous title backup to localStorage (< 20KB)
-      try {
-        const parsed = JSON.parse(value);
-        if (parsed && parsed.state) {
-          writeTitleJournal(parsed.state);
-
-          const bootstrapState = {
-            theme: parsed.state.theme,
-            sidebarCollapsed: parsed.state.sidebarCollapsed,
-            userProfile: parsed.state.userProfile,
-            defaultProvider: parsed.state.defaultProvider,
-            apiKeys: parsed.state.apiKeys,
-            providers: parsed.state.providers,
-            lastSelectedChatId: parsed.state.lastSelectedChatId,
-            tokensUsedTotal: parsed.state.tokensUsedTotal,
-            appearanceSettings: parsed.state.appearanceSettings,
-          };
-
-          const bootstrapPayload = {
-            state: bootstrapState,
-            version: parsed.version,
-          };
-
-          window.localStorage.setItem(`${name}-bootstrap`, JSON.stringify(bootstrapPayload));
-        }
-      } catch (err: unknown) {
-        const error = err as { name?: string; code?: number };
-        const isQuota =
-          error?.name === 'QuotaExceededError' ||
-          error?.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
-          error?.code === 22 ||
-          error?.code === 1014;
-
-        if (isQuota) {
-          console.warn(
-            '[DOCIUM Storage] localStorage quota reached. Safely bypassed — authoritative data is preserved in IndexedDB.'
-          );
-        } else {
-          console.warn('[DOCIUM Storage] localStorage setItem error:', err);
-        }
-      }
+      scheduleFlush();
     },
 
     removeItem: async (name: string): Promise<void> => {
       if (typeof window === 'undefined') return;
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
       latestPending = null;
       try {
         await idbDelete('workspaceData', name);
@@ -229,6 +345,7 @@ export function createSafeWorkspaceStorage(): StateStorage {
       try {
         window.localStorage.removeItem(name);
         window.localStorage.removeItem(`${name}-bootstrap`);
+        window.localStorage.removeItem(`${name}-item-types`);
         window.localStorage.removeItem(TITLE_JOURNAL_KEY);
       } catch (err) {
         console.warn('[DOCIUM Storage] localStorage removeItem error:', err);

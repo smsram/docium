@@ -434,7 +434,10 @@ export class StreamingSessionManager {
     const session = this.sessions.get(conversationId);
     if (!session || session.requestId !== requestId) return;
 
-    const nextEvents = [...session.activityEvents];
+    const nextEvents =
+      event.eventType !== 'preparing_response'
+        ? session.activityEvents.filter((e) => e.eventType !== 'preparing_response')
+        : [...session.activityEvents];
     // Deduplicate strictly by stable event ID or stepId
     const existingIdx = nextEvents.findIndex(
       (e) => (event.id && e.id === event.id) || (event.stepId && e.stepId === event.stepId)

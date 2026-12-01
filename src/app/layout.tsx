@@ -1,7 +1,10 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { Suspense } from 'react';
+import { Geist, Geist_Mono, Inter } from 'next/font/google';
 import './globals.css';
 import { ThemeSync } from '@/components/ui/ThemeSync';
+import { NavigationProgressBar } from '@/components/ui/NavigationProgressBar';
+import { AppDialogProvider } from '@/components/ui/AppDialog';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -10,6 +13,11 @@ const geistSans = Geist({
 
 const geistMono = Geist_Mono({
   variable: '--font-geist-mono',
+  subsets: ['latin'],
+});
+
+const inter = Inter({
+  variable: '--font-inter',
   subsets: ['latin'],
 });
 
@@ -30,30 +38,46 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`} suppressHydrationWarning>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${inter.variable} h-full antialiased`} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{
             __html: `
-              try {
-                const stored = localStorage.getItem('docium-workspace-storage-v1');
-                if (stored) {
-                  const parsed = JSON.parse(stored);
-                  const theme = parsed?.state?.theme || 'light';
-                  const isDark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-                  if (isDark) document.documentElement.classList.add('dark');
-                  else document.documentElement.classList.remove('dark');
-                } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-                  document.documentElement.classList.add('dark');
-                }
-              } catch (e) {}
+              (function() {
+                try {
+                  var theme = localStorage.getItem('docium-theme');
+                  if (!theme) {
+                    var boot = localStorage.getItem('docium-workspace-storage-v1-bootstrap');
+                    if (boot) theme = JSON.parse(boot)?.state?.theme;
+                  }
+                  if (!theme) {
+                    var legacy = localStorage.getItem('docium-workspace-storage-v1');
+                    if (legacy) theme = JSON.parse(legacy)?.state?.theme;
+                  }
+                  var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+                  var isDark = theme === 'dark' || ((!theme || theme === 'system') && prefersDark);
+                  var root = document.documentElement;
+                  if (isDark) {
+                    root.classList.add('dark');
+                    root.style.colorScheme = 'dark';
+                  } else {
+                    root.classList.remove('dark');
+                    root.style.colorScheme = 'light';
+                  }
+                } catch (e) {}
+              })();
             `,
           }}
         />
       </head>
       <body className="min-h-full flex flex-col font-sans bg-[var(--background)] text-[var(--text)]">
-        <ThemeSync />
-        {children}
+        <AppDialogProvider>
+          <ThemeSync />
+          <Suspense fallback={null}>
+            <NavigationProgressBar />
+          </Suspense>
+          {children}
+        </AppDialogProvider>
       </body>
     </html>
   );

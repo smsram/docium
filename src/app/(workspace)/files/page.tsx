@@ -4,6 +4,7 @@ import React, { useState, useMemo, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useWorkspaceStore } from '@/lib/store';
+import { Select } from '@/components/ui/Select';
 import { AnyWorkspaceItem } from '@/lib/types';
 import {
   normalizeWorkspaceItems,
@@ -228,18 +229,17 @@ function FilesLibraryContent() {
             />
           </div>
 
-          <div className="relative">
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="appearance-none rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-2.5 pr-7 py-1.5 text-xs font-medium text-[var(--text)] outline-none cursor-pointer focus:border-[var(--primary)]"
-            >
-              <option value="date">Latest Modified</option>
-              <option value="title">Alphabetical (A-Z)</option>
-              <option value="size">File Size</option>
-            </select>
-            <ArrowUpDown className="pointer-events-none absolute right-2 top-2.5 h-3 w-3 text-[var(--text-muted)]" />
-          </div>
+          <Select
+            value={sortBy}
+            onChange={(val) => setSortBy(val as 'date' | 'title' | 'size')}
+            size="sm"
+            className="w-40"
+            options={[
+              { value: 'date', label: 'Latest Modified' },
+              { value: 'title', label: 'Alphabetical (A-Z)' },
+              { value: 'size', label: 'File Size' },
+            ]}
+          />
         </div>
       </div>
 

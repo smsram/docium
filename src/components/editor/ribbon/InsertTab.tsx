@@ -109,13 +109,23 @@ export function InsertTab({
       shapeType === 'arrow' ||
       shapeType === 'left-arrow' ||
       shapeType === 'double-arrow';
+    const isPerfectSquare =
+      shapeType === 'square' ||
+      shapeType === 'circle' ||
+      shapeType === 'equilateral-triangle' ||
+      shapeType === 'ring' ||
+      shapeType === 'star' ||
+      shapeType === 'star-4' ||
+      shapeType === 'star-6' ||
+      shapeType === 'star-8' ||
+      shapeType === 'burst-12';
     editor
       .chain()
       .focus()
       .insertShape({
         shapeType,
-        width: isLine ? 240 : 180,
-        height: isLine ? 40 : 110,
+        width: isLine ? 240 : isPerfectSquare ? 130 : 180,
+        height: isLine ? 40 : isPerfectSquare ? 130 : 110,
         fill: '#EAF2ED',
         stroke: '#245C45',
         strokeWidth: 2,

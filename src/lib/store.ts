@@ -1,6 +1,10 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
-import { createSafeWorkspaceStorage } from './storage/safeStorage';
+import { persist } from 'zustand/middleware';
+import {
+  createDeferredWorkspaceStorage,
+  recordItemTypeHint,
+  recordThemePreference,
+} from './storage/safeStorage';
 import {
   isSearchConfiguredInSettings,
   isImageGenConfiguredInSettings,
@@ -40,6 +44,49 @@ import {
   SAMPLE_SOURCES,
   SAMPLE_NOTIFICATIONS,
 } from './sampleData';
+
+// Memoization caches for partialize so Zustand store mutations don't re-allocate source arrays on every update
+const sanitizeSourcesCache = new WeakMap<ResearchSource[], ResearchSource[]>();
+function sanitizeSourcesMemo(sourcesList: ResearchSource[] = []): ResearchSource[] {
+  const cached = sanitizeSourcesCache.get(sourcesList);
+  if (cached) return cached;
+  let changed = false;
+  const result = sourcesList.map((src) => {
+    if (!src.extractedImages || src.extractedImages.length === 0) return src;
+    let imgChanged = false;
+    const mappedImages = src.extractedImages.map((img) => {
+      if (img.url && img.url.startsWith('data:image/')) {
+        imgChanged = true;
+        return {
+          id: img.id,
+          caption: img.caption,
+          page: img.page,
+          url: `source-storage://${src.id}/${img.id}`,
+        };
+      }
+      return img;
+    });
+    if (!imgChanged) return src;
+    changed = true;
+    return { ...src, extractedImages: mappedImages };
+  });
+  const finalVal = changed ? result : sourcesList;
+  sanitizeSourcesCache.set(sourcesList, finalVal);
+  return finalVal;
+}
+
+const sanitizedDocSourcesMapCache = new WeakMap<Record<string, ResearchSource[]>, Record<string, ResearchSource[]>>();
+function sanitizeDocSourcesMapMemo(docSources?: Record<string, ResearchSource[]>): Record<string, ResearchSource[]> {
+  if (!docSources) return {};
+  const cached = sanitizedDocSourcesMapCache.get(docSources);
+  if (cached) return cached;
+  const out: Record<string, ResearchSource[]> = {};
+  for (const docId of Object.keys(docSources)) {
+    out[docId] = sanitizeSourcesMemo(docSources[docId]);
+  }
+  sanitizedDocSourcesMapCache.set(docSources, out);
+  return out;
+}
 
 interface WorkspaceState {
   // Hydration state (true once async IndexedDB rehydration finishes)
@@ -117,6 +164,22 @@ interface WorkspaceState {
     compactMode: boolean;
     autoSaveInterval: number; // in seconds
   };
+  generalSettings: {
+    defaultFormat: 'doc' | 'sheet' | 'slide';
+    defaultPageSize: 'A4' | 'Letter' | 'Legal';
+    defaultOrientation: 'portrait' | 'landscape';
+    spellCheckByDefault: boolean;
+    currency: 'USD' | 'EUR' | 'GBP' | 'INR' | 'JPY';
+  };
+  integrations: Record<
+    string,
+    {
+      connected: boolean;
+      accountLabel?: string;
+      workspaceUrl?: string;
+      connectedAt?: string;
+    }
+  >;
 
   // Composer Draft State (Preserved across navigation & page reloads)
   composerDraft: ComposerDraft;
@@ -242,6 +305,15 @@ interface WorkspaceState {
     providerId: ProviderId,
     modelId: string
   ) => void;
+  renameConversation: (documentId: string, conversationId: string, title: string) => void;
+  deleteConversation: (documentId: string, conversationId: string) => void;
+  setConversationScratchpad: (documentId: string, conversationId: string, scratchpad: string) => void;
+  setConversationToolFlag: (
+    documentId: string,
+    conversationId: string,
+    toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData',
+    val: boolean
+  ) => void;
 
   // Actions - Document Sources Management
   getDocumentSources: (documentId: string) => ResearchSource[];
@@ -276,6 +348,13 @@ interface WorkspaceState {
   updateUserProfile: (profile: Partial<WorkspaceState['userProfile']>) => void;
   updateApiKeys: (keys: Partial<WorkspaceState['apiKeys']>) => void;
   updateAppearanceSettings: (settings: Partial<WorkspaceState['appearanceSettings']>) => void;
+  updateGeneralSettings: (settings: Partial<WorkspaceState['generalSettings']>) => void;
+  updateIntegration: (
+    id: string,
+    updates: Partial<WorkspaceState['integrations'][string]>
+  ) => void;
+  disconnectIntegration: (id: string) => void;
+  clearAllWorkspaceData: () => void;
   resetToSampleData: () => void;
 }
 
@@ -284,14 +363,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(
     (set, get) => ({
       _hasHydrated: false,
 
-      // Initial Data
-      documents: SAMPLE_DOCUMENTS,
-      sheets: SAMPLE_SHEETS,
-      slides: SAMPLE_SLIDES,
-      pdfs: SAMPLE_PDFS,
-      projects: SAMPLE_PROJECTS,
-      sources: SAMPLE_SOURCES,
-      notifications: SAMPLE_NOTIFICATIONS,
+      // Initial Data (clean library without mock files)
+      documents: [],
+      sheets: [],
+      slides: [],
+      pdfs: [],
+      projects: [],
+      sources: [],
+      notifications: [],
       aiMessages: [
         {
           id: 'msg-init-1',
@@ -300,228 +379,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           timestamp: 'Just now',
         },
       ],
-      itemConversations: {
-        'doc-1': [
-          {
-            id: 'doc1-msg-1',
-            role: 'user',
-            content: 'Generate an executive architectural specification for Docium 2026, including performance benchmarks and unified data pillars.',
-            timestamp: '3 days ago',
-          },
-          {
-            id: 'doc1-msg-2',
-            role: 'assistant',
-            content: "I've drafted the complete specification with executive summary, three core architectural pillars, and comparative benchmarks against legacy productivity suites.",
-            timestamp: '3 days ago',
-            suggestedAction: {
-              label: 'Append High-Availability Topology',
-              type: 'insert_doc',
-              payload: '### 4. High-Availability & Disaster Recovery\nData replication across geographically isolated zones with sub-50ms failover guarantees.',
-            },
-          },
-        ],
-        'sheet-1': [
-          {
-            id: 'sheet1-msg-1',
-            role: 'user',
-            content: 'Create a SaaS financial projection model for Q1-Q4 with MRR, ARR, churn rate, and gross margin calculations.',
-            timestamp: '1 day ago',
-          },
-          {
-            id: 'sheet1-msg-2',
-            role: 'assistant',
-            content: "I've generated the tabular model with SUM and growth projections across all four quarters.",
-            timestamp: '1 day ago',
-            suggestedAction: {
-              label: 'Calculate Net Burn Rate',
-              type: 'create_table',
-              payload: 'burn_rate',
-            },
-          },
-        ],
-        'slide-1': [
-          {
-            id: 'slide1-msg-1',
-            role: 'user',
-            content: 'Draft an investor pitch deck outlining Docium market opportunity, product vision, and traction.',
-            timestamp: '2 days ago',
-          },
-          {
-            id: 'slide1-msg-2',
-            role: 'assistant',
-            content: "I've created the introductory slide deck structure covering problem space, technical differentiation, and team velocity.",
-            timestamp: '2 days ago',
-            suggestedAction: {
-              label: 'Add Traction & Milestones Slide',
-              type: 'create_chart',
-              payload: 'traction',
-            },
-          },
-        ],
-      },
-      itemSources: {
-        'doc-1': [
-          {
-            id: 'src-doc1-1',
-            title: 'Linear Method Philosophy.pdf',
-            type: 'pdf',
-            snippet: 'Productivity principles focused on high momentum, streamlined workflows, and craft.',
-            addedAt: '2026-10-28T10:00:00Z',
-            status: 'indexed',
-            tags: ['Architecture', 'Design'],
-            isIncludedInContext: true,
-            scope: 'document',
-            fileSize: '420 KB',
-          },
-        ],
-      },
+      itemConversations: {},
+      itemSources: {},
 
       // Unified Multi-Conversation Workspace Initial Data
-      documentConversations: {
-        'doc-1': [
-          {
-            id: 'conv-doc1-1',
-            title: 'Executive Architecture Specification',
-            category: 'document',
-            documentId: 'doc-1',
-            createdAt: new Date(Date.now() - 1000 * 60 * 60 * 72).toISOString(),
-            updatedAt: new Date(Date.now() - 1000 * 60 * 60 * 72).toISOString(),
-            messages: [
-              {
-                id: 'doc1-msg-1',
-                role: 'user',
-                content: 'Generate an executive architectural specification for Docium 2026, including performance benchmarks and unified data pillars.',
-                timestamp: '3 days ago',
-              },
-              {
-                id: 'doc1-msg-2',
-                role: 'assistant',
-                content: "I've drafted the complete specification with executive summary, three core architectural pillars, and comparative benchmarks against legacy productivity suites.",
-                timestamp: '3 days ago',
-                suggestedAction: {
-                  label: 'Append High-Availability Topology',
-                  type: 'insert_doc',
-                  payload: '### 4. High-Availability & Disaster Recovery\nData replication across geographically isolated zones with sub-50ms failover guarantees.',
-                },
-              },
-            ],
-            sources: [],
-            selectedTools: {
-              internetSearch: false,
-              imageSearch: false,
-              imageGeneration: false,
-              diagramsAndGraphs: true,
-              documentOperations: true,
-            },
-          },
-        ],
-        'sheet-1': [
-          {
-            id: 'conv-sheet1-1',
-            title: 'SaaS Financial Forecast',
-            category: 'document',
-            documentId: 'sheet-1',
-            createdAt: new Date(Date.now() - 1000 * 60 * 60 * 24).toISOString(),
-            updatedAt: new Date(Date.now() - 1000 * 60 * 60 * 24).toISOString(),
-            messages: [
-              {
-                id: 'sheet1-msg-1',
-                role: 'user',
-                content: 'Create a SaaS financial projection model for Q1-Q4 with MRR, ARR, churn rate, and gross margin calculations.',
-                timestamp: '1 day ago',
-              },
-              {
-                id: 'sheet1-msg-2',
-                role: 'assistant',
-                content: "I've generated the tabular model with SUM and growth projections across all four quarters.",
-                timestamp: '1 day ago',
-                suggestedAction: {
-                  label: 'Calculate Net Burn Rate',
-                  type: 'create_table',
-                  payload: 'burn_rate',
-                },
-              },
-            ],
-            sources: [],
-            selectedTools: {
-              internetSearch: false,
-              imageSearch: false,
-              imageGeneration: false,
-              diagramsAndGraphs: true,
-              documentOperations: true,
-            },
-          },
-        ],
-        'slide-1': [
-          {
-            id: 'conv-slide1-1',
-            title: 'Pitch Deck Structure',
-            category: 'document',
-            documentId: 'slide-1',
-            createdAt: new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString(),
-            updatedAt: new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString(),
-            messages: [
-              {
-                id: 'slide1-msg-1',
-                role: 'user',
-                content: 'Draft an investor pitch deck outlining Docium market opportunity, product vision, and traction.',
-                timestamp: '2 days ago',
-              },
-              {
-                id: 'slide1-msg-2',
-                role: 'assistant',
-                content: "I've created the introductory slide deck structure covering problem space, technical differentiation, and team velocity.",
-                timestamp: '2 days ago',
-                suggestedAction: {
-                  label: 'Add Traction & Milestones Slide',
-                  type: 'create_chart',
-                  payload: 'traction',
-                },
-              },
-            ],
-            sources: [],
-            selectedTools: {
-              internetSearch: false,
-              imageSearch: false,
-              imageGeneration: false,
-              diagramsAndGraphs: true,
-              documentOperations: true,
-            },
-          },
-        ],
-        'pdf-1': [
-          {
-            id: 'conv-pdf1-1',
-            title: 'Security Compliance Audit',
-            category: 'document',
-            documentId: 'pdf-1',
-            createdAt: new Date(Date.now() - 1000 * 60 * 60 * 12).toISOString(),
-            updatedAt: new Date(Date.now() - 1000 * 60 * 60 * 12).toISOString(),
-            messages: [
-              {
-                id: 'pdf1-msg-1',
-                role: 'user',
-                content: 'Summarize key observations and cryptographic standards in section 3.',
-                timestamp: '12 hours ago',
-              },
-              {
-                id: 'pdf1-msg-2',
-                role: 'assistant',
-                content: 'Section 3 outlines AES-256 encryption at rest, TLS 1.3 in transit, and quarterly penetration audits with zero high-severity findings.',
-                timestamp: '12 hours ago',
-              },
-            ],
-            sources: [],
-            selectedTools: {
-              internetSearch: false,
-              imageSearch: false,
-              imageGeneration: false,
-              diagramsAndGraphs: true,
-              documentOperations: true,
-            },
-          },
-        ],
-      },
+      documentConversations: {},
 
       generalConversations: [
         {
@@ -549,29 +411,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         },
       ],
 
-      lastSelectedChatId: {
-        'doc-1': 'conv-doc1-1',
-        'sheet-1': 'conv-sheet1-1',
-        'slide-1': 'conv-slide1-1',
-        'pdf-1': 'conv-pdf1-1',
-      },
+      lastSelectedChatId: {},
 
-      documentSources: {
-        'doc-1': [
-          {
-            id: 'src-doc1-1',
-            title: 'Linear Method Philosophy.pdf',
-            type: 'pdf',
-            snippet: 'Productivity principles focused on high momentum, streamlined workflows, and craft.',
-            addedAt: '2026-10-28T10:00:00Z',
-            status: 'indexed',
-            tags: ['Architecture', 'Design'],
-            isIncludedInContext: true,
-            scope: 'document',
-            fileSize: '420 KB',
-          },
-        ],
-      },
+      documentSources: {},
 
       aiPanelState: {
         default: { mode: 'docked', preferredWidth: 380, isOpen: true },
@@ -641,6 +483,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         compactMode: false,
         autoSaveInterval: 2,
       },
+      generalSettings: {
+        defaultFormat: 'doc',
+        defaultPageSize: 'A4',
+        defaultOrientation: 'portrait',
+        spellCheckByDefault: true,
+        currency: 'USD',
+      },
+      integrations: {},
 
       // Initial Composer Draft
       composerDraft: {
@@ -877,6 +727,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
       setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
       setTheme: (theme) => {
+        recordThemePreference(theme);
         const root = document.documentElement;
         let isDark = false;
         if (theme === 'system') {
@@ -886,8 +737,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }
         if (isDark) {
           root.classList.add('dark');
+          root.style.colorScheme = 'dark';
         } else {
           root.classList.remove('dark');
+          root.style.colorScheme = 'light';
         }
         set({ theme, activeTheme: isDark ? 'dark' : 'light' });
       },
@@ -919,14 +772,15 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         if (type === 'doc') {
           const docContent = templateContent !== undefined ? templateContent : '<p></p>';
           const docWordCount = docContent.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
+          const gen = get().generalSettings;
           const newDoc: DocumentItem = {
             ...base,
             type: 'doc',
             content: docContent,
             wordCount: docWordCount,
             readingTime: Math.max(0, Math.ceil(docWordCount / 200)),
-            pageSize: 'A4',
-            orientation: 'portrait',
+            pageSize: gen?.defaultPageSize || 'A4',
+            orientation: gen?.defaultOrientation || 'portrait',
             margins: 'normal',
             showPageNumbers: false,
           };
@@ -985,6 +839,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           set((state) => ({ projects: [newProject, ...state.projects] }));
         }
 
+        if (type === 'doc' || type === 'sheet' || type === 'slide' || type === 'pdf') {
+          recordItemTypeHint(id, type);
+        }
         return id;
       },
 
@@ -1009,6 +866,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         };
 
         if (tpl.type === 'doc') {
+          recordItemTypeHint(id, 'doc');
           const docContent = tpl.content || '<p></p>';
           const docWordCount = docContent.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
           const newDoc: DocumentItem = {
@@ -1027,6 +885,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }
 
         if (tpl.type === 'sheet') {
+          recordItemTypeHint(id, 'sheet');
           const sheetPreset = tpl.buildSheetData?.();
           const newSheet: SpreadsheetItem = {
             ...base,
@@ -1051,6 +910,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         }
 
         if (tpl.type === 'slide') {
+          recordItemTypeHint(id, 'slide');
           const deckPreset = tpl.buildSlideDeck?.();
           const newSlide: PresentationItem = {
             ...base,
@@ -1556,6 +1416,53 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       ensureDocumentConversation: (documentId: string) => {
         if (!documentId) return;
         const state = get();
+        if (documentId === 'general') {
+          if (state.generalConversations && state.generalConversations.length > 0) {
+            return;
+          }
+          const providerId = state.defaultProvider;
+          const visionModels = getChatVisionModels(providerId, state.providers[providerId]);
+          const configuredModel = state.providers[providerId]?.selectedModel;
+          const modelId =
+            configuredModel && visionModels.some((m) => m.id === configuredModel)
+              ? configuredModel
+              : visionModels[0]?.id || configuredModel || state.activeModel;
+
+          const initialGeneral: WorkspaceConversation = {
+            id: `conv-general-1`,
+            title: 'General Chat',
+            category: 'general',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            selectedProvider: providerId,
+            selectedModel: modelId,
+            modelConfig: { providerId, modelId },
+            messages: [],
+            sources: [],
+            selectedTools: {
+              internetSearch: Boolean(
+                state.providers?.brave?.apiKey ||
+                  state.providers?.tavily?.apiKey ||
+                  state.providers?.serper?.apiKey ||
+                  state.providers?.searxng?.baseUrl
+              ),
+              imageSearch: false,
+              imageGeneration: false,
+              diagramsAndGraphs: true,
+              documentOperations: false,
+            },
+          };
+
+          set((s) => ({
+            generalConversations: [initialGeneral],
+            lastSelectedChatId: {
+              ...s.lastSelectedChatId,
+              general: initialGeneral.id,
+            },
+          }));
+          return;
+        }
+
         const existing = state.documentConversations?.[documentId];
         if (existing && existing.length > 0) {
           return; // Idempotent: already initialized, do not overwrite or duplicate
@@ -1610,11 +1517,44 @@ export const useWorkspaceStore = create<WorkspaceState>()(
 
       getConversationsForDocument: (documentId: string) => {
         const state = get();
+        if (documentId === 'general') {
+          return state.generalConversations || [];
+        }
         return state.documentConversations?.[documentId] || [];
       },
 
       getActiveConversation: (documentId: string) => {
         const state = get();
+        if (documentId === 'general') {
+          const convs = state.generalConversations || [];
+          const lastId = state.lastSelectedChatId?.general;
+          if (lastId) {
+            const found = convs.find((c) => c.id === lastId);
+            if (found) return found;
+          }
+          if (convs.length > 0) return convs[0];
+          return {
+            id: 'conv-general-default',
+            title: 'General Chat',
+            category: 'general',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            messages: [],
+            sources: [],
+            selectedTools: {
+              internetSearch: Boolean(
+                state.providers?.brave?.apiKey ||
+                  state.providers?.tavily?.apiKey ||
+                  state.providers?.serper?.apiKey ||
+                  state.providers?.searxng?.baseUrl
+              ),
+              imageSearch: false,
+              imageGeneration: false,
+              diagramsAndGraphs: true,
+              documentOperations: false,
+            },
+          };
+        }
         const convs = state.documentConversations?.[documentId] || [];
         const lastId = state.lastSelectedChatId?.[documentId];
         if (lastId) {
@@ -1658,6 +1598,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       },
 
       createNewDocumentConversation: (documentId: string, initialTitle?: string) => {
+        if (documentId === 'general') {
+          return get().createNewGeneralConversation(initialTitle);
+        }
         const state = get();
         const existing = state.documentConversations?.[documentId] || [];
         const docSources = state.getDocumentSources(documentId);
@@ -1726,7 +1669,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         const newId = `conv-gen-${Date.now()}`;
         const newConv: WorkspaceConversation = {
           id: newId,
-          title: initialTitle || `General Chat ${existing.length + 1}`,
+          title: initialTitle || `Chat ${existing.length + 1}`,
           category: 'general',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -1736,17 +1679,15 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             providerId: currentProviderId,
             modelId: currentModelId,
           },
-          messages: [
-            {
-              id: `msg-${Date.now()}-gen`,
-              role: 'assistant',
-              content: `Hello! This is a general AI discussion. General chats do not have document context or document editing permissions.`,
-              timestamp: 'Just now',
-            },
-          ],
+          messages: [],
           sources: [],
           selectedTools: {
-            internetSearch: false,
+            internetSearch: Boolean(
+              state.providers?.brave?.apiKey ||
+                state.providers?.tavily?.apiKey ||
+                state.providers?.serper?.apiKey ||
+                state.providers?.searxng?.baseUrl
+            ),
             imageSearch: false,
             imageGeneration: false,
             diagramsAndGraphs: true,
@@ -1755,7 +1696,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         };
 
         set((s) => ({
-          generalConversations: [...s.generalConversations, newConv],
+          generalConversations: [newConv, ...s.generalConversations],
+          lastSelectedChatId: {
+            ...s.lastSelectedChatId,
+            general: newId,
+          },
         }));
 
         return newConv;
@@ -2062,6 +2007,109 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         });
       },
 
+      renameConversation: (documentId, conversationId, title) => {
+        const trimmed = title.trim();
+        if (!trimmed) return;
+        set((state) => {
+          if (documentId === 'general') {
+            return {
+              generalConversations: (state.generalConversations || []).map((c) =>
+                c.id === conversationId ? { ...c, title: trimmed } : c
+              ),
+            };
+          }
+          const convs = state.documentConversations?.[documentId] || [];
+          return {
+            documentConversations: {
+              ...state.documentConversations,
+              [documentId]: convs.map((c) => (c.id === conversationId ? { ...c, title: trimmed } : c)),
+            },
+          };
+        });
+      },
+
+      deleteConversation: (documentId, conversationId) => {
+        set((state) => {
+          if (documentId === 'general') {
+            const updated = (state.generalConversations || []).filter((c) => c.id !== conversationId);
+            const curActive = state.lastSelectedChatId?.general;
+            const nextActive =
+              curActive && curActive !== conversationId ? curActive : updated[0]?.id || '';
+            return {
+              generalConversations: updated,
+              lastSelectedChatId: {
+                ...state.lastSelectedChatId,
+                general: nextActive,
+              },
+            };
+          }
+          const convs = state.documentConversations?.[documentId] || [];
+          const updated = convs.filter((c) => c.id !== conversationId);
+          const curActive = state.lastSelectedChatId?.[documentId];
+          const nextActive =
+            curActive && curActive !== conversationId ? curActive : updated[0]?.id || '';
+          return {
+            documentConversations: {
+              ...state.documentConversations,
+              [documentId]: updated,
+            },
+            lastSelectedChatId: {
+              ...state.lastSelectedChatId,
+              [documentId]: nextActive,
+            },
+          };
+        });
+      },
+
+      setConversationScratchpad: (documentId, conversationId, scratchpad) => {
+        set((state) => {
+          if (documentId === 'general') {
+            return {
+              generalConversations: (state.generalConversations || []).map((c) =>
+                c.id === conversationId ? { ...c, scratchpad } : c
+              ),
+            };
+          }
+          const convs = state.documentConversations?.[documentId] || [];
+          return {
+            documentConversations: {
+              ...state.documentConversations,
+              [documentId]: convs.map((c) => (c.id === conversationId ? { ...c, scratchpad } : c)),
+            },
+          };
+        });
+      },
+
+      setConversationToolFlag: (documentId, conversationId, toolKey, val) => {
+        set((state) => {
+          const patchConv = (c: WorkspaceConversation) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  selectedTools: {
+                    ...c.selectedTools,
+                    [toolKey]: val,
+                    ...(toolKey === 'internetSearch' ? { imageSearch: val } : {}),
+                  },
+                }
+              : c;
+
+          if (documentId === 'general') {
+            return {
+              generalConversations: (state.generalConversations || []).map(patchConv),
+            };
+          }
+          const list = state.documentConversations?.[documentId];
+          if (!Array.isArray(list)) return state;
+          return {
+            documentConversations: {
+              ...state.documentConversations,
+              [documentId]: list.map(patchConv),
+            },
+          };
+        });
+      },
+
       // Actions - Document Sources Management
       getDocumentSources: (documentId) => {
         const state = get();
@@ -2282,8 +2330,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         };
 
         if (determinedType === 'doc') {
+          recordItemTypeHint(id, 'doc');
           const docContent = initialContent !== undefined ? initialContent : '<p></p>';
           const docWordCount = docContent.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
+          const gen = get().generalSettings;
 
           const newDoc: DocumentItem = {
             ...base,
@@ -2291,13 +2341,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             content: docContent,
             wordCount: docWordCount,
             readingTime: Math.max(0, Math.ceil(docWordCount / 200)),
-            pageSize: 'A4',
-            orientation: 'portrait',
+            pageSize: gen?.defaultPageSize || 'A4',
+            orientation: gen?.defaultOrientation || 'portrait',
             margins: 'normal',
             showPageNumbers: false,
           };
           set((state) => ({ documents: [newDoc, ...state.documents] }));
         } else if (determinedType === 'sheet') {
+          recordItemTypeHint(id, 'sheet');
           const newSheet: SpreadsheetItem = {
             ...base,
             type: 'sheet',
@@ -2316,6 +2367,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           };
           set((state) => ({ sheets: [newSheet, ...state.sheets] }));
         } else if (determinedType === 'slide') {
+          recordItemTypeHint(id, 'slide');
           const newSlide: PresentationItem = {
             ...base,
             type: 'slide',
@@ -2444,6 +2496,71 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         set((state) => ({ appearanceSettings: { ...state.appearanceSettings, ...settings } }));
       },
 
+      updateGeneralSettings: (settings) => {
+        set((state) => {
+          const nextGeneral = {
+            ...(state.generalSettings || {
+              defaultFormat: 'doc',
+              defaultPageSize: 'A4',
+              defaultOrientation: 'portrait',
+              spellCheckByDefault: true,
+              currency: 'USD',
+            }),
+            ...settings,
+          };
+          const shouldSyncDraftFormat =
+            settings.defaultFormat && !(state.composerDraft?.prompt || '').trim();
+          return {
+            generalSettings: nextGeneral,
+            ...(shouldSyncDraftFormat
+              ? {
+                  composerDraft: {
+                    ...state.composerDraft,
+                    format: settings.defaultFormat!,
+                  },
+                }
+              : {}),
+          };
+        });
+      },
+
+      updateIntegration: (id, updates) => {
+        set((state) => ({
+          integrations: {
+            ...(state.integrations || {}),
+            [id]: {
+              ...(state.integrations?.[id] || { connected: false }),
+              ...updates,
+            },
+          },
+        }));
+      },
+
+      disconnectIntegration: (id) => {
+        set((state) => {
+          const next = { ...(state.integrations || {}) };
+          delete next[id];
+          return { integrations: next };
+        });
+      },
+
+      clearAllWorkspaceData: () => {
+        set({
+          documents: [],
+          sheets: [],
+          slides: [],
+          pdfs: [],
+          projects: [],
+          sources: [],
+          notifications: [],
+          itemConversations: {},
+          itemSources: {},
+          documentConversations: {},
+          documentSources: {},
+          lastSelectedChatId: {},
+        });
+      },
+
       resetToSampleData: () => {
         set({
           documents: SAMPLE_DOCUMENTS,
@@ -2458,61 +2575,43 @@ export const useWorkspaceStore = create<WorkspaceState>()(
     }),
     {
       name: 'docium-workspace-storage-v1',
-      storage: createJSONStorage(() => createSafeWorkspaceStorage()),
-      partialize: (state) => {
-        const sanitizeSources = (sourcesList: ResearchSource[] = []) =>
-          sourcesList.map((src) => {
-            if (!src.extractedImages || src.extractedImages.length === 0) return src;
-            return {
-              ...src,
-              extractedImages: src.extractedImages.map((img) => ({
-                id: img.id,
-                caption: img.caption,
-                page: img.page,
-                url: img.url && img.url.startsWith('data:image/') ? `source-storage://${src.id}/${img.id}` : img.url,
-              })),
-            };
-          });
-
-        const sanitizedDocSources: Record<string, ResearchSource[]> = {};
-        if (state.documentSources) {
-          for (const docId of Object.keys(state.documentSources)) {
-            sanitizedDocSources[docId] = sanitizeSources(state.documentSources[docId]);
-          }
-        }
-
-        return {
-          documents: state.documents,
-          sheets: state.sheets,
-          slides: state.slides,
-          pdfs: state.pdfs,
-          projects: state.projects,
-          sources: sanitizeSources(state.sources),
-          notifications: state.notifications,
-          sidebarCollapsed: state.sidebarCollapsed,
-          outlinePanelOpen: state.outlinePanelOpen,
-          zoomLevel: state.zoomLevel,
-          theme: state.theme,
-          userProfile: state.userProfile,
-          apiKeys: state.apiKeys,
-          providers: state.providers,
-          defaultProvider: state.defaultProvider,
-          tokensUsedTotal: state.tokensUsedTotal,
-          appearanceSettings: state.appearanceSettings,
-          itemConversations: state.itemConversations,
-          itemSources: state.itemSources,
-          composerDraft: state.composerDraft,
-          documentConversations: state.documentConversations,
-          generalConversations: state.generalConversations,
-          lastSelectedChatId: state.lastSelectedChatId,
-          documentSources: sanitizedDocSources,
-          aiPanelState: state.aiPanelState,
-          embeddingConfig: state.embeddingConfig,
-          specializedModels: state.specializedModels,
-          cloudflareConfig: state.cloudflareConfig,
-          ollamaInstalledModels: state.ollamaInstalledModels,
-        };
-      },
+      // Deferred object storage: the expensive full-state stringify + IndexedDB
+      // write run on a debounced flush instead of synchronously on every store
+      // update, keeping undo/redo/AI updates and UI interactions lag-free.
+      storage: createDeferredWorkspaceStorage(),
+      partialize: (state) => ({
+        documents: state.documents,
+        sheets: state.sheets,
+        slides: state.slides,
+        pdfs: state.pdfs,
+        projects: state.projects,
+        sources: sanitizeSourcesMemo(state.sources),
+        notifications: state.notifications,
+        sidebarCollapsed: state.sidebarCollapsed,
+        outlinePanelOpen: state.outlinePanelOpen,
+        zoomLevel: state.zoomLevel,
+        theme: state.theme,
+        userProfile: state.userProfile,
+        apiKeys: state.apiKeys,
+        providers: state.providers,
+        defaultProvider: state.defaultProvider,
+        tokensUsedTotal: state.tokensUsedTotal,
+        appearanceSettings: state.appearanceSettings,
+        generalSettings: state.generalSettings,
+        integrations: state.integrations,
+        itemConversations: state.itemConversations,
+        itemSources: state.itemSources,
+        composerDraft: state.composerDraft,
+        documentConversations: state.documentConversations,
+        generalConversations: state.generalConversations,
+        lastSelectedChatId: state.lastSelectedChatId,
+        documentSources: sanitizeDocSourcesMapMemo(state.documentSources),
+        aiPanelState: state.aiPanelState,
+        embeddingConfig: state.embeddingConfig,
+        specializedModels: state.specializedModels,
+        cloudflareConfig: state.cloudflareConfig,
+        ollamaInstalledModels: state.ollamaInstalledModels,
+      }),
       onRehydrateStorage: () => (state) => {
         if (!state) {
           useWorkspaceStore.setState({ _hasHydrated: true });
@@ -2574,6 +2673,13 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             }
           }
         }
+
+        // Notify subscribers AFTER all rehydration mutations. Direct field
+        // mutations above bypass zustand's listener notification, so without
+        // this setState the hydration flag never reaches subscribed UI and the
+        // workspace loading skeleton stays visible after every refresh until
+        // some unrelated store update happens to fire.
+        useWorkspaceStore.setState({ _hasHydrated: true });
       },
     }
   )

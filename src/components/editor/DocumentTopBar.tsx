@@ -3,6 +3,7 @@
 import React, { useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   FileText,
   ArrowLeft,
@@ -33,6 +34,8 @@ interface DocumentTopBarProps {
   title: string;
   onTitleChange: (newTitle: string) => void;
   saveStatus: 'saved' | 'saving' | 'error';
+  /** Shown in place of the save indicator while a PDF export with per-page progress is running. */
+  exportingLabel?: string | null;
   starred?: boolean;
   onToggleStar: () => void;
   showBackToHome?: boolean;
@@ -68,6 +71,7 @@ export function DocumentTopBar({
   title,
   onTitleChange,
   saveStatus,
+  exportingLabel,
   starred = false,
   onToggleStar,
   showBackToHome = true,
@@ -97,7 +101,7 @@ export function DocumentTopBar({
 
   const handleShare = () => {
     navigator.clipboard.writeText(window.location.href);
-    alert('Document share link copied to clipboard!');
+    void showAppAlert('Document share link copied to clipboard!', { title: 'Share Link Copied', tone: 'success' });
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -218,9 +222,14 @@ export function DocumentTopBar({
           className="font-semibold text-sm text-[var(--text)] bg-transparent outline-none truncate hover:border-b hover:border-[var(--border)] focus:border-b focus:border-[var(--primary)] transition-all max-w-[200px] sm:max-w-xs md:max-w-sm"
         />
 
-        {/* Save Status */}
+        {/* Export / Save Status */}
         <div className="flex items-center gap-1 text-[11px] font-mono shrink-0 pl-1">
-          {saveStatus === 'saving' ? (
+          {exportingLabel ? (
+            <span className="flex items-center gap-1 text-[var(--primary)] font-semibold font-sans">
+              <RefreshCw className="h-3 w-3 animate-spin" />
+              <span className="hidden sm:inline whitespace-nowrap">{exportingLabel}</span>
+            </span>
+          ) : saveStatus === 'saving' ? (
             <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
               <RefreshCw className="h-3 w-3 animate-spin" />
               <span className="hidden sm:inline">Saving...</span>

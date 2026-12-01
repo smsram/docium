@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { DocumentCitation } from '@/lib/types';
 import { InputDialog } from '@/components/ui/InputDialog';
+import { showAppAlert } from '@/components/ui/AppDialog';
 
 interface ReferencesTabProps {
   editor: Editor | null;
@@ -48,7 +49,10 @@ export function ReferencesTab({
     });
 
     if (headings.length === 0) {
-      alert('No headings found. Add some Heading 1 or Heading 2 sections first!');
+      void showAppAlert('No headings found. Add some Heading 1 or Heading 2 sections first!', {
+        title: 'Table of Contents',
+        tone: 'info',
+      });
       return;
     }
 
@@ -81,7 +85,10 @@ export function ReferencesTab({
   // Insert Bibliography from stored citations
   const handleInsertBibliography = () => {
     if (citations.length === 0) {
-      alert('No citations added yet. Click "Add Citation" first to record references.');
+      void showAppAlert('No citations added yet. Click "Add Citation" first to record references.', {
+        title: 'Bibliography',
+        tone: 'info',
+      });
       return;
     }
 

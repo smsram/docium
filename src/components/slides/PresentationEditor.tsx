@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import {
   EditorActionResult,
@@ -33,6 +34,7 @@ import {
 import { slideRegistry } from '@/lib/slides/slideRegistry';
 import { WorkspaceAI } from '@/components/workspace/WorkspaceAI';
 import { WorkspaceImagePickerModal } from '@/components/editor/modals/WorkspaceImagePickerModal';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import { EquationModal } from '@/components/editor/modals/EquationModal';
 import { InputDialog } from '@/components/ui/InputDialog';
 import { SlideTopBar } from './SlideTopBar';
@@ -77,16 +79,25 @@ interface PresentationEditorProps {
 
 export function PresentationEditor({ presentationId, showBackToHome = false }: PresentationEditorProps) {
   const {
-    slides,
+    doc,
     updateSlide,
     replacePresentationSlides,
     toggleStar,
     getAiPanelState,
     updateAiPanelState,
     userProfile,
-  } = useWorkspaceStore();
-
-  const doc = useMemo(() => slides.find((s) => s.id === presentationId) || slides[0], [slides, presentationId]);
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      doc: s.slides.find((sl) => sl.id === presentationId) || s.slides[0],
+      updateSlide: s.updateSlide,
+      replacePresentationSlides: s.replacePresentationSlides,
+      toggleStar: s.toggleStar,
+      getAiPanelState: s.getAiPanelState,
+      updateAiPanelState: s.updateAiPanelState,
+      userProfile: s.userProfile,
+      panelStateForDoc: s.aiPanelState?.[presentationId],
+    }))
+  );
 
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
@@ -146,13 +157,8 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHistoryAtRef = useRef<number>(0);
 
-  const cloneSlidesSafe = (list: SlidePage[]): SlidePage[] => {
-    try {
-      return typeof structuredClone === 'function' ? structuredClone(list) : JSON.parse(JSON.stringify(list));
-    } catch {
-      return JSON.parse(JSON.stringify(list));
-    }
-  };
+  // Zustand updates slide arrays immutably; direct O(1) structural snapshot avoids multi-MB base64 cloning lag during Undo/Redo.
+  const cloneSlidesSafe = (list: SlidePage[]): SlidePage[] => [...list];
 
   const pulseSaved = useCallback(() => {
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
@@ -329,6 +335,13 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
       shapeKind === 'line_left_arrow' ||
       shapeKind === 'line_double_arrow' ||
       shapeKind === 'connector';
+    const isPerfectShape =
+      shapeKind === 'square' ||
+      shapeKind === 'circle' ||
+      shapeKind === 'ring' ||
+      shapeKind === 'equilateral_triangle' ||
+      shapeKind === 'donut_ring' ||
+      shapeKind === 'dashed_ring';
     const newEl: SlideElement = {
       id,
       type,
@@ -349,8 +362,8 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
           : 'Click to edit text',
       x: customX ?? 20,
       y: customY ?? 30,
-      width: type === 'shape' && isLineShape ? 45 : type === 'shape' ? 24 : 48,
-      height: type === 'shape' && isLineShape ? 8 : type === 'shape' ? 24 : 18,
+      width: type === 'shape' && isLineShape ? 45 : type === 'shape' && isPerfectShape ? 18 : type === 'shape' ? 24 : 48,
+      height: type === 'shape' && isLineShape ? 8 : type === 'shape' && isPerfectShape ? 32 : type === 'shape' ? 24 : 18,
       fontSize: type === 'equation' ? 28 : type === 'code' ? 14 : 18,
       color: type === 'shape' ? '#FFFFFF' : theme.bodyColor,
       bgColor: type === 'shape' ? theme.accentColor : undefined,
@@ -609,7 +622,10 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
         setExportingLabel(`Exporting PDF (${cur}/${total})...`);
       });
     } catch (err: any) {
-      alert(err?.message || 'Failed to export PDF presentation.');
+      void showAppAlert(err?.message || 'Failed to export PDF presentation.', {
+        title: 'PDF Export Error',
+        tone: 'danger',
+      });
     } finally {
       setExportingLabel(null);
     }
@@ -635,7 +651,10 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
       setActiveSlideIndex(0);
       setSelectedElementId(null);
     } catch (err: any) {
-      alert(err?.message || 'Failed to import PPTX file.');
+      void showAppAlert(err?.message || 'Failed to import PPTX file.', {
+        title: 'Import Failed',
+        tone: 'danger',
+      });
     }
   };
 
@@ -710,9 +729,10 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
           type="button"
           onClick={() => setIsFocusMode(false)}
           className="fixed right-4 top-4 z-50 flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] shadow-lg hover:bg-[var(--accent)] cursor-pointer"
+          title="Exit Focus Mode (Esc)"
         >
           <Minimize2 className="h-3.5 w-3.5 text-[var(--primary)]" />
-          <span>Exit Focus Mode</span>
+          <span>Exit Focus</span>
         </button>
       )}
 
@@ -828,7 +848,10 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
         onOpenImageUrlDialog={() => setImageUrlModalOpen(true)}
         onInsertMediaFile={(kind, file) => {
           if (file.size > 25 * 1024 * 1024) {
-            window.alert('Media file exceeds 25 MB browser storage limit. Consider linking an online video/audio URL instead.');
+            void showAppAlert(
+              'Media file exceeds 25 MB browser storage limit. Consider linking an online video/audio URL instead.',
+              { title: 'File Too Large', tone: 'warning' }
+            );
             return;
           }
           const reader = new FileReader();
@@ -1407,6 +1430,11 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
           updateSlide(doc.id, { versionHistory: [snap, ...(doc.versionHistory || [])].slice(0, 20) });
         }}
         onRestore={(snap) => commitSlides(cloneSlidesSafe(snap.slides))}
+        onDeleteSnapshot={(snapshotId) => {
+          updateSlide(doc.id, {
+            versionHistory: (doc.versionHistory || []).filter((s) => s.id !== snapshotId),
+          });
+        }}
       />
 
       <SlideLinkModal

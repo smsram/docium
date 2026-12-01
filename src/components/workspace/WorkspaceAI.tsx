@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Image from 'next/image';
 import { useWorkspaceStore } from '@/lib/store';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AiChatMessage,
   ResearchSource,
@@ -40,6 +41,7 @@ import { ArtifactsPanel, type WorkspaceArtifactItem } from './ai-chat/ArtifactsP
 import { ingestSource } from '@/lib/ai/ingestion';
 import { streamingSessionManager, useStreamingStatus } from '@/lib/ai/streamingSession';
 import { AiAvatar } from './ai-chat/AiAvatar';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import { Maximize2, X, Send } from 'lucide-react';
 
 function createMessageId(prefix: string): string {
@@ -79,22 +81,29 @@ function extractDocLayout(doc?: Partial<DocumentItem> | null): UndoableDocumentL
 
 interface WorkspaceAiProps {
   workspaceId: string;
-  documentFormat: 'doc' | 'sheet' | 'slide' | 'pdf';
+  documentFormat: 'doc' | 'sheet' | 'slide' | 'pdf' | 'chat';
   availableEditorTools?: string[];
   onApplyAction?: (actionType: string, payload: any) => void;
   onApplyEditorAction?: (action: string, payload: Record<string, unknown>) => EditorActionResult | Promise<EditorActionResult> | void;
   getActiveDocumentContext?: () => Partial<ActiveDocumentContext>;
   fullWidth?: boolean;
+  hideMinimize?: boolean;
+  onToggleHistory?: () => void;
+  historyOpen?: boolean;
 }
 
-export function WorkspaceAI({
+export const WorkspaceAI = React.memo(function WorkspaceAI({
   workspaceId,
   documentFormat,
   fullWidth = false,
+  hideMinimize = false,
+  onToggleHistory,
+  historyOpen = false,
   onApplyAction,
   onApplyEditorAction,
   getActiveDocumentContext,
 }: WorkspaceAiProps) {
+  const isGeneralChat = workspaceId === 'general' || documentFormat === 'chat';
   const {
     ensureDocumentConversation,
     getActiveConversation,
@@ -108,6 +117,10 @@ export function WorkspaceAI({
     removeMessageFromConversation,
     setConversationRunStatus,
     setConversationModel,
+    renameConversation,
+    deleteConversation,
+    setConversationScratchpad,
+    setConversationToolFlag,
     getDocumentSources,
     addDocumentSource,
     removeDocumentSource,
@@ -123,13 +136,52 @@ export function WorkspaceAI({
     activeModel,
     cloudflareConfig,
     specializedModels,
-    documents,
-    sheets,
-    slides,
-    pdfs,
     createDocument,
     updateDocument,
-  } = useWorkspaceStore();
+    // Subscribe ONLY to slices this chat panel renders (NEVER documents/sheets/slides)
+    // so editing the canvas, undo/redo, or saving never re-renders the AI chat panel.
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      ensureDocumentConversation: s.ensureDocumentConversation,
+      getActiveConversation: s.getActiveConversation,
+      getConversationsForDocument: s.getConversationsForDocument,
+      setActiveConversation: s.setActiveConversation,
+      createNewDocumentConversation: s.createNewDocumentConversation,
+      addMessageToConversation: s.addMessageToConversation,
+      updateMessageInConversation: s.updateMessageInConversation,
+      replaceAndTruncateFromMessage: s.replaceAndTruncateFromMessage,
+      truncateConversationFromMessage: s.truncateConversationFromMessage,
+      removeMessageFromConversation: s.removeMessageFromConversation,
+      setConversationRunStatus: s.setConversationRunStatus,
+      setConversationModel: s.setConversationModel,
+      renameConversation: s.renameConversation,
+      deleteConversation: s.deleteConversation,
+      setConversationScratchpad: s.setConversationScratchpad,
+      setConversationToolFlag: s.setConversationToolFlag,
+      getDocumentSources: s.getDocumentSources,
+      addDocumentSource: s.addDocumentSource,
+      removeDocumentSource: s.removeDocumentSource,
+      documentSources: s.documentSources,
+      itemSources: s.itemSources,
+      sources: s.sources,
+      getAiPanelState: s.getAiPanelState,
+      updateAiPanelState: s.updateAiPanelState,
+      panelStateForScope: s.aiPanelState?.[workspaceId],
+      embeddingConfig: s.embeddingConfig,
+      providers: s.providers,
+      defaultProvider: s.defaultProvider,
+      apiKeys: s.apiKeys,
+      activeModel: s.activeModel,
+      cloudflareConfig: s.cloudflareConfig,
+      specializedModels: s.specializedModels,
+      createDocument: s.createDocument,
+      updateDocument: s.updateDocument,
+      // Subscribe to active conversation updates for this workspace/general chat
+      activeConvScope:
+        workspaceId === 'general' ? s.generalConversations : s.documentConversations?.[workspaceId],
+      lastSelectedForScope: s.lastSelectedChatId?.[workspaceId],
+    }))
+  );
 
   const [input, setInput] = useState('');
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -290,27 +342,7 @@ export function WorkspaceAI({
       }
     }
     if (activeConversation && workspaceId) {
-      useWorkspaceStore.setState((state) => {
-        const list = state.documentConversations?.[workspaceId];
-        if (!Array.isArray(list)) return state;
-        return {
-          documentConversations: {
-            ...state.documentConversations,
-            [workspaceId]: list.map((c) =>
-              c.id === activeConversation.id
-                ? {
-                    ...c,
-                    selectedTools: {
-                      ...c.selectedTools,
-                      [toolKey]: val,
-                      ...(toolKey === 'internetSearch' ? { imageSearch: val } : {}),
-                    },
-                  }
-                : c
-            ),
-          },
-        };
-      });
+      setConversationToolFlag(workspaceId, activeConversation.id, toolKey, val);
     }
   };
 
@@ -327,12 +359,28 @@ export function WorkspaceAI({
       storeState.slides.find((sl) => sl.id === workspaceId);
 
     const pendingPrompt = currentItem?.initialPrompt?.trim() || '';
+
+    // ONLY the AI-seeded creation flow (initialPrompt) may pre-attach its seed
+    // sources into the composer. Workspace sources that exist independently
+    // (added earlier, persisted across refreshes) must never be auto-attached —
+    // previously any existing sources were force-attached on every refresh
+    // while the conversation was still empty.
+    if (!pendingPrompt) return;
+    if (activeConversation.messages && activeConversation.messages.length > 0) return;
+
     const preAttachedSources = storeState.getDocumentSources(workspaceId) || [];
     const fallbackAttached = currentItem?.attachedSources || [];
     const initialSources = preAttachedSources.length > 0 ? preAttachedSources : fallbackAttached;
-
-    if (!pendingPrompt && initialSources.length === 0) return;
-    if (activeConversation.messages && activeConversation.messages.length > 0) return;
+    if (initialSources.length === 0) {
+      if (pendingPrompt) {
+        triggeredInitialPromptRef.current = workspaceId;
+        storeState.updateDocument(workspaceId, { initialPrompt: undefined });
+        storeState.updateSpreadsheet(workspaceId, { initialPrompt: undefined });
+        storeState.updateSlide(workspaceId, { initialPrompt: undefined });
+        setInput(pendingPrompt);
+      }
+      return;
+    }
 
     triggeredInitialPromptRef.current = workspaceId;
 
@@ -586,18 +634,16 @@ export function WorkspaceAI({
       ? { ...baseImageGenConfig, ...(imageGenFallbacks.length > 0 ? { fallbacks: imageGenFallbacks } : {}) }
       : undefined;
 
-    // Capture full pre-AI document, spreadsheet, or presentation snapshot for safe single-unit Undo
-    const livePreStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
+    // Capture immutable pre-AI snapshot references for safe O(1) Undo (no synchronous multi-MB deep clone)
+    const livePreState = useWorkspaceStore.getState();
+    const livePreStoreDoc =
+      documentFormat === 'doc' ? livePreState.documents.find((d) => d.id === workspaceId) : undefined;
     const livePreStoreSheet =
-      documentFormat === 'sheet' ? useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId) : undefined;
-    const preUndoSheets = livePreStoreSheet
-      ? (JSON.parse(JSON.stringify(livePreStoreSheet.sheets)) as import('@/lib/types').SheetData[])
-      : undefined;
+      documentFormat === 'sheet' ? livePreState.sheets.find((s) => s.id === workspaceId) : undefined;
+    const preUndoSheets = livePreStoreSheet ? livePreStoreSheet.sheets : undefined;
     const livePreStoreSlide =
-      documentFormat === 'slide' ? useWorkspaceStore.getState().slides.find((sl) => sl.id === workspaceId) : undefined;
-    const preUndoSlides = livePreStoreSlide
-      ? (JSON.parse(JSON.stringify(livePreStoreSlide.slides)) as import('@/lib/types').SlidePage[])
-      : undefined;
+      documentFormat === 'slide' ? livePreState.slides.find((sl) => sl.id === workspaceId) : undefined;
+    const preUndoSlides = livePreStoreSlide ? livePreStoreSlide.slides : undefined;
     if (documentFormat === 'sheet') {
       sheetRegistry.beginAiBatch(workspaceId);
     } else if (documentFormat === 'slide') {
@@ -613,11 +659,12 @@ export function WorkspaceAI({
     const preUndoLayout =
       documentFormat === 'doc' && livePreStoreDoc ? extractDocLayout(livePreStoreDoc) : undefined;
 
-    const currentActiveDoc =
-      documents.find((d) => d.id === workspaceId) ||
-      sheets.find((s) => s.id === workspaceId) ||
-      slides.find((sl) => sl.id === workspaceId) ||
-      pdfs.find((p) => p.id === workspaceId);
+    const currentActiveDoc = isGeneralChat
+      ? undefined
+      : livePreState.documents.find((d) => d.id === workspaceId) ||
+        livePreState.sheets.find((s) => s.id === workspaceId) ||
+        livePreState.slides.find((sl) => sl.id === workspaceId) ||
+        livePreState.pdfs.find((p) => p.id === workspaceId);
 
     const stripLargeDataUris = (html?: string): string | undefined => {
       if (!html) return html;
@@ -679,11 +726,32 @@ export function WorkspaceAI({
     }
 
     const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
-    const historyToSend =
+    const rawHistory =
       conversationHistoryOverride ||
-      useWorkspaceStore.getState().documentConversations?.[workspaceId]?.find((c) => c.id === targetConversationId)?.messages ||
+      (isGeneralChat
+        ? useWorkspaceStore.getState().generalConversations?.find((c) => c.id === targetConversationId)?.messages
+        : useWorkspaceStore.getState().documentConversations?.[workspaceId]?.find((c) => c.id === targetConversationId)?.messages) ||
       activeConversation.messages ||
       [];
+
+    // Strip heavy undo payloads and inline base64 images from conversationHistory so sending a message never stalls serializing MBs of snapshots
+    const historyToSend = rawHistory.map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      timestamp: m.timestamp,
+      ...(m.attachments?.length
+        ? {
+            attachments: m.attachments.map((a) => ({
+              name: a.name,
+              size: a.size,
+              type: a.type,
+              ...(a.url && !a.url.startsWith('data:') ? { url: a.url } : {}),
+            })),
+          }
+        : {}),
+      ...(m.citations?.length ? { citations: m.citations } : {}),
+    }));
 
     const accumulatedBlocks: StructuredContentBlock[] = [];
     const accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }> = [];
@@ -826,18 +894,7 @@ export function WorkspaceAI({
             setConversationRunStatus(workspaceId, targetConversationId, status);
           },
           onScratchpad: (notes) => {
-            useWorkspaceStore.setState((s) => {
-              const convs = s.documentConversations[workspaceId] || [];
-              const updated = convs.map((c) =>
-                c.id === targetConversationId ? { ...c, scratchpad: notes } : c
-              );
-              return {
-                documentConversations: {
-                  ...s.documentConversations,
-                  [workspaceId]: updated,
-                },
-              };
-            });
+            setConversationScratchpad(workspaceId, targetConversationId, notes);
           },
           onFileOp: (op) => {
             if (op.operation === 'update') {
@@ -982,11 +1039,11 @@ export function WorkspaceAI({
             let sheetUndoPayload: AiChatMessage['sheetUndo'] | undefined = undefined;
             if (documentFormat === 'sheet' && preUndoSheets) {
               const livePostSheet = useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId);
-              if (livePostSheet && JSON.stringify(livePostSheet.sheets) !== JSON.stringify(preUndoSheets)) {
+              if (livePostSheet && livePostSheet.sheets !== preUndoSheets) {
                 sheetUndoPayload = {
                   sheetDocId: workspaceId,
                   preSheets: preUndoSheets,
-                  postSheets: JSON.parse(JSON.stringify(livePostSheet.sheets)) as import('@/lib/types').SheetData[],
+                  postSheets: livePostSheet.sheets,
                   activeSheetId: livePostSheet.activeSheetId,
                 };
               }
@@ -995,11 +1052,11 @@ export function WorkspaceAI({
             let slideUndoPayload: AiChatMessage['slideUndo'] | undefined = undefined;
             if (documentFormat === 'slide' && preUndoSlides) {
               const livePostSlide = useWorkspaceStore.getState().slides.find((sl) => sl.id === workspaceId);
-              if (livePostSlide && JSON.stringify(livePostSlide.slides) !== JSON.stringify(preUndoSlides)) {
+              if (livePostSlide && livePostSlide.slides !== preUndoSlides) {
                 slideUndoPayload = {
                   slideDocId: workspaceId,
                   preSlides: preUndoSlides,
-                  postSlides: JSON.parse(JSON.stringify(livePostSlide.slides)) as import('@/lib/types').SlidePage[],
+                  postSlides: livePostSlide.slides,
                 };
               }
             }
@@ -1092,6 +1149,8 @@ export function WorkspaceAI({
       promptText &&
       (activeConversation.messages.length === 0 ||
         activeConversation.title.startsWith('Chat ') ||
+        activeConversation.title === 'General Chat' ||
+        activeConversation.title.startsWith('General Chat ') ||
         activeConversation.title === 'Workspace Conversation' ||
         activeConversation.title.startsWith('Conversation '))
     ) {
@@ -1183,7 +1242,9 @@ export function WorkspaceAI({
     if (!editedMsg) return;
 
     const updatedMsgs =
-      useWorkspaceStore.getState().documentConversations?.[workspaceId]?.find((c) => c.id === targetConversationId)?.messages || [];
+      (isGeneralChat
+        ? useWorkspaceStore.getState().generalConversations?.find((c) => c.id === targetConversationId)?.messages
+        : useWorkspaceStore.getState().documentConversations?.[workspaceId]?.find((c) => c.id === targetConversationId)?.messages) || [];
 
     await executeAssistantTurn({
       promptText: trimmed,
@@ -1222,9 +1283,31 @@ export function WorkspaceAI({
       return;
     }
 
+    // RESUME on failure: an interrupted/failed attempt (network drop, provider
+    // error, ...) keeps its message — including the working steps and partial
+    // output the agent already produced — and the agent is asked to CONTINUE
+    // from where it stopped. The document already reflects the completed
+    // steps, so nothing is cleared or redone.
+    const wasFailed = targetAssistantMsg.status === 'failed' || targetAssistantMsg.runStatus === 'failed';
+    if (wasFailed) {
+      const partialOutput = (targetAssistantMsg.content || '').trim();
+      const resumePrompt = `${userMsg.content}\n\n[CONTINUE AFTER INTERRUPTION — the previous attempt was interrupted mid-way. Steps it already completed are applied to the current document/workspace and visible in the conversation above. Continue from where it stopped and finish the remaining work. Do NOT redo, duplicate, or undo steps that were already completed.]${
+        partialOutput ? `\n\n--- Partial output produced before the interruption ---\n${partialOutput.slice(-2400)}` : ''
+      }`;
+
+      await executeAssistantTurn({
+        promptText: resumePrompt,
+        targetConversationId,
+        currentAttachments: userMsg.attachments || [],
+      });
+      return;
+    }
+
     truncateConversationFromMessage(workspaceId, targetConversationId, targetAssistantMsg.id);
     const updatedMsgs =
-      useWorkspaceStore.getState().documentConversations?.[workspaceId]?.find((c) => c.id === targetConversationId)?.messages || [];
+      (isGeneralChat
+        ? useWorkspaceStore.getState().generalConversations?.find((c) => c.id === targetConversationId)?.messages
+        : useWorkspaceStore.getState().documentConversations?.[workspaceId]?.find((c) => c.id === targetConversationId)?.messages) || [];
 
     await executeAssistantTurn({
       promptText: userMsg.content,
@@ -1299,7 +1382,7 @@ export function WorkspaceAI({
       const restored = targetMsg.sheetUndo.preSheets;
       const hook = sheetRegistry.getHooks(workspaceId);
       hook?.onBeforeMutation?.();
-      store.replaceWorkbookSheets(workspaceId, JSON.parse(JSON.stringify(restored)), targetMsg.sheetUndo.activeSheetId);
+      store.replaceWorkbookSheets(workspaceId, restored, targetMsg.sheetUndo.activeSheetId);
       hook?.onAfterMutation?.();
     }
 
@@ -1307,7 +1390,7 @@ export function WorkspaceAI({
       const store = useWorkspaceStore.getState();
       const hook = slideRegistry.getHooks(workspaceId);
       hook?.onBeforeMutation?.();
-      store.replacePresentationSlides(workspaceId, JSON.parse(JSON.stringify(targetMsg.slideUndo.preSlides)));
+      store.replacePresentationSlides(workspaceId, targetMsg.slideUndo.preSlides);
       hook?.onAfterMutation?.();
     }
 
@@ -1327,6 +1410,30 @@ export function WorkspaceAI({
       removeMessageFromConversation(workspaceId, targetConversationId, messageId);
     }
   };
+
+  // Stable forwarding callbacks so typing in the composer never re-renders memoized ChatMessageList
+  const handleEditMessageRef = useRef(handleEditMessage);
+  handleEditMessageRef.current = handleEditMessage;
+  const handleRegenerateRef = useRef(handleRegenerate);
+  handleRegenerateRef.current = handleRegenerate;
+  const handleUndoLatestResponseRef = useRef(handleUndoLatestResponse);
+  handleUndoLatestResponseRef.current = handleUndoLatestResponse;
+  const handleRetryRef = useRef(handleRetry);
+  handleRetryRef.current = handleRetry;
+
+  const stableEditMessage = useCallback(
+    (messageId: string, newContent: string) => handleEditMessageRef.current(messageId, newContent),
+    []
+  );
+  const stableRegenerate = useCallback(
+    (messageId?: string) => handleRegenerateRef.current(messageId),
+    []
+  );
+  const stableUndoLatestResponse = useCallback(
+    (messageId: string) => handleUndoLatestResponseRef.current(messageId),
+    []
+  );
+  const stableRetry = useCallback(() => handleRetryRef.current(), []);
 
   // Safe cleanup of streams and operations on unmount
   useEffect(() => {
@@ -1478,10 +1585,10 @@ export function WorkspaceAI({
         ingestSource(src, workspaceId, embeddingConfig);
       } else {
         const errJson = await res.json();
-        alert(errJson.error || 'Failed to attach URL.');
+        void showAppAlert(errJson.error || 'Failed to attach URL.', { title: 'URL Attach Failed', tone: 'danger' });
       }
     } catch {
-      alert('Error fetching URL source.');
+      void showAppAlert('Error fetching URL source.', { title: 'URL Fetch Error', tone: 'danger' });
     }
   };
 
@@ -1518,36 +1625,19 @@ export function WorkspaceAI({
     createNewDocumentConversation(workspaceId);
   };
 
-  const handleRenameConversation = (convId: string, newTitle: string) => {
-    useWorkspaceStore.setState((s) => {
-      const convs = s.documentConversations[workspaceId] || [];
-      const updated = convs.map((c) => (c.id === convId ? { ...c, title: newTitle } : c));
-      return {
-        documentConversations: {
-          ...s.documentConversations,
-          [workspaceId]: updated,
-        },
-      };
-    });
-  };
+  const handleRenameConversation = useCallback(
+    (convId: string, newTitle: string) => {
+      renameConversation(workspaceId, convId, newTitle);
+    },
+    [renameConversation, workspaceId]
+  );
 
-  const handleDeleteConversation = (convId: string) => {
-    useWorkspaceStore.setState((s) => {
-      const convs = s.documentConversations[workspaceId] || [];
-      const updated = convs.filter((c) => c.id !== convId);
-      const nextActiveId = updated[0]?.id || '';
-      return {
-        documentConversations: {
-          ...s.documentConversations,
-          [workspaceId]: updated,
-        },
-        lastSelectedChatId: {
-          ...s.lastSelectedChatId,
-          [workspaceId]: nextActiveId,
-        },
-      };
-    });
-  };
+  const handleDeleteConversation = useCallback(
+    (convId: string) => {
+      deleteConversation(workspaceId, convId);
+    },
+    [deleteConversation, workspaceId]
+  );
 
   // Resizing logic for docked panel
   const handleMouseDownResize = (e: React.MouseEvent) => {
@@ -1758,6 +1848,9 @@ export function WorkspaceAI({
           setSourcesOpen(false);
         }}
         onMinimize={() => updateAiPanelState(workspaceId, { mode: 'minimized' })}
+        hideMinimize={hideMinimize || isGeneralChat}
+        onToggleHistory={onToggleHistory}
+        historyOpen={historyOpen}
       />
 
       {/* Sources Side Panel (Floating right drawer, flush below ChatHeader) */}
@@ -1802,7 +1895,10 @@ export function WorkspaceAI({
         </div>
 
         {!hasMessages ? (
-          <ChatEmptyState onSelectPrompt={(prompt) => handleSendMessage(prompt)} />
+          <ChatEmptyState
+            mode={isGeneralChat ? 'general' : 'workspace'}
+            onSelectPrompt={(prompt) => handleSendMessage(prompt)}
+          />
         ) : (
           <ChatMessageList
             messages={messages}
@@ -1811,10 +1907,10 @@ export function WorkspaceAI({
             streamingMessageId={streamingMessageId}
             editingMessageId={editingMessageId}
             onStartEditMessage={handleStartEditMessage}
-            onRegenerate={handleRegenerate}
-            onUndoResponse={handleUndoLatestResponse}
-            onEditMessage={handleEditMessage}
-            onRetry={handleRetry}
+            onRegenerate={stableRegenerate}
+            onUndoResponse={stableUndoLatestResponse}
+            onEditMessage={stableEditMessage}
+            onRetry={stableRetry}
             onInsertImageIntoDoc={documentFormat === 'doc' ? handleInsertGeneratedImageIntoDoc : undefined}
             messagesEndRef={messagesEndRef}
           />
@@ -1854,4 +1950,4 @@ export function WorkspaceAI({
       />
     </div>
   );
-}
+});

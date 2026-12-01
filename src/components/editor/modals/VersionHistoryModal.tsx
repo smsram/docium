@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, History, RotateCcw, Plus, Calendar, Bookmark, Trash2 } from 'lucide-react';
 import { DocumentVersionSnapshot } from '@/lib/types';
+import { showAppConfirm } from '@/components/ui/AppDialog';
 
 interface VersionHistoryModalProps {
   isOpen: boolean;
@@ -198,8 +199,13 @@ export function VersionHistoryModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (confirm(`Restore version "${selectedVersion.title}"? Current unsaved work will be replaced.`)) {
+                    onClick={async () => {
+                      if (
+                        await showAppConfirm(
+                          `Restore version "${selectedVersion.title}"? Current unsaved work will be replaced.`,
+                          { title: 'Restore Version', confirmLabel: 'Restore', tone: 'warning' }
+                        )
+                      ) {
                         onRestoreVersion(selectedVersion);
                         onClose();
                       }

@@ -323,15 +323,18 @@ function mapTransitionTag(slide: SlidePage): string {
   const tr = slide.transition;
   if (!tr || tr.type === 'none') return '';
   const spd = tr.durationMs <= 300 ? 'fast' : tr.durationMs <= 600 ? 'med' : 'slow';
-  // PowerPoint OOXML side direction: push dir="r" pushes FROM right (content moves left), dir="d" pushes FROM bottom (content scrolls up)
+  // OOXML side direction (ST_TransitionSideDirectionType) is the direction the transition
+  // MOVES: dir="u" enters from the bottom edge moving upward (PowerPoint "Push From Bottom"),
+  // dir="d" from the top, dir="l" from the right, dir="r" from the left. This matches the app's
+  // motion-toward semantics (direction 'top' = content moves up) 1:1.
   const ooxmlDir =
     tr.direction === 'right'
-      ? 'l'
+      ? 'r'
       : tr.direction === 'top'
-      ? 'd'
-      : tr.direction === 'bottom'
       ? 'u'
-      : 'r';
+      : tr.direction === 'bottom'
+      ? 'd'
+      : 'l';
   switch (tr.type) {
     case 'cut': return `<p:transition spd="${spd}"><p:cut/></p:transition>`;
     case 'morph':

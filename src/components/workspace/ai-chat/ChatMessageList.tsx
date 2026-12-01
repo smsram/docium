@@ -867,7 +867,7 @@ const ActiveStreamingMessageItem = memo(function ActiveStreamingMessageItem({
 /**
  * Main ChatMessageList Component
  */
-export function ChatMessageList({
+export const ChatMessageList = memo(function ChatMessageList({
   messages,
   conversationId,
   isGenerating: propIsGenerating,
@@ -1148,4 +1148,4 @@ export function ChatMessageList({
       )}
     </div>
   );
-}
+});

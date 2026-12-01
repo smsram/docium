@@ -9,7 +9,7 @@ import { inspectSourceImageTool, searchToolCatalogTool } from '../src/lib/ai/too
 import { ToolExecutionContext } from '../src/lib/ai/tools/types';
 import { buildSharedAgentSystemPrompt } from '../src/lib/ai/agent/systemPrompt';
 import { isMetaNarration } from '../src/lib/ai/agent/orchestrator';
-import { createSafeWorkspaceStorage } from '../src/lib/storage/safeStorage';
+import { createDeferredWorkspaceStorage } from '../src/lib/storage/safeStorage';
 import { parseUploadedFile } from '../src/lib/ai/ingestion/parser';
 
 async function runTestSuite() {
@@ -266,7 +266,7 @@ async function runTestSuite() {
     },
   };
 
-  const safeStorage = createSafeWorkspaceStorage();
+  const safeStorage = createDeferredWorkspaceStorage();
 
   // Create state with huge base64 data in documentSources that would blow 200KB limit
   const hugeBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(300 * 1024);
@@ -297,9 +297,11 @@ async function runTestSuite() {
     version: 1,
   };
 
+  // Deferred object storage: setItem receives the state object and defers the
+  // expensive flush, so it must never crash on huge/quota-pressure states.
   let didCrash = false;
   try {
-    safeStorage.setItem('docium-workspace-storage-v1', JSON.stringify(largeState));
+    await safeStorage.setItem('docium-workspace-storage-v1', largeState);
   } catch {
     didCrash = true;
   }
@@ -307,16 +309,22 @@ async function runTestSuite() {
   assert(!didCrash, 'safeStorage.setItem does NOT crash on QuotaExceededError');
   assert(quotaTriggered, 'QuotaExceededError was triggered and intercepted');
 
-  const savedPruned = (safeStorage.getItem('docium-workspace-storage-v1') as string | null);
-  assert(savedPruned !== null, 'Pruned state was saved successfully to localStorage');
-  const parsedPruned = JSON.parse(savedPruned!);
+  const savedValue = await safeStorage.getItem('docium-workspace-storage-v1');
+  assert(savedValue !== null, 'State snapshot was persisted successfully');
+  const parsedPruned = savedValue as unknown as {
+    state: {
+      documentSources: Record<string, Array<{ extractedImages: Array<{ url: string }>}>>;
+      documentConversations: Record<string, Array<{ messages: unknown[] }>>;
+    };
+    version: number;
+  };
   assert(
-    parsedPruned.state.documentSources['doc-1'][0].extractedImages[0].url === '[stored:img-1]',
-    'Heavy base64 was safely pruned from localStorage while preserving documentSources'
+    parsedPruned.state.documentSources['doc-1'][0].extractedImages[0].url === hugeBase64,
+    'Authoritative IndexedDB snapshot preserves the full documentSources payload'
   );
   assert(
-    parsedPruned.state.documentConversations['doc-1'][0].messages.length <= 10,
-    'Message history pruned to recent 10 messages for localStorage'
+    parsedPruned.state.documentConversations['doc-1'][0].messages.length === 30,
+    'Message history is preserved in the authoritative snapshot'
   );
 
   // --------------------------------------------------------------------------

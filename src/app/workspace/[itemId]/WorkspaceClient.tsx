@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { memo, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useWorkspaceStore } from '@/lib/store';
 import { DocumentEditor } from '@/components/editor/DocumentEditor';
 import { SpreadsheetEditor } from '@/components/sheets/SpreadsheetEditor';
 import { PresentationEditor } from '@/components/slides/PresentationEditor';
 import { PdfViewer } from '@/components/pdf/PdfViewer';
+import { WorkspaceSkeleton, inferWorkspaceTypeHint } from '@/components/workspace/WorkspaceSkeleton';
 import {
-  FileText,
   AlertCircle,
   Home,
 } from 'lucide-react';
@@ -17,16 +17,33 @@ interface WorkspaceClientProps {
   itemId: string;
 }
 
+const emptySubscribe = () => () => {};
+
 export function WorkspaceClient({ itemId }: WorkspaceClientProps) {
-  const [mounted, setMounted] = useState(false);
-  const { getItemById } = useWorkspaceStore();
+  // SSR-safe client mount + workspace-type hint, both via useSyncExternalStore
+  // so there is no hydration mismatch and no setState-in-effect cascades.
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const typeHint = useSyncExternalStore(
+    emptySubscribe,
+    () => inferWorkspaceTypeHint(itemId),
+    () => null
+  );
   const hasHydrated = useWorkspaceStore((s) => s._hasHydrated);
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  const item = getItemById(itemId);
+  // Targeted selector: re-render only when THIS item changes (not on every
+  // unrelated store update like AI streaming, undo/redo in other docs, theme
+  // flips, etc.). The returned object reference is stable otherwise.
+  const item = useWorkspaceStore(
+    (s) =>
+      s.documents.find((d) => d.id === itemId) ||
+      s.sheets.find((d) => d.id === itemId) ||
+      s.slides.find((d) => d.id === itemId) ||
+      s.pdfs.find((d) => d.id === itemId)
+  );
 
   // Sync document title with item title
   useEffect(() => {
@@ -40,42 +57,7 @@ export function WorkspaceClient({ itemId }: WorkspaceClientProps) {
 
   // Stable SSR & initial IndexedDB hydration skeleton (prevents stale/empty title flash or premature writes)
   if (!mounted || !hasHydrated) {
-    return (
-      <div className="h-screen w-screen flex flex-col bg-[var(--background)] animate-pulse select-none overflow-hidden">
-        {/* Top bar skeleton */}
-        <div className="h-12 border-b border-[var(--border)] bg-[var(--surface)] px-4 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="h-6 w-16 bg-[var(--accent)] rounded-lg" />
-            <div className="h-4 w-4 bg-[var(--accent)] rounded" />
-            <div className="h-5 w-44 bg-[var(--accent)] rounded" />
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="h-7 w-20 bg-[var(--accent)] rounded-lg" />
-            <div className="h-7 w-20 bg-[var(--accent)] rounded-lg" />
-            <div className="h-7 w-24 bg-[var(--accent)] rounded-lg" />
-          </div>
-        </div>
-
-        {/* Ribbon toolbar skeleton */}
-        <div className="h-16 border-b border-[var(--border)] bg-[var(--surface)] px-4 flex items-center gap-3 shrink-0">
-          <div className="h-7 w-32 bg-[var(--accent)] rounded-lg" />
-          <div className="h-7 w-20 bg-[var(--accent)] rounded-lg" />
-          <div className="h-7 w-28 bg-[var(--accent)] rounded-lg" />
-          <div className="h-7 w-36 bg-[var(--accent)] rounded-lg" />
-        </div>
-
-        {/* Paper canvas skeleton */}
-        <div className="flex-1 flex items-center justify-center p-8 bg-[var(--background)]">
-          <div className="w-[816px] h-[950px] max-w-full bg-[var(--surface)] border border-[var(--border)] rounded-sm shadow-md opacity-60 flex flex-col p-12 space-y-4">
-            <div className="h-8 w-2/5 bg-[var(--accent)] rounded" />
-            <div className="h-4 w-full bg-[var(--accent)] rounded" />
-            <div className="h-4 w-5/6 bg-[var(--accent)] rounded" />
-            <div className="h-4 w-4/6 bg-[var(--accent)] rounded" />
-            <div className="h-28 w-full bg-[var(--accent)] rounded mt-4" />
-          </div>
-        </div>
-      </div>
-    );
+    return <WorkspaceSkeleton type={typeHint} />;
   }
 
   if (!item) {
@@ -103,18 +85,31 @@ export function WorkspaceClient({ itemId }: WorkspaceClientProps) {
 
   return (
     <div className="docium-workspace-shell h-screen w-screen overflow-hidden flex flex-col bg-[var(--background)] text-[var(--text)]">
-      {item.type === 'doc' && (
-        <DocumentEditor documentId={itemId} showBackToHome={true} />
-      )}
-      {item.type === 'sheet' && (
-        <SpreadsheetEditor sheetDocId={itemId} showBackToHome={true} />
-      )}
-      {item.type === 'slide' && (
-        <PresentationEditor presentationId={itemId} showBackToHome={true} />
-      )}
-      {item.type === 'pdf' && (
-        <PdfViewer pdfId={itemId} showBackToHome={true} />
-      )}
+      <WorkspaceSurface type={item.type} itemId={itemId} />
     </div>
   );
 }
+
+/**
+ * Memoized editor surface: props never change for a mounted workspace, so the
+ * heavy editor trees never re-render because of a parent update — each editor
+ * subscribes to the store itself for its own data.
+ */
+const WorkspaceSurface = memo(function WorkspaceSurface({
+  type,
+  itemId,
+}: {
+  type: 'doc' | 'sheet' | 'slide' | 'pdf';
+  itemId: string;
+}) {
+  if (type === 'doc') {
+    return <DocumentEditor documentId={itemId} showBackToHome={true} />;
+  }
+  if (type === 'sheet') {
+    return <SpreadsheetEditor sheetDocId={itemId} showBackToHome={true} />;
+  }
+  if (type === 'slide') {
+    return <PresentationEditor presentationId={itemId} showBackToHome={true} />;
+  }
+  return <PdfViewer pdfId={itemId} showBackToHome={true} />;
+});

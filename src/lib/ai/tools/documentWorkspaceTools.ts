@@ -3162,7 +3162,7 @@ export const getDocumentSettingsTool: ToolCatalogEntry = {
         headerText: doc.headerText || storeDoc?.headerText || '',
         footerText: doc.footerText || storeDoc?.footerText || '',
         showPageNumbers: Boolean(doc.showPageNumbers ?? storeDoc?.showPageNumbers),
-        pageNumberPosition: storeDoc?.pageNumberPosition || 'bottom-center',
+        pageNumberPosition: storeDoc?.pageNumberPosition || 'bottom-right',
         differentFirstPage: Boolean(doc.differentFirstPage ?? storeDoc?.differentFirstPage),
       },
       activitySummary: `Read document settings (${doc.pageSize || 'A4'} ${doc.orientation || 'portrait'})`,
@@ -3725,7 +3725,7 @@ export const getPageSettingsTool: ToolCatalogEntry = {
         showHeaderLine: Boolean(doc.showHeaderLine),
         showFooterLine: Boolean(doc.showFooterLine),
         showPageNumbers: Boolean(doc.showPageNumbers),
-        pageNumberPosition: doc.pageNumberPosition || 'bottom-center',
+        pageNumberPosition: doc.pageNumberPosition || 'bottom-right',
         differentFirstPage: Boolean(doc.differentFirstPage),
         watermarkText: doc.watermarkText || '',
         pageColor: doc.pageColor || '#FFFFFF',
@@ -4100,7 +4100,9 @@ export const insertPageNumbersTool: ToolCatalogEntry = {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
     const enabled = args.enabled !== false;
-    const position = (args.position as 'bottom-center' | 'bottom-right' | 'top-right') || 'bottom-center';
+    // Default matches the editor's own default so AI-inserted numbers land where
+    // the preview and exports agree (bottom-right, like MS Word).
+    const position = (args.position as 'bottom-center' | 'bottom-right' | 'top-right') || 'bottom-right';
 
     const res = await editorRegistry.executeAction('modify_page_layout', { showPageNumbers: enabled, pageNumberPosition: position }, val.docId);
     return { success: true, data: { enabled, position }, activitySummary: enabled ? `Configured page numbers (${position})` : 'Disabled page numbers' };

@@ -187,7 +187,7 @@ export function Dropdown({
         left: `${position.left}px`,
         visibility: isPositioned ? 'visible' : 'hidden',
       }}
-      className={`z-50 ${menuWidth} max-h-80 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl animate-in fade-in zoom-in-95 duration-100 select-none text-xs flex flex-col`}
+      className={`z-50 ${menuWidth} max-h-80 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl select-none text-xs flex flex-col`}
     >
       {items.map((item, index) => {
         const Icon = item.icon;

@@ -3,6 +3,7 @@
 import React, { useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   Table,
   ArrowLeft,
@@ -77,7 +78,7 @@ export function SpreadsheetTopBar({
 
   const handleShare = () => {
     navigator.clipboard.writeText(window.location.href);
-    alert('Spreadsheet share link copied to clipboard!');
+    void showAppAlert('Spreadsheet share link copied to clipboard!', { title: 'Share Link Copied', tone: 'success' });
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

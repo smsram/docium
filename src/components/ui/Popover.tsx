@@ -132,7 +132,7 @@ export function Popover({
         left: `${position.left}px`,
         visibility: isPositioned ? 'visible' : 'hidden',
       }}
-      className={`z-50 select-none animate-in fade-in zoom-in-95 duration-100 ${className}`}
+      className={`z-50 select-none ${className}`}
     >
       {children}
     </div>

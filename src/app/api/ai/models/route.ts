@@ -238,10 +238,23 @@ async function discoverModels(params: ModelsRequestPayload) {
     }
 
     // ----------------------------------------------------
-    // 6. CUSTOM OPENAI-COMPATIBLE ENDPOINT
+    // 6. OPENAI-COMPATIBLE & CUSTOM ENDPOINTS (Mistral, xAI, Fireworks, Together, Custom)
     // ----------------------------------------------------
-    if (providerId === 'custom') {
-      const endpoint = (baseUrl.trim() || 'http://localhost:8000/v1').replace(/\/+$/, '');
+    if (
+      providerId === 'custom' ||
+      providerId === 'mistral' ||
+      providerId === 'xai' ||
+      providerId === 'fireworks' ||
+      providerId === 'together-chat'
+    ) {
+      const defaultBaseMap: Record<string, string> = {
+        custom: 'http://localhost:8000/v1',
+        mistral: 'https://api.mistral.ai/v1',
+        xai: 'https://api.x.ai/v1',
+        fireworks: 'https://api.fireworks.ai/inference/v1',
+        'together-chat': 'https://api.together.xyz/v1',
+      };
+      const endpoint = (baseUrl.trim() || defaultBaseMap[providerId]).replace(/\/+$/, '');
       const headers: Record<string, string> = {};
       if (apiKey.trim()) {
         headers['Authorization'] = `Bearer ${apiKey.trim()}`;

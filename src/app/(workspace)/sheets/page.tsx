@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useWorkspaceStore } from '@/lib/store';
 import { normalizeWorkspaceItems, matchesSearchQuery } from '@/lib/itemNormalization';
+import { notifyNavigationStart } from '@/components/ui/NavigationProgressBar';
 import {
   Table,
   Plus,
@@ -48,6 +49,7 @@ export default function SheetsPage() {
         <button
           onClick={() => {
             const id = createDocument('sheet');
+            notifyNavigationStart(`/workspace/${id}`);
             router.push(`/workspace/${id}`);
           }}
           className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--primary-hover)] transition-colors shadow-2xs shrink-0"
@@ -68,6 +70,7 @@ export default function SheetsPage() {
               key={idx}
               onClick={() => {
                 const id = createFromTemplate(tpl.templateId);
+                notifyNavigationStart(`/workspace/${id}`);
                 router.push(`/workspace/${id}`);
               }}
               className="docium-card-hover flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 hover:border-[var(--secondary)] hover:bg-[var(--accent)] cursor-pointer shadow-2xs group"

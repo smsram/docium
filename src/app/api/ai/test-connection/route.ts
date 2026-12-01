@@ -370,6 +370,25 @@ export async function POST(req: Request) {
           return `Connected to Hugging Face as @${data.name || 'user'}.`;
         }
 
+        if (providerId === 'mistral' || providerId === 'xai' || providerId === 'fireworks' || providerId === 'together-chat') {
+          const defaultEndpoints: Record<string, string> = {
+            mistral: 'https://api.mistral.ai/v1/models',
+            xai: 'https://api.x.ai/v1/models',
+            fireworks: 'https://api.fireworks.ai/inference/v1/models',
+            'together-chat': 'https://api.together.xyz/v1/models',
+          };
+          const probeUrl = baseUrl ? `${baseUrl.replace(/\/+$/, '')}/models` : defaultEndpoints[providerId];
+          const res = await fetch(probeUrl, {
+            headers: { Authorization: `Bearer ${singleKey}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error?.message || `${providerId} returned status ${res.status}`);
+          }
+          return `Connected to ${providerId.replace('-chat', '')}. Credentials verified.`;
+        }
+
         if (providerId === 'tavily') {
           const res = await fetch('https://api.tavily.com/search', {
             method: 'POST',

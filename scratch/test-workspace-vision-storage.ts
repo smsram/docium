@@ -5,7 +5,7 @@
 import { useWorkspaceStore } from '../src/lib/store';
 import { executeVisionInspection, VisionImageInput } from '../src/lib/ai/vision/visionRunner';
 import { parseCloudflarePairs } from '../src/lib/ai/credentials';
-import { createSafeWorkspaceStorage } from '../src/lib/storage/safeStorage';
+import { createDeferredWorkspaceStorage } from '../src/lib/storage/safeStorage';
 
 async function runTests() {
   console.log('--- 1. Testing Empty Workspace Creation ---');
@@ -78,7 +78,7 @@ async function runTests() {
   console.log('✓ Vision runner accurately categorizes missing/unauthenticated credentials as AUTHENTICATION_ERROR with HTTP 401.');
 
   console.log('\n--- 3. Testing Safe Persistence Architecture ---');
-  const safeStorage = createSafeWorkspaceStorage();
+  const safeStorage = createDeferredWorkspaceStorage();
   console.assert(typeof safeStorage.getItem === 'function', 'getItem exists');
   console.assert(typeof safeStorage.setItem === 'function', 'setItem exists');
   console.assert(typeof safeStorage.removeItem === 'function', 'removeItem exists');

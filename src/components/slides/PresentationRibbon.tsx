@@ -1049,54 +1049,63 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0 pl-1">
-                <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                <div
+                  className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]"
+                  title="Which way the slide content moves: e.g. 'From Bottom' scrolls content upward, bottom → top"
+                >
                   <span>Direction:</span>
-                  <select
-                    value={currentSlide.transition?.direction || 'right'}
-                    onChange={(e) => props.onUpdateTransition({ direction: e.target.value as 'left' | 'right' | 'top' | 'bottom' })}
-                    className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text)] outline-none"
-                  >
-                    <option value="left">From Left</option>
-                    <option value="right">From Right</option>
-                    <option value="top">From Top</option>
-                    <option value="bottom">From Bottom</option>
-                  </select>
-                </label>
+                  <Select
+                    value={currentSlide.transition?.direction || 'left'}
+                    onChange={(val) => props.onUpdateTransition({ direction: val as 'left' | 'right' | 'top' | 'bottom' })}
+                    size="xs"
+                    className="w-28"
+                    options={[
+                      { value: 'left', label: 'From Right' },
+                      { value: 'right', label: 'From Left' },
+                      { value: 'top', label: 'From Bottom' },
+                      { value: 'bottom', label: 'From Top' },
+                    ]}
+                  />
+                </div>
 
-                <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]" title="Push only: Auto keeps a shared background stable and moves just the content">
+                <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]" title="Push only: Auto keeps a shared background stable and moves just the content">
                   <span>Motion:</span>
-                  <select
+                  <Select
                     value={currentSlide.transition?.contentOnly === undefined ? 'auto' : currentSlide.transition.contentOnly ? 'content' : 'slide'}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       props.onUpdateTransition({
-                        contentOnly: e.target.value === 'auto' ? undefined : e.target.value === 'content',
+                        contentOnly: val === 'auto' ? undefined : val === 'content',
                       })
                     }
-                    className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text)] outline-none"
-                  >
-                    <option value="auto">Auto (stable background)</option>
-                    <option value="content">Content only</option>
-                    <option value="slide">Whole slide</option>
-                  </select>
-                </label>
+                    size="xs"
+                    className="w-40"
+                    options={[
+                      { value: 'auto', label: 'Auto (stable background)' },
+                      { value: 'content', label: 'Content only' },
+                      { value: 'slide', label: 'Whole slide' },
+                    ]}
+                  />
+                </div>
 
-                <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                   <span>Duration:</span>
-                  <select
+                  <Select
                     value={String(currentSlide.transition?.durationMs ?? 500)}
-                    onChange={(e) => props.onUpdateTransition({ durationMs: Number(e.target.value) })}
-                    className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text)] outline-none"
-                  >
-                    <option value="250">0.25s</option>
-                    <option value="500">0.50s</option>
-                    <option value="750">0.75s</option>
-                    <option value="1000">1.00s</option>
-                    <option value="1500">1.50s</option>
-                    <option value="2000">2.00s</option>
-                    <option value="3000">3.00s</option>
-                    <option value="4000">4.00s</option>
-                  </select>
-                </label>
+                    onChange={(val) => props.onUpdateTransition({ durationMs: Number(val) })}
+                    size="xs"
+                    className="w-20"
+                    options={[
+                      { value: '250', label: '0.25s' },
+                      { value: '500', label: '0.50s' },
+                      { value: '750', label: '0.75s' },
+                      { value: '1000', label: '1.00s' },
+                      { value: '1500', label: '1.50s' },
+                      { value: '2000', label: '2.00s' },
+                      { value: '3000', label: '3.00s' },
+                      { value: '4000', label: '4.00s' },
+                    ]}
+                  />
+                </div>
 
                 <label className="flex items-center gap-1 text-[11px] cursor-pointer">
                   <input
@@ -1196,60 +1205,68 @@ export function PresentationRibbon(props: PresentationRibbonProps) {
 
               {/* Timing & Effect Options */}
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <select
+                <Select
                   value={curAnim?.direction || 'from_bottom'}
                   disabled={!curAnim}
-                  onChange={(e) => props.onUpdateAnimationConfig({ direction: e.target.value as SlideAnimationDirection })}
-                  className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-1 text-[11px] outline-none disabled:opacity-40"
-                  title="Effect Direction"
-                >
-                  <option value="from_bottom">From Bottom</option>
-                  <option value="from_top">From Top</option>
-                  <option value="from_left">From Left</option>
-                  <option value="from_right">From Right</option>
-                  <option value="from_bottom_left">Bottom Left</option>
-                  <option value="from_bottom_right">Bottom Right</option>
-                </select>
+                  onChange={(val) => props.onUpdateAnimationConfig({ direction: val as SlideAnimationDirection })}
+                  size="xs"
+                  className="w-28"
+                  aria-label="Effect Direction"
+                  options={[
+                    { value: 'from_bottom', label: 'From Bottom' },
+                    { value: 'from_top', label: 'From Top' },
+                    { value: 'from_left', label: 'From Left' },
+                    { value: 'from_right', label: 'From Right' },
+                    { value: 'from_bottom_left', label: 'Bottom Left' },
+                    { value: 'from_bottom_right', label: 'Bottom Right' },
+                  ]}
+                />
 
-                <select
+                <Select
                   value={curAnim?.trigger || 'on_click'}
                   disabled={!curAnim}
-                  onChange={(e) => props.onUpdateAnimationConfig({ trigger: e.target.value as SlideAnimationConfig['trigger'] })}
-                  className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-1 text-[11px] outline-none disabled:opacity-40"
-                  title="Start Trigger"
-                >
-                  <option value="on_click">On Click</option>
-                  <option value="with_previous">With Previous</option>
-                  <option value="after_previous">After Previous</option>
-                </select>
+                  onChange={(val) => props.onUpdateAnimationConfig({ trigger: val as SlideAnimationConfig['trigger'] })}
+                  size="xs"
+                  className="w-32"
+                  aria-label="Start Trigger"
+                  options={[
+                    { value: 'on_click', label: 'On Click' },
+                    { value: 'with_previous', label: 'With Previous' },
+                    { value: 'after_previous', label: 'After Previous' },
+                  ]}
+                />
 
-                <select
+                <Select
                   value={String(curAnim?.durationMs ?? 500)}
                   disabled={!curAnim}
-                  onChange={(e) => props.onUpdateAnimationConfig({ durationMs: Number(e.target.value) })}
-                  className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-1 text-[11px] outline-none disabled:opacity-40"
-                  title="Duration"
-                >
-                  <option value="250">0.25s</option>
-                  <option value="500">0.50s</option>
-                  <option value="750">0.75s</option>
-                  <option value="1000">1.00s</option>
-                  <option value="1500">1.50s</option>
-                  <option value="2000">2.00s</option>
-                </select>
+                  onChange={(val) => props.onUpdateAnimationConfig({ durationMs: Number(val) })}
+                  size="xs"
+                  className="w-20"
+                  aria-label="Duration"
+                  options={[
+                    { value: '250', label: '0.25s' },
+                    { value: '500', label: '0.50s' },
+                    { value: '750', label: '0.75s' },
+                    { value: '1000', label: '1.00s' },
+                    { value: '1500', label: '1.50s' },
+                    { value: '2000', label: '2.00s' },
+                  ]}
+                />
 
-                <select
+                <Select
                   value={String(curAnim?.delayMs ?? 0)}
                   disabled={!curAnim}
-                  onChange={(e) => props.onUpdateAnimationConfig({ delayMs: Number(e.target.value) })}
-                  className="rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-1.5 py-1 text-[11px] outline-none disabled:opacity-40"
-                  title="Delay"
-                >
-                  <option value="0">0s Delay</option>
-                  <option value="250">0.25s Delay</option>
-                  <option value="500">0.50s Delay</option>
-                  <option value="1000">1.00s Delay</option>
-                </select>
+                  onChange={(val) => props.onUpdateAnimationConfig({ delayMs: Number(val) })}
+                  size="xs"
+                  className="w-24"
+                  aria-label="Delay"
+                  options={[
+                    { value: '0', label: '0s Delay' },
+                    { value: '250', label: '0.25s Delay' },
+                    { value: '500', label: '0.50s Delay' },
+                    { value: '1000', label: '1.00s Delay' },
+                  ]}
+                />
 
                 <button
                   type="button"

@@ -31,6 +31,8 @@ interface PaginatedCanvasProps {
   onUpdateFirstPageHeaderText?: (text: string) => void;
   onUpdateFirstPageFooterText?: (text: string) => void;
   showPageNumbers?: boolean;
+  /** Where the auto page number renders — must match the PDF/DOCX export position. */
+  pageNumberPosition?: 'bottom-center' | 'bottom-right' | 'top-right';
   showHeaderLine?: boolean;
   showFooterLine?: boolean;
   differentFirstPage?: boolean;
@@ -50,7 +52,7 @@ interface PaginatedCanvasProps {
 
 const PAGE_GAP_PX = 32;
 
-export function PaginatedCanvas({
+export const PaginatedCanvas = React.memo(function PaginatedCanvas({
   editor,
   pageDimensions,
   zoomLevel,
@@ -68,6 +70,7 @@ export function PaginatedCanvas({
   onUpdateFirstPageHeaderText,
   onUpdateFirstPageFooterText,
   showPageNumbers = false,
+  pageNumberPosition = 'bottom-right',
   showHeaderLine = false,
   showFooterLine = false,
   differentFirstPage = false,
@@ -641,12 +644,17 @@ export function PaginatedCanvas({
     if (!editor || !contentWrapperRef.current) return;
 
     let rafId: number | null = null;
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
     const schedulePagination = () => {
       if (isMutatingPaginationRef.current) return;
       if (rafId !== null) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        recalculatePagination();
-      });
+      if (coalesceTimer) clearTimeout(coalesceTimer);
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null;
+        rafId = requestAnimationFrame(() => {
+          recalculatePagination();
+        });
+      }, 16);
     };
 
     schedulePagination();
@@ -670,7 +678,14 @@ export function PaginatedCanvas({
       const hasContentMutation = mutations.some((m) => {
         const t = m.target as HTMLElement | null;
         if (!t || typeof t.closest !== 'function') return true;
-        return !t.closest('[data-docium-ui-only="true"], [data-textbox-ui="true"], [data-codeblock-ui="true"]');
+        if (
+          t.closest(
+            '[data-docium-ui-only="true"], [data-textbox-ui="true"], [data-codeblock-ui="true"], .docium-animate-ai-enter, .docium-animate-insert, .docium-animate-update'
+          )
+        ) {
+          return false;
+        }
+        return true;
       });
       if (hasContentMutation) {
         schedulePagination();
@@ -691,6 +706,7 @@ export function PaginatedCanvas({
     wrapperEl?.addEventListener('load', handleImageLoad, true);
 
     return () => {
+      if (coalesceTimer) clearTimeout(coalesceTimer);
       if (rafId !== null) cancelAnimationFrame(rafId);
       wrapperEl?.removeEventListener('load', handleImageLoad, true);
       editor.off('update', schedulePagination);
@@ -1301,6 +1317,13 @@ export function PaginatedCanvas({
               First Page
             </span>
           )}
+
+          {/* Auto page number, top-right position (matches PDF/DOCX export chrome) */}
+          {showPageNumbers && pageNumberPosition === 'top-right' && !currentText.includes('{page}') && (
+            <span className="absolute right-0 font-sans text-[9.5pt] text-[#6b7280]">
+              Page {pageNumber} of {pageCount}
+            </span>
+          )}
         </div>
       </div>
     );
@@ -1449,7 +1472,7 @@ export function PaginatedCanvas({
         className="w-full flex items-start pt-1 text-[9.5pt] text-[#6b7280] select-none shrink-0 cursor-text transition-colors pointer-events-auto"
       >
         <div
-          className={`w-full flex items-center justify-between gap-2 pt-1.5 transition-colors ${
+          className={`relative w-full flex items-center justify-between gap-2 pt-1.5 transition-colors ${
             showFooterLine && (hasFooterContent || showPageNumbers) ? 'border-t border-gray-200/80' : 'border-t border-transparent'
           }`}
         >
@@ -1460,8 +1483,15 @@ export function PaginatedCanvas({
             {hasFooterContent ? <span>{resolvedText}</span> : null}
           </div>
 
-          {showPageNumbers && !currentText.includes('{page}') && (
+          {/* Auto page number — position matches the PDF/DOCX export chrome.
+              {page} tokens inside the footer text replace it entirely. */}
+          {showPageNumbers && !currentText.includes('{page}') && pageNumberPosition !== 'top-right' && (
             <span className="font-sans text-[9.5pt] text-[#6b7280] shrink-0">
+              Page {pageNumber} of {pageCount}
+            </span>
+          )}
+          {showPageNumbers && !currentText.includes('{page}') && pageNumberPosition === 'bottom-center' && (
+            <span className="absolute left-1/2 -translate-x-1/2 font-sans text-[9.5pt] text-[#6b7280] pointer-events-none">
               Page {pageNumber} of {pageCount}
             </span>
           )}
@@ -1752,4 +1782,4 @@ export function PaginatedCanvas({
       `}</style>
     </div>
   );
-}
+});

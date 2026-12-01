@@ -16,20 +16,37 @@ interface ShapeItem {
 
 const SHAPE_CATEGORIES: { category: string; shapes: ShapeItem[] }[] = [
   {
+    category: 'Perfect Shapes',
+    shapes: [
+      { type: 'square', label: 'Perfect Square' },
+      { type: 'circle', label: 'Perfect Circle' },
+      { type: 'equilateral-triangle', label: 'Equilateral Tri' },
+      { type: 'ring', label: 'Hollow Ring' },
+      { type: 'pill', label: 'Capsule / Pill' },
+    ],
+  },
+  {
     category: 'Basic Shapes',
     shapes: [
       { type: 'rectangle', label: 'Rectangle' },
       { type: 'rounded-rectangle', label: 'Rounded Rect' },
-      { type: 'ellipse', label: 'Circle / Oval' },
+      { type: 'ellipse', label: 'Oval' },
       { type: 'triangle', label: 'Triangle' },
       { type: 'right-triangle', label: 'Right Triangle' },
       { type: 'diamond', label: 'Diamond' },
+      { type: 'parallelogram', label: 'Parallelogram' },
+      { type: 'trapezoid', label: 'Trapezoid' },
       { type: 'pentagon', label: 'Pentagon' },
       { type: 'hexagon', label: 'Hexagon' },
+      { type: 'heptagon', label: 'Heptagon' },
       { type: 'octagon', label: 'Octagon' },
       { type: 'cross', label: 'Cross / Plus' },
       { type: 'heart', label: 'Heart' },
       { type: 'cloud', label: 'Cloud' },
+      { type: 'crescent', label: 'Crescent' },
+      { type: 'bolt', label: 'Lightning Bolt' },
+      { type: 'shield', label: 'Shield' },
+      { type: 'cube', label: '3D Cube' },
     ],
   },
   {
@@ -43,12 +60,14 @@ const SHAPE_CATEGORIES: { category: string; shapes: ShapeItem[] }[] = [
     ],
   },
   {
-    category: 'Block Arrows',
+    category: 'Block Arrows & Chevrons',
     shapes: [
       { type: 'block-arrow-right', label: 'Block Right' },
       { type: 'block-arrow-left', label: 'Block Left' },
       { type: 'block-arrow-up', label: 'Block Up' },
       { type: 'block-arrow-down', label: 'Block Down' },
+      { type: 'chevron-right', label: 'Chevron Right' },
+      { type: 'chevron-left', label: 'Chevron Left' },
     ],
   },
   {
@@ -67,9 +86,14 @@ const SHAPE_CATEGORIES: { category: string; shapes: ShapeItem[] }[] = [
     shapes: [
       { type: 'star', label: '5-Point Star' },
       { type: 'star-4', label: '4-Point Star' },
+      { type: 'star-6', label: '6-Point Star' },
+      { type: 'star-8', label: '8-Point Star' },
+      { type: 'burst-12', label: '12-Point Burst' },
       { type: 'banner', label: 'Ribbon Banner' },
       { type: 'callout', label: 'Speech Callout' },
       { type: 'oval-callout', label: 'Oval Callout' },
+      { type: 'thought-cloud', label: 'Thought Cloud' },
+      { type: 'folded-note', label: 'Folded Note' },
     ],
   },
 ];

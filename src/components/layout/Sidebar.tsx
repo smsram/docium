@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useSearchParams } from 'next/navigation';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import {
   FolderOpen,
@@ -34,17 +35,22 @@ export function Sidebar() {
     toggleSidebar,
     theme,
     setTheme,
-    documents,
-    sheets,
-    slides,
-  } = useWorkspaceStore();
+    activeDocs,
+    activeSheets,
+    activeSlides,
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      sidebarCollapsed: s.sidebarCollapsed,
+      toggleSidebar: s.toggleSidebar,
+      theme: s.theme,
+      setTheme: s.setTheme,
+      activeDocs: s.documents.reduce((acc, d) => acc + (d.trashed ? 0 : 1), 0),
+      activeSheets: s.sheets.reduce((acc, sh) => acc + (sh.trashed ? 0 : 1), 0),
+      activeSlides: s.slides.reduce((acc, sl) => acc + (sl.trashed ? 0 : 1), 0),
+    }))
+  );
 
   const [libraryExpanded, setLibraryExpanded] = useState(true);
-
-  // Active counts for non-trashed items
-  const activeDocs = documents.filter((d) => !d.trashed).length;
-  const activeSheets = sheets.filter((s) => !s.trashed).length;
-  const activeSlides = slides.filter((s) => !s.trashed).length;
   const totalActiveFiles = activeDocs + activeSheets + activeSlides;
 
   const cycleTheme = () => {
@@ -68,7 +74,8 @@ export function Sidebar() {
 
   return (
     <aside
-      className={`relative flex flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-all duration-200 z-30 shrink-0 select-none ${
+      style={{ contain: 'layout style' }}
+      className={`relative flex flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-[width] duration-150 ease-out z-30 shrink-0 select-none ${
         sidebarCollapsed ? 'w-16' : 'w-60'
       }`}
     >

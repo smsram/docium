@@ -1017,7 +1017,12 @@ export const setSlideTransitionTool: ToolCatalogEntry = {
       slideNumber: { type: 'number', description: '1-based slide number.' },
       transition: { type: 'string', description: 'Transition effect ID.' },
       durationMs: { type: 'number', description: 'Duration in ms (e.g. 500, 1200, 2000, 3000).' },
-      direction: { type: 'string', enum: ['left', 'right', 'top', 'bottom'] },
+      direction: {
+        type: 'string',
+        enum: ['left', 'right', 'top', 'bottom'],
+        description:
+          'Direction the CONTENT moves toward, NOT the edge it enters from. "top" = content scrolls upward, bottom → top (same movement as PowerPoint "Push From Bottom"); "bottom" = content moves downward, top → bottom (PowerPoint "Push From Top"); "left" = content moves leftward, right → left (PowerPoint "Push From Right"); "right" = content moves rightward, left → right (PowerPoint "Push From Left"). Example: user asks for a transition moving bottom-to-top → use "top". This differs from element-animation directions (from_bottom, ...), which name the edge content enters from.',
+      },
       contentOnly: {
         type: 'boolean',
         description:
@@ -1849,7 +1854,12 @@ export const composeMotionDeckTool: ToolCatalogEntry = {
               type: 'string',
               enum: SLIDE_TRANSITION_CATALOG.map((t) => t.id),
             },
-            transitionDirection: { type: 'string', enum: ['left', 'right', 'top', 'bottom'] },
+            transitionDirection: {
+              type: 'string',
+              enum: ['left', 'right', 'top', 'bottom'],
+              description:
+                'Direction the CONTENT moves toward: "top" = bottom → top, "bottom" = top → bottom, "left" = right → left, "right" = left → right (e.g. upward motion = "top", NOT "bottom").',
+            },
             durationMs: { type: 'number' },
             notes: { type: 'string' },
             sectionName: { type: 'string' },

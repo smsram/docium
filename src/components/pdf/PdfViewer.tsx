@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useWorkspaceStore } from '@/lib/store';
 import { WorkspaceAI } from '@/components/workspace/WorkspaceAI';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   ArrowLeft,
   FileCheck,
@@ -104,7 +105,7 @@ export function PdfViewer({ pdfId, showBackToHome = true }: PdfViewerProps) {
           </button>
 
           <button
-            onClick={() => alert('PDF export generated.')}
+            onClick={() => void showAppAlert('PDF export generated.', { title: 'Export Ready', tone: 'success' })}
             className="flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--accent)] transition-colors"
           >
             <Download className="h-3.5 w-3.5" />
@@ -176,7 +177,7 @@ export function PdfViewer({ pdfId, showBackToHome = true }: PdfViewerProps) {
           workspaceId={pdfId}
           documentFormat="pdf"
           onApplyAction={(type, payload) => {
-            alert(`AI Action executed on PDF: ${type}`);
+            void showAppAlert(`AI Action executed on PDF: ${type}`, { title: 'PDF Action', tone: 'success' });
           }}
         />
       </div>

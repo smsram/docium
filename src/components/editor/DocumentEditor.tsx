@@ -88,6 +88,7 @@ import {
 } from './utils/exportDocx';
 import { exportToPdf, triggerPrintPdf } from './utils/exportPdf';
 import { parseImportedFile } from './utils/importDocx';
+import { showAppAlert } from '@/components/ui/AppDialog';
 
 interface DocumentEditorProps {
   documentId: string;
@@ -105,11 +106,13 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   const setOutlinePanelOpen = useWorkspaceStore((s) => s.setOutlinePanelOpen);
   const getAiPanelState = useWorkspaceStore((s) => s.getAiPanelState);
   const updateAiPanelState = useWorkspaceStore((s) => s.updateAiPanelState);
+  const aiPanelForDoc = useWorkspaceStore((s) => s.aiPanelState?.[documentId]);
   const userProfile = useWorkspaceStore((s) => s.userProfile);
 
   // Document metadata state
   const [title, setTitle] = useState(doc?.title || 'Untitled Document');
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [exportingLabel, setExportingLabel] = useState<string | null>(null);
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // Page layout state
@@ -148,7 +151,9 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   const [comments, setComments] = useState<DocumentComment[]>(doc?.comments || []);
   const [commentsSidebarOpen, setCommentsSidebarOpen] = useState(false);
   const [suggestingMode, setSuggestingMode] = useState(false);
-  const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
+  const [spellCheckEnabled, setSpellCheckEnabled] = useState(
+    () => useWorkspaceStore.getState().generalSettings?.spellCheckByDefault ?? true
+  );
 
   // Version History & Citations state
   const [versionHistory, setVersionHistory] = useState<DocumentVersionSnapshot[]>(
@@ -170,11 +175,10 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   const [showFormattingMarks, setShowFormattingMarks] = useState(false);
   const [isFocusMode, setIsFocusMode] = useState(false);
 
-  // Focus Mode Memory and Toggling
+  // Focus Mode Memory and Toggling (matches Sheets & Slides: hides chrome while keeping AI chat available/toggleable)
   const savedStateBeforeFocusRef = useRef<{
     outline: boolean;
     comments: boolean;
-    ai: AiPanelMode;
   } | null>(null);
 
   const handleToggleFocusMode = useCallback((target?: boolean) => {
@@ -184,25 +188,17 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
     setIsFocusMode(next);
 
     if (next) {
-      // Entering Focus Mode: remember states
       savedStateBeforeFocusRef.current = {
         outline: outlinePanelOpen,
         comments: commentsSidebarOpen,
-        ai: getAiPanelState(documentId).mode,
       };
-      // Close distractions outside render phase updater
       setOutlinePanelOpen(false);
       setCommentsSidebarOpen(false);
-      updateAiPanelState(documentId, { mode: 'minimized' });
-    } else {
-      // Exiting Focus Mode: restore states
-      if (savedStateBeforeFocusRef.current) {
-        setOutlinePanelOpen(savedStateBeforeFocusRef.current.outline);
-        setCommentsSidebarOpen(savedStateBeforeFocusRef.current.comments);
-        updateAiPanelState(documentId, { mode: savedStateBeforeFocusRef.current.ai });
-      }
+    } else if (savedStateBeforeFocusRef.current) {
+      setOutlinePanelOpen(savedStateBeforeFocusRef.current.outline);
+      setCommentsSidebarOpen(savedStateBeforeFocusRef.current.comments);
     }
-  }, [isFocusMode, documentId, getAiPanelState, outlinePanelOpen, commentsSidebarOpen, setOutlinePanelOpen, updateAiPanelState]);
+  }, [isFocusMode, outlinePanelOpen, commentsSidebarOpen, setOutlinePanelOpen]);
 
   // Global keyboard shortcuts: Focus Mode, Find & Replace (Ctrl+F), Unified Undo/Redo
   const [formatPainterActive, setFormatPainterActive] = useState(false);
@@ -1005,7 +1001,10 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
         handleTitleChange(result.title);
       }
     } catch {
-      alert('Failed to import file. Please check file format and try again.');
+      void showAppAlert('Failed to import file. Please check file format and try again.', {
+        title: 'Import Failed',
+        tone: 'danger',
+      });
     }
   };
 
@@ -1084,29 +1083,22 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   }, [editor, doc?.wordCount, pageDimensions.printableHeightPx]);
 
   // AI Panel docked state
-  const aiPanelMode = getAiPanelState(documentId).mode;
+  const aiPanelMode = (aiPanelForDoc ?? getAiPanelState(documentId)).mode;
   const isAiDocked = aiPanelMode === 'docked';
 
   return (
     <div className="docium-editor-shell flex flex-col h-full bg-[var(--background)] overflow-hidden">
-      {/* Floating Exit Focus Mode Pill */}
+      {/* Floating Exit Focus Button */}
       {isFocusMode && (
-        <div className="fixed top-4 right-6 z-[90] flex items-center gap-2.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur-md px-3.5 py-1.5 shadow-xl text-xs font-medium text-[var(--text)] select-none animate-in fade-in slide-in-from-top-2 duration-150">
-          <span className="flex items-center gap-1.5 text-[var(--text-muted)] text-[11px]">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            Focus Mode
-          </span>
-          <div className="h-3.5 w-px bg-[var(--border)]" />
-          <button
-            type="button"
-            onClick={() => handleToggleFocusMode(false)}
-            className="flex items-center gap-1.5 text-xs text-[var(--primary)] hover:text-[var(--primary-hover)] font-semibold transition-colors cursor-pointer"
-            title="Exit Focus Mode (Esc or Ctrl+Shift+F)"
-          >
-            <Minimize2 className="h-3.5 w-3.5" />
-            <span>Exit (Esc)</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => handleToggleFocusMode(false)}
+          className="fixed right-4 top-4 z-[90] flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)] shadow-lg hover:bg-[var(--accent)] cursor-pointer"
+          title="Exit Focus Mode (Esc or Ctrl+Shift+F)"
+        >
+          <Minimize2 className="h-3.5 w-3.5 text-[var(--primary)]" />
+          <span>Exit Focus</span>
+        </button>
       )}
 
       {/* 1. Top Application Bar */}
@@ -1116,6 +1108,7 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
           title={title}
           onTitleChange={handleTitleChange}
           saveStatus={saveStatus}
+          exportingLabel={exportingLabel}
           starred={doc?.starred}
           onToggleStar={() => doc && toggleStar(doc.id)}
           showBackToHome={showBackToHome}
@@ -1161,7 +1154,9 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
               pageBorderOffset,
             })
           }
-          onExportPdf={() =>
+          onExportPdf={() => {
+            if (exportingLabel) return;
+            setExportingLabel('Exporting PDF...');
             void exportToPdf(title, {
               jsonContent: editor?.getJSON() as Record<string, any> | undefined,
               htmlContent: editor?.getHTML(),
@@ -1186,8 +1181,17 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
               pageBorderColor,
               pageBorderWidth,
               pageBorderOffset,
+              onProgress: (done, total) =>
+                setExportingLabel(total ? `Exporting PDF (${done}/${total})...` : `Exporting PDF (${done} pages)...`),
             })
-          }
+              .catch((err: unknown) =>
+                void showAppAlert(err instanceof Error ? err.message : 'Failed to export PDF.', {
+                  title: 'PDF Export Error',
+                  tone: 'danger',
+                })
+              )
+              .finally(() => setExportingLabel(null));
+          }}
           onPrint={() =>
             triggerPrintPdf({
               title,
@@ -1397,6 +1401,7 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
             showHeaderLine={showHeaderLine}
             showFooterLine={showFooterLine}
             showPageNumbers={showPageNumbers}
+            pageNumberPosition={pageNumberPosition}
             differentFirstPage={differentFirstPage}
             onToggleDifferentFirstPage={() => {
               const next = !differentFirstPage;
@@ -1567,29 +1572,36 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
               const format = String(payload.format || 'pdf').toLowerCase();
               const exportTitle = String(payload.title || title || 'Untitled Document');
               if (format === 'pdf') {
-                await exportToPdf(exportTitle, {
-                  jsonContent: editor?.getJSON() as Record<string, any> | undefined,
-                  htmlContent: editor?.getHTML(),
-                  pageSize,
-                  orientation,
-                  margins,
-                  columns,
-                  headerText,
-                  footerText,
-                  headerAlign,
-                  footerAlign,
-                  firstPageHeaderText,
-                  firstPageFooterText,
-                  showPageNumbers,
-                  pageNumberPosition,
-                  differentFirstPage,
-                  watermarkText,
-                  pageColor,
-                  pageBorder,
-                  pageBorderColor,
-                  pageBorderWidth,
-                  pageBorderOffset,
-                });
+                setExportingLabel('Exporting PDF...');
+                try {
+                  await exportToPdf(exportTitle, {
+                    jsonContent: editor?.getJSON() as Record<string, any> | undefined,
+                    htmlContent: editor?.getHTML(),
+                    pageSize,
+                    orientation,
+                    margins,
+                    columns,
+                    headerText,
+                    footerText,
+                    headerAlign,
+                    footerAlign,
+                    firstPageHeaderText,
+                    firstPageFooterText,
+                    showPageNumbers,
+                    pageNumberPosition,
+                    differentFirstPage,
+                    watermarkText,
+                    pageColor,
+                    pageBorder,
+                    pageBorderColor,
+                    pageBorderWidth,
+                    pageBorderOffset,
+                    onProgress: (done, total) =>
+                      setExportingLabel(total ? `Exporting PDF (${done}/${total})...` : `Exporting PDF (${done} pages)...`),
+                  });
+                } finally {
+                  setExportingLabel(null);
+                }
               } else if (format === 'print') {
                 triggerPrintPdf({ title: exportTitle, pageSize, orientation, margins });
               } else if (format === 'docx') {
