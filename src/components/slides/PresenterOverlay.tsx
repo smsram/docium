@@ -218,9 +218,26 @@ function buildVirtualSceneSlide(baseSlide: SlidePage, stateIdx: number, docTheme
   };
 }
 
-function RenderSlideStage({
+function invertPushDirection(
+  dir?: 'left' | 'right' | 'top' | 'bottom'
+): 'left' | 'right' | 'top' | 'bottom' {
+  switch (dir) {
+    case 'right':
+      return 'left';
+    case 'top':
+      return 'bottom';
+    case 'bottom':
+      return 'top';
+    case 'left':
+    default:
+      return 'right';
+  }
+}
+
+export function RenderSlideStage({
   slide,
   prevSlide,
+  navDirection = 'forward',
   morphTick,
   doc,
   revealedAnimCount,
@@ -232,6 +249,7 @@ function RenderSlideStage({
 }: {
   slide: SlidePage;
   prevSlide?: SlidePage | null;
+  navDirection?: 'forward' | 'backward';
   morphTick?: number;
   doc: PresentationItem;
   revealedAnimCount: number;
@@ -245,21 +263,34 @@ function RenderSlideStage({
   const theme = getThemeDefinition(slide.theme || doc.theme);
   const bg = slide.bgGradient || slide.bgColor || theme.bgGradient || theme.bgColor;
   const orderedSteps = useMemo(() => getOrderedAnimations(slide), [slide]);
-  const transType = slide.transition?.type || 'fade';
-  const transDur = slide.transition?.durationMs ?? 700;
+
+  // When navigating backward, use the outgoing slide's transition with reversed direction
+  const activeTransition = useMemo(() => {
+    if (navDirection === 'backward' && prevSlide && prevSlide.id !== slide.id) {
+      const outTrans = prevSlide.transition;
+      if (outTrans && outTrans.type && outTrans.type !== 'none') {
+        return {
+          ...outTrans,
+          direction: invertPushDirection(outTrans.direction || 'left'),
+        };
+      }
+    }
+    return slide.transition;
+  }, [navDirection, prevSlide, slide.id, slide.transition]);
+
+  const transType = activeTransition?.type || 'fade';
+  const transDur = activeTransition?.durationMs ?? 700;
 
   const isDualPush = Boolean(prevSlide && prevSlide.id !== slide.id && transType === 'push');
-  const pushDir = slide.transition?.direction || 'left';
+  const pushDir = activeTransition?.direction || 'left';
   // Same background on both slides (or explicit override) => keep the backdrop perfectly stable
   // and slide ONLY the content layers instead of dragging the whole slide (background included).
   const isContentPush = Boolean(
-    isDualPush && (slide.transition?.contentOnly ?? slidesShareBackground(prevSlide, slide))
+    isDualPush && (activeTransition?.contentOnly ?? slidesShareBackground(prevSlide, slide))
   );
 
-  // Canonical stage scaling: render the current slide's content at its design size
-  // (exactly like SlideThumbnailPreview renders the outgoing slide during pushes)
-  // so element/text sizes stay identical between the editor, the presenter stage,
-  // and slide-to-slide transitions instead of stretching with the viewport.
+  // Canonical stage scaling: keep stage wrapper mounted cleanly across transitions
+  // and pass explicit stageScale to SlideThumbnailPreview to prevent frame-0 top-left flash.
   const canonicalW = doc.aspectRatio === '4:3' ? 800 : 960;
   const canonicalH = doc.aspectRatio === '4:3' ? 600 : doc.aspectRatio === '16:10' ? 600 : 540;
   const canonicalWrapRef = useRef<HTMLDivElement>(null);
@@ -492,7 +523,6 @@ function RenderSlideStage({
   return (
     <div
       ref={stageNodeRef}
-      key={isDualPush || hasLiveObjectMorph ? `${slide.id}-m-${morphTick || 0}` : slide.id}
       onClick={onClickStage}
       onMouseMove={(e) => {
         if (!onLaserMove) return;
@@ -507,8 +537,13 @@ function RenderSlideStage({
         background: bg,
         ['--ppt-trans-dur' as any]: `${transDur}ms`,
       }}
-      className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
+      className={`relative w-full ${aspectClass} overflow-hidden`}
     >
+      <div
+        key={`${slide.id}-t-${morphTick || 0}`}
+        style={{ background: bg, ['--ppt-trans-dur' as any]: `${transDur}ms` }}
+        className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
+      >
       {isContentPush && slide.bgImage && (
         <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -534,7 +569,13 @@ function RenderSlideStage({
       )}
       {isDualPush && prevSlide && (
         <div data-push-prev="true" className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
-          <SlideThumbnailPreview doc={doc} slide={prevSlide} slideIndex={prevIdx} hideBackground={isContentPush} />
+          <SlideThumbnailPreview
+            doc={doc}
+            slide={prevSlide}
+            slideIndex={prevIdx}
+            hideBackground={isContentPush}
+            explicitScale={stageScale}
+          />
         </div>
       )}
       <div
@@ -843,6 +884,7 @@ function RenderSlideStage({
         />
       )}
       </div>
+      </div>
     </div>
   );
 }
@@ -857,6 +899,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   const [slideIdx, setSlideIdx] = useState(startIdx);
   const [virtualStateIdx, setVirtualStateIdx] = useState(0);
   const [prevSlideSnapshot, setPrevSlideSnapshot] = useState<SlidePage | null>(null);
+  const [navDirection, setNavDirection] = useState<'forward' | 'backward'>('forward');
   const [morphTick, setMorphTick] = useState(0);
   const [revealedCount, setRevealedCount] = useState(0);
   const [laserEnabled, setLaserEnabled] = useState(false);
@@ -889,6 +932,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
 
   const goToSlide = (nextIndex: number) => {
     if (nextIndex === slideIdx || nextIndex < 0 || nextIndex >= visibleSlides.length) return;
+    setNavDirection(nextIndex < slideIdx ? 'backward' : 'forward');
     setPrevSlideSnapshot(curSlide || null);
     setSlideIdx(nextIndex);
     setVirtualStateIdx(0);
@@ -898,6 +942,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
 
   const selectVirtualState = (targetStateIdx: number) => {
     if (targetStateIdx < 0 || targetStateIdx >= virtualInfo.count || targetStateIdx === virtualStateIdx) return;
+    setNavDirection(targetStateIdx < virtualStateIdx ? 'backward' : 'forward');
     setPrevSlideSnapshot(curSlide);
     setVirtualStateIdx(targetStateIdx);
     setRevealedCount(steps.length);
@@ -925,8 +970,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
     if (!afterMs || afterMs <= 0) return;
     const t = setTimeout(() => {
       if (slideIdx < visibleSlides.length - 1) {
-        setSlideIdx((i) => i + 1);
-        setRevealedCount(0);
+        goToSlide(slideIdx + 1);
       }
     }, afterMs);
     return () => clearTimeout(t);
@@ -965,12 +1009,17 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       selectVirtualState(virtualStateIdx - 1);
       return;
     }
-    if (revealedCount > 0) {
+    const hasManualRevealedStep = steps.some(
+      (st, idx) => idx < revealedCount && (st.anim.trigger || 'on_click') === 'on_click'
+    );
+    if (hasManualRevealedStep && slideIdx === 0) {
       setRevealedCount(0);
       return;
     }
     if (slideIdx > 0) {
       goToSlide(slideIdx - 1);
+    } else if (revealedCount > 0) {
+      setRevealedCount(0);
     }
   };
 
@@ -1034,6 +1083,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
               <RenderSlideStage
                 slide={curSlide}
                 prevSlide={prevSlideSnapshot}
+                navDirection={navDirection}
                 morphTick={morphTick}
                 doc={doc}
                 revealedAnimCount={revealedCount}
@@ -1119,6 +1169,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
           <RenderSlideStage
             slide={curSlide}
             prevSlide={prevSlideSnapshot}
+            navDirection={navDirection}
             morphTick={morphTick}
             doc={doc}
             revealedAnimCount={revealedCount}

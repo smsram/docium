@@ -27,6 +27,7 @@ export default function TemplatesPage() {
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [search, setSearch] = useState('');
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [previewTemplate, setPreviewTemplate] = useState<RichTemplateDefinition | null>(null);
 
   const filteredTemplates = useMemo(() => {
@@ -127,6 +128,8 @@ export default function TemplatesPage() {
         {filteredTemplates.map((tpl) => (
           <div
             key={tpl.id}
+            onMouseEnter={() => setHoveredId(tpl.id)}
+            onMouseLeave={() => setHoveredId((prev) => (prev === tpl.id ? null : prev))}
             className="group rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden hover:border-[var(--primary)] hover:shadow-lg transition-all flex flex-col"
           >
             {/* Visual Thumbnail Preview */}
@@ -134,15 +137,15 @@ export default function TemplatesPage() {
               onClick={() => setPreviewTemplate(tpl)}
               className="relative aspect-[16/10] w-full border-b border-[var(--border)] overflow-hidden cursor-pointer"
             >
-              <TemplatePreview template={tpl} />
-              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 text-white text-xs font-medium backdrop-blur-xs shadow-lg">
-                  <Eye className="w-3.5 h-3.5" />
-                  Preview
+              <TemplatePreview template={tpl} hovered={hoveredId === tpl.id} />
+              <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-20 transition-opacity opacity-0 group-hover:opacity-100">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/75 text-white text-[11px] font-medium backdrop-blur-xs shadow-lg border border-white/10">
+                  <Eye className="w-3 h-3" />
+                  Expand
                 </span>
               </div>
               {tpl.badge && (
-                <span className="absolute top-2.5 right-2.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--surface)]/90 text-[var(--text)] border border-[var(--border)] shadow-xs backdrop-blur-xs">
+                <span className="pointer-events-none absolute top-2.5 right-2.5 z-20 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--surface)]/90 text-[var(--text)] border border-[var(--border)] shadow-xs backdrop-blur-xs">
                   {tpl.badge}
                 </span>
               )}

@@ -1679,16 +1679,26 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
             onCommitEdit={handleCommitEdit}
             onCancelEdit={handleCancelEdit}
             onAutoFillRange={handleAutoFillRange}
-            onResizeCol={(colLetter, width) =>
+            onResizeCol={(colLetter, width) => {
+              const now = performance.now();
+              if (now - lastHistoryAtRef.current > 450) {
+                pushUndoSnapshot();
+                lastHistoryAtRef.current = now;
+              }
               updateSheetData(doc.id, currentSheet.id, {
                 colProps: { ...(currentSheet.colProps || {}), [colLetter]: { ...(currentSheet.colProps?.[colLetter] || {}), width } },
-              })
-            }
-            onResizeRow={(rowNum, height) =>
+              });
+            }}
+            onResizeRow={(rowNum, height) => {
+              const now = performance.now();
+              if (now - lastHistoryAtRef.current > 450) {
+                pushUndoSnapshot();
+                lastHistoryAtRef.current = now;
+              }
               updateSheetData(doc.id, currentSheet.id, {
                 rowProps: { ...(currentSheet.rowProps || {}), [rowNum]: { ...(currentSheet.rowProps?.[rowNum] || {}), height } },
-              })
-            }
+              });
+            }}
             onAutoFitCol={(colL) => handleAutoFitCol(colL, true)}
             onUpdateChart={(chartId, patch) => {
               pushUndoSnapshot();

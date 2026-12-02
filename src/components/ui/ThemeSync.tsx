@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { useWorkspaceStore } from '@/lib/store';
+import { pullWorkspaceUpdatesFromServer, useWorkspaceStore } from '@/lib/store';
 import { recordThemePreference } from '@/lib/storage/safeStorage';
 
 export function ThemeSync() {
@@ -54,6 +54,20 @@ export function ThemeSync() {
       delete root.dataset.compact;
     }
   }, [compactMode]);
+
+  useEffect(() => {
+    const syncOnReturn = () => {
+      if (document.visibilityState === 'visible') {
+        void pullWorkspaceUpdatesFromServer();
+      }
+    };
+    window.addEventListener('focus', syncOnReturn);
+    document.addEventListener('visibilitychange', syncOnReturn);
+    return () => {
+      window.removeEventListener('focus', syncOnReturn);
+      document.removeEventListener('visibilitychange', syncOnReturn);
+    };
+  }, []);
 
   return null;
 }

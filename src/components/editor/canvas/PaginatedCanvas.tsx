@@ -293,11 +293,12 @@ export const PaginatedCanvas = React.memo(function PaginatedCanvas({
       const effScale = scale > 0 ? scale : 1;
 
       const measureRelativeBox = (el: HTMLElement) => {
-        const sTop = sheetEl.getBoundingClientRect().top;
+        const sRect = sheetEl.getBoundingClientRect();
         const r = el.getBoundingClientRect();
-        const top = (r.top - sTop) / effScale;
+        const top = (r.top - sRect.top) / effScale;
         const height = r.height / effScale;
-        return { top, height, bottom: top + height };
+        const left = (r.left - sRect.left) / effScale;
+        return { top, height, bottom: top + height, left };
       };
 
       const applyExactPushToTarget = (targetEl: HTMLElement, targetPrintableStart: number) => {
@@ -397,230 +398,264 @@ export const PaginatedCanvas = React.memo(function PaginatedCanvas({
           childIdx++;
         });
 
-        const units = collectPaginatableElements(editorDom);
-        let currentPage = 0;
+        const rawUnits = collectPaginatableElements(editorDom);
+        const colCount = columns > 1 ? columns : 1;
+        const colGapPx = colCount > 1 ? 28 : 0;
+        const printableWidthPx = Math.max(120, widthPx - marginsPx.left - marginsPx.right);
+        const singleColWidth = (printableWidthPx - colGapPx * (colCount - 1)) / colCount;
+        const colStride = singleColWidth + colGapPx;
 
-        for (let i = 0; i < units.length; i++) {
-          const el = units[i];
-          const isExplicitBreak =
-            el.classList.contains('docium-page-break') ||
-            el.classList.contains('docium-section-break') ||
-            el.getAttribute('data-type') === 'page-break';
+        const getUnitColIdx = (leftPx: number) => {
+          if (colCount <= 1) return 0;
+          return Math.max(0, Math.min(colCount - 1, Math.floor((leftPx - marginsPx.left + colGapPx / 2) / colStride)));
+        };
 
-          const { top: elTop, height: elHeight, bottom: elBottom } = measureRelativeBox(el);
+        const orderedUnits =
+          colCount > 1
+            ? [...rawUnits]
+                .map((el) => {
+                  const box = measureRelativeBox(el);
+                  return { el, colIdx: getUnitColIdx(box.left), top: box.top };
+                })
+                .sort((a, b) => (a.colIdx !== b.colIdx ? a.colIdx - b.colIdx : a.top - b.top))
+                .map((entry) => entry.el)
+            : rawUnits;
 
-          if (isExplicitBreak) {
-            const nextPagePrintableStart = (currentPage + 1) * pageStridePx + headerHeightPx;
-            const jumpHeight = Math.max(0, Math.ceil(nextPagePrintableStart - elTop));
-            el.setAttribute('data-docium-paginated', 'true');
-            el.style.setProperty('display', 'block', 'important');
-            el.style.setProperty('height', `${jumpHeight}px`, 'important');
-            el.style.setProperty('margin-top', '0px', 'important');
-            el.style.setProperty('margin-bottom', '0px', 'important');
-            currentPage += 1;
-            continue;
-          }
+        let maxPageSeen = 0;
+        const stabilizationPasses = colCount > 1 ? 3 : 1;
 
-          while (elTop >= (currentPage + 1) * pageStridePx + headerHeightPx - 2) {
-            currentPage += 1;
-          }
+        for (let stab = 0; stab < stabilizationPasses; stab++) {
+          let currentPage = 0;
+          let prevColIdx = -1;
+          let pushedInStab = false;
 
-          const pagePrintableStart = currentPage * pageStridePx + headerHeightPx;
-          const pagePrintableEnd = pagePrintableStart + pageContentHeightPx;
-          const isHeading = /^H[1-6]$/.test(el.tagName);
-          const isHr = el.tagName === 'HR';
+          const activeUnits =
+            colCount > 1 && stab > 0
+              ? [...rawUnits]
+                  .map((el) => {
+                    const box = measureRelativeBox(el);
+                    return { el, colIdx: getUnitColIdx(box.left), top: box.top };
+                  })
+                  .sort((a, b) => (a.colIdx !== b.colIdx ? a.colIdx - b.colIdx : a.top - b.top))
+                  .map((entry) => entry.el)
+              : orderedUnits;
 
-          // Word "Keep with next" for Headings and Horizontal Rules: if heading/hr + minimal room for next block doesn't fit, push to next page.
-          // Also covers the case where the heading fits but the next block is so tall that it will independently be pushed to the next page,
-          // which would orphan the heading on the current page (like a chapter heading left on the previous page from its first image/paragraph).
-          let headingKeepWithNextOverflow = false;
-          if ((isHeading || isHr) && i + 1 < units.length && elTop > pagePrintableStart + 24) {
-            const nextEl = units[i + 1];
-            const isNextBreak =
-              nextEl.classList.contains('docium-page-break') ||
-              nextEl.getAttribute('data-type') === 'page-break';
-            const pmNext = domToPmNode.get(nextEl);
-            const nextIsTable = pmNext?.node?.type?.name === 'table';
-            const nextTableFirstRowHasTh = nextIsTable && Boolean(nextEl.querySelector('tr th'));
-            const minFollowingRoom = nextIsTable
-              ? pmNext?.node?.attrs?.breakAcrossPages === false
-                ? 48
-                : nextTableFirstRowHasTh
-                ? 72
-                : 44
-              : 48;
-            if (!isNextBreak) {
-              if (elBottom + minFollowingRoom > pagePrintableEnd) {
-                // Heading + minimum gap doesn't fit on the current page — push heading forward.
-                headingKeepWithNextOverflow = true;
-              } else {
-                // Heading fits on this page but check if the next element will be independently pushed
-                // to the next page (i.e., it overflows pagePrintableEnd on its own). If so, pulling the
-                // heading with it avoids an orphaned heading at the bottom of the page.
-                const { top: nextElTop, bottom: nextElBottom } = measureRelativeBox(nextEl);
-                // The next element would be pushed if it starts on the current page but overflows
-                const nextIsOnCurrentPage = nextElTop < pagePrintableEnd;
-                const nextIsImage = nextEl.tagName === 'IMG' || Boolean(nextEl.querySelector('img'));
-                // For images and blocks that overflow, check if they exceed the page bottom enough that
-                // they'll be pushed. But only push the heading if the heading is the DIRECT predecessor
-                // (there's no other content between them that could act as a natural separator).
-                if (nextIsOnCurrentPage && nextElBottom > pagePrintableEnd + 4) {
-                  // The next block will overflow and be pushed. Push the heading with it.
-                  // Exception: if next block is a table that can split across pages, don't push heading
-                  // (the table will split and the heading naturally stays near the first rows).
-                  const nextCanSplit =
-                    nextIsTable &&
-                    pmNext?.node?.attrs?.breakAcrossPages !== false &&
-                    pmNext?.node?.childCount >= 2;
-                  if (!nextCanSplit) {
-                    headingKeepWithNextOverflow = true;
+          for (let i = 0; i < activeUnits.length; i++) {
+            const el = activeUnits[i];
+            const isExplicitBreak =
+              el.classList.contains('docium-page-break') ||
+              el.classList.contains('docium-section-break') ||
+              el.getAttribute('data-type') === 'page-break';
+
+            const { top: elTop, bottom: elBottom, left: elLeft } = measureRelativeBox(el);
+            const colIdx = getUnitColIdx(elLeft);
+            if (colIdx !== prevColIdx) {
+              currentPage = 0;
+              prevColIdx = colIdx;
+            }
+
+            if (isExplicitBreak) {
+              const nextPagePrintableStart = (currentPage + 1) * pageStridePx + headerHeightPx;
+              const jumpHeight = Math.max(0, Math.ceil(nextPagePrintableStart - elTop));
+              el.setAttribute('data-docium-paginated', 'true');
+              el.style.setProperty('display', 'block', 'important');
+              el.style.setProperty('height', `${jumpHeight}px`, 'important');
+              el.style.setProperty('margin-top', '0px', 'important');
+              el.style.setProperty('margin-bottom', '0px', 'important');
+              currentPage += 1;
+              maxPageSeen = Math.max(maxPageSeen, currentPage);
+              continue;
+            }
+
+            while (elTop >= (currentPage + 1) * pageStridePx + headerHeightPx - 2) {
+              currentPage += 1;
+            }
+            maxPageSeen = Math.max(maxPageSeen, currentPage);
+
+            const pagePrintableStart = currentPage * pageStridePx + headerHeightPx;
+            const pagePrintableEnd = pagePrintableStart + pageContentHeightPx;
+            const isHeading = /^H[1-6]$/.test(el.tagName);
+            const isHr = el.tagName === 'HR';
+
+            let headingKeepWithNextOverflow = false;
+            if ((isHeading || isHr) && i + 1 < activeUnits.length && elTop > pagePrintableStart + 24) {
+              const nextEl = activeUnits[i + 1];
+              const isNextBreak =
+                nextEl.classList.contains('docium-page-break') ||
+                nextEl.getAttribute('data-type') === 'page-break';
+              const pmNext = domToPmNode.get(nextEl);
+              const nextIsTable = pmNext?.node?.type?.name === 'table';
+              const nextTableFirstRowHasTh = nextIsTable && Boolean(nextEl.querySelector('tr th'));
+              const minFollowingRoom = nextIsTable
+                ? pmNext?.node?.attrs?.breakAcrossPages === false
+                  ? 48
+                  : nextTableFirstRowHasTh
+                  ? 72
+                  : 44
+                : 48;
+              if (!isNextBreak) {
+                if (elBottom + minFollowingRoom > pagePrintableEnd) {
+                  headingKeepWithNextOverflow = true;
+                } else {
+                  const { top: nextElTop, bottom: nextElBottom, left: nextElLeft } = measureRelativeBox(nextEl);
+                  const nextColIdx = getUnitColIdx(nextElLeft);
+                  const nextIsOnCurrentPage = nextColIdx === colIdx && nextElTop < pagePrintableEnd;
+                  if (nextIsOnCurrentPage && nextElBottom > pagePrintableEnd + 4) {
+                    const nextCanSplit =
+                      nextIsTable &&
+                      pmNext?.node?.attrs?.breakAcrossPages !== false &&
+                      pmNext?.node?.childCount >= 2;
+                    if (!nextCanSplit) {
+                      headingKeepWithNextOverflow = true;
+                    }
                   }
                 }
               }
             }
-          }
 
-          const maxAllowedBottom = isHeading || isHr ? pagePrintableEnd - 36 : pagePrintableEnd - 2;
+            const maxAllowedBottom = isHeading || isHr ? pagePrintableEnd - 36 : pagePrintableEnd - 2;
 
-          if (elBottom > maxAllowedBottom || headingKeepWithNextOverflow) {
-            const pmInfo = domToPmNode.get(el);
+            if (elBottom > maxAllowedBottom || headingKeepWithNextOverflow) {
+              const pmInfo = domToPmNode.get(el);
 
-            // A. TABLE ROW BOUNDARY SPLIT (Word / Google Docs multi-page table flow; reversibly rejoined at pass start)
-            const tableBreakAllowed = pmInfo?.node?.attrs?.breakAcrossPages !== false;
-            if (
-              allowSplit &&
-              tableBreakAllowed &&
-              pmInfo &&
-              pmInfo.node.type.name === 'table' &&
-              tableType &&
-              pmInfo.node.childCount >= 2
-            ) {
-              const tblEl = el.tagName === 'TABLE' ? el : (el.querySelector('table') as HTMLElement | null);
-              const trElements = tblEl
-                ? (Array.from(tblEl.querySelectorAll(':scope > tbody > tr, :scope > thead > tr, :scope > tr')) as HTMLElement[])
-                : [];
-              if (trElements.length === pmInfo.node.childCount && elTop < pagePrintableEnd - 44) {
-                const firstRowHasHeader = Boolean(trElements[0]?.querySelector('th'));
-                let splitRowIndex = -1;
-                for (let rIdx = 0; rIdx < trElements.length; rIdx++) {
-                  const { bottom: rowBottom } = measureRelativeBox(trElements[rIdx]);
-                  if (rowBottom > pagePrintableEnd - 4) {
-                    splitRowIndex = rIdx;
-                    break;
+              // A. TABLE ROW BOUNDARY SPLIT
+              const tableBreakAllowed = pmInfo?.node?.attrs?.breakAcrossPages !== false;
+              if (
+                allowSplit &&
+                tableBreakAllowed &&
+                pmInfo &&
+                pmInfo.node.type.name === 'table' &&
+                tableType &&
+                pmInfo.node.childCount >= 2
+              ) {
+                const tblEl = el.tagName === 'TABLE' ? el : (el.querySelector('table') as HTMLElement | null);
+                const trElements = tblEl
+                  ? (Array.from(tblEl.querySelectorAll(':scope > tbody > tr, :scope > thead > tr, :scope > tr')) as HTMLElement[])
+                  : [];
+                if (trElements.length === pmInfo.node.childCount && elTop < pagePrintableEnd - 44) {
+                  const firstRowHasHeader = Boolean(trElements[0]?.querySelector('th'));
+                  let splitRowIndex = -1;
+                  for (let rIdx = 0; rIdx < trElements.length; rIdx++) {
+                    const { bottom: rowBottom } = measureRelativeBox(trElements[rIdx]);
+                    if (rowBottom > pagePrintableEnd - 4) {
+                      splitRowIndex = rIdx;
+                      break;
+                    }
                   }
-                }
 
-                // Prevent orphan header-only row alone at the bottom of a page (match Word behavior)
-                const minKeepRows = firstRowHasHeader ? 2 : 1;
-
-                // Never split across a vertical rowspan cell boundary
-                const rowBoundaryCrossesSpan = (candidateRowIdx: number): boolean => {
-                  let rCursor = 0;
-                  let crosses = false;
-                  pmInfo.node.forEach((rowNode: any) => {
-                    if (rCursor < candidateRowIdx) {
-                      rowNode.forEach((cellNode: any) => {
-                        const rs = Math.max(1, Number(cellNode.attrs?.rowspan || 1));
-                        if (rCursor + rs > candidateRowIdx) {
-                          crosses = true;
-                        }
-                      });
-                    }
-                    rCursor++;
-                  });
-                  return crosses;
-                };
-
-                while (splitRowIndex >= minKeepRows && rowBoundaryCrossesSpan(splitRowIndex)) {
-                  splitRowIndex--;
-                }
-
-                if (splitRowIndex >= minKeepRows && splitRowIndex < trElements.length) {
-                  let rowBoundaryOffset = 1;
-                  let rCursor = 0;
-                  pmInfo.node.forEach((r: any) => {
-                    if (rCursor < splitRowIndex) {
-                      rowBoundaryOffset += r.nodeSize;
-                    }
-                    rCursor++;
-                  });
-                  const rowBoundaryPos = pmInfo.offset + rowBoundaryOffset;
-                  const sharedTableId =
-                    pmInfo.node.attrs?.tableId ||
-                    `tbl-${pmInfo.offset}-${pmInfo.node.childCount}`;
-                  const t2Attrs = {
-                    ...pmInfo.node.attrs,
-                    tableId: sharedTableId,
-                    ...(tableType.spec.attrs?.isContinuation ? { isContinuation: true } : {}),
-                  };
-                  const splitTypes = [{ type: tableType, attrs: t2Attrs }];
-                  // CustomTable extends ProseMirror Table (isolating: true), which causes canSplit(..., 1)
-                  // to return false even though Transform.split(pos, 1, splitTypes) splits cleanly between rows.
-                  if (
-                    rowBoundaryPos > pmInfo.offset + 1 &&
-                    rowBoundaryPos < pmInfo.offset + pmInfo.node.nodeSize - 1
-                  ) {
-                    isSplittingRef.current = true;
-                    try {
-                      pmDomObserver?.start?.();
-                      const tr = editor.state.tr;
-                      if (!pmInfo.node.attrs?.tableId) {
-                        tr.setNodeMarkup(pmInfo.offset, undefined, {
-                          ...pmInfo.node.attrs,
-                          tableId: sharedTableId,
+                  const minKeepRows = firstRowHasHeader ? 2 : 1;
+                  const rowBoundaryCrossesSpan = (candidateRowIdx: number): boolean => {
+                    let rCursor = 0;
+                    let crosses = false;
+                    pmInfo.node.forEach((rowNode: any) => {
+                      if (rCursor < candidateRowIdx) {
+                        rowNode.forEach((cellNode: any) => {
+                          const rs = Math.max(1, Number(cellNode.attrs?.rowspan || 1));
+                          if (rCursor + rs > candidateRowIdx) {
+                            crosses = true;
+                          }
                         });
                       }
-                      tr.split(rowBoundaryPos, 1, splitTypes).setMeta('addToHistory', false);
-                      editor.view.dispatch(tr);
-                      splitDispatchedInPass = true;
-                    } catch {
-                      // Fall back safely to pushing the table if schema rejects split
-                    } finally {
-                      pmDomObserver?.stop?.();
-                      isSplittingRef.current = false;
+                      rCursor++;
+                    });
+                    return crosses;
+                  };
+
+                  while (splitRowIndex >= minKeepRows && rowBoundaryCrossesSpan(splitRowIndex)) {
+                    splitRowIndex--;
+                  }
+
+                  if (splitRowIndex >= minKeepRows && splitRowIndex < trElements.length) {
+                    let rowBoundaryOffset = 1;
+                    let rCursor = 0;
+                    pmInfo.node.forEach((r: any) => {
+                      if (rCursor < splitRowIndex) {
+                        rowBoundaryOffset += r.nodeSize;
+                      }
+                      rCursor++;
+                    });
+                    const rowBoundaryPos = pmInfo.offset + rowBoundaryOffset;
+                    const sharedTableId =
+                      pmInfo.node.attrs?.tableId ||
+                      `tbl-${pmInfo.offset}-${pmInfo.node.childCount}`;
+                    const t2Attrs = {
+                      ...pmInfo.node.attrs,
+                      tableId: sharedTableId,
+                      ...(tableType.spec.attrs?.isContinuation ? { isContinuation: true } : {}),
+                    };
+                    const splitTypes = [{ type: tableType, attrs: t2Attrs }];
+                    if (
+                      rowBoundaryPos > pmInfo.offset + 1 &&
+                      rowBoundaryPos < pmInfo.offset + pmInfo.node.nodeSize - 1
+                    ) {
+                      isSplittingRef.current = true;
+                      try {
+                        pmDomObserver?.start?.();
+                        const tr = editor.state.tr;
+                        if (!pmInfo.node.attrs?.tableId) {
+                          tr.setNodeMarkup(pmInfo.offset, undefined, {
+                            ...pmInfo.node.attrs,
+                            tableId: sharedTableId,
+                          });
+                        }
+                        tr.split(rowBoundaryPos, 1, splitTypes).setMeta('addToHistory', false);
+                        editor.view.dispatch(tr);
+                        splitDispatchedInPass = true;
+                      } catch {
+                        // Fall back safely to pushing the table if schema rejects split
+                      } finally {
+                        pmDomObserver?.stop?.();
+                        isSplittingRef.current = false;
+                      }
+                      if (splitDispatchedInPass) break;
                     }
-                    if (splitDispatchedInPass) break;
                   }
                 }
               }
-            }
 
-            // B. PUSH BLOCK TO NEXT PAGE'S PRINTABLE AREA (Non-destructive CSS margin push; preserves paragraph/codeBlock integrity)
-            if (elTop > pagePrintableStart + 4) {
-              const targetPage = currentPage + 1;
-              const targetPrintableStart = targetPage * pageStridePx + headerHeightPx;
+              // B. PUSH BLOCK TO NEXT PAGE'S PRINTABLE AREA
+              if (elTop > pagePrintableStart + 4) {
+                const targetPage = currentPage + 1;
+                const targetPrintableStart = targetPage * pageStridePx + headerHeightPx;
 
-              let targetEl = el;
-              if (
-                el.tagName === 'LI' &&
-                el.parentElement &&
-                (el.parentElement.tagName === 'UL' || el.parentElement.tagName === 'OL') &&
-                el.parentElement.firstElementChild === el
-              ) {
-                const parentList = el.parentElement as HTMLElement;
-                const { top: listTop } = measureRelativeBox(parentList);
-                if (listTop > pagePrintableStart + 4) {
-                  targetEl = parentList;
+                let targetEl = el;
+                if (
+                  el.tagName === 'LI' &&
+                  el.parentElement &&
+                  (el.parentElement.tagName === 'UL' || el.parentElement.tagName === 'OL') &&
+                  el.parentElement.firstElementChild === el
+                ) {
+                  const parentList = el.parentElement as HTMLElement;
+                  const { top: listTop } = measureRelativeBox(parentList);
+                  if (listTop > pagePrintableStart + 4) {
+                    targetEl = parentList;
+                  }
                 }
-              }
 
-              applyExactPushToTarget(targetEl, targetPrintableStart);
-              currentPage = targetPage;
+                applyExactPushToTarget(targetEl, targetPrintableStart);
+                pushedInStab = true;
+                currentPage = targetPage;
+                maxPageSeen = Math.max(maxPageSeen, currentPage);
 
-              const { bottom: finalBottom } = measureRelativeBox(targetEl);
-              while (finalBottom > (currentPage + 1) * pageStridePx - footerHeightPx) {
-                currentPage += 1;
-              }
-            } else {
-              while (elBottom > (currentPage + 1) * pageStridePx - footerHeightPx) {
-                currentPage += 1;
+                const { bottom: finalBottom } = measureRelativeBox(targetEl);
+                while (finalBottom > (currentPage + 1) * pageStridePx - footerHeightPx) {
+                  currentPage += 1;
+                  maxPageSeen = Math.max(maxPageSeen, currentPage);
+                }
+              } else {
+                while (elBottom > (currentPage + 1) * pageStridePx - footerHeightPx) {
+                  currentPage += 1;
+                  maxPageSeen = Math.max(maxPageSeen, currentPage);
+                }
               }
             }
           }
+
+          if (splitDispatchedInPass || !pushedInStab) break;
         }
 
         if (!splitDispatchedInPass) {
-          const calculatedPages = Math.max(1, currentPage + 1);
+          const calculatedPages = Math.max(1, maxPageSeen + 1);
           setPageCount((prev) => (prev !== calculatedPages ? calculatedPages : prev));
           break;
         }
@@ -637,6 +672,10 @@ export const PaginatedCanvas = React.memo(function PaginatedCanvas({
     pageStridePx,
     headerHeightPx,
     footerHeightPx,
+    columns,
+    widthPx,
+    marginsPx.left,
+    marginsPx.right,
     scale,
   ]);
 
@@ -1593,6 +1632,7 @@ export const PaginatedCanvas = React.memo(function PaginatedCanvas({
               {/* Layer 2: Continuous ProseMirror Content Layer (no z-index stacking context so active node toolbars/borders sit above Header z-10) */}
               <div
                 ref={contentWrapperRef}
+                data-columns={columns > 1 ? String(columns) : undefined}
                 style={{
                   width: `${widthPx}px`,
                   maxWidth: '100%',
@@ -1761,6 +1801,25 @@ export const PaginatedCanvas = React.memo(function PaginatedCanvas({
           color: #9ca3af;
           opacity: 0.5;
           font-family: monospace;
+        }
+
+        .docium-paper-content[data-columns="2"] .ProseMirror > p,
+        .docium-paper-content[data-columns="2"] .ProseMirror > h1,
+        .docium-paper-content[data-columns="2"] .ProseMirror > h2,
+        .docium-paper-content[data-columns="2"] .ProseMirror > h3,
+        .docium-paper-content[data-columns="2"] .ProseMirror > h4,
+        .docium-paper-content[data-columns="2"] .ProseMirror > blockquote,
+        .docium-paper-content[data-columns="2"] .ProseMirror > pre,
+        .docium-paper-content[data-columns="2"] .ProseMirror li,
+        .docium-paper-content[data-columns="3"] .ProseMirror > p,
+        .docium-paper-content[data-columns="3"] .ProseMirror > h1,
+        .docium-paper-content[data-columns="3"] .ProseMirror > h2,
+        .docium-paper-content[data-columns="3"] .ProseMirror > h3,
+        .docium-paper-content[data-columns="3"] .ProseMirror > h4,
+        .docium-paper-content[data-columns="3"] .ProseMirror > blockquote,
+        .docium-paper-content[data-columns="3"] .ProseMirror > pre,
+        .docium-paper-content[data-columns="3"] .ProseMirror li {
+          break-inside: avoid;
         }
 
         .docium-page-break {

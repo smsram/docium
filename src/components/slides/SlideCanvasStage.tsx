@@ -743,24 +743,37 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
   slide,
   slideIndex,
   hideBackground = false,
+  explicitScale,
 }: {
   doc: PresentationItem;
   slide: SlidePage;
   slideIndex: number;
   /** Render only the slide content (transparent backdrop) — used for stable-background content pushes. */
   hideBackground?: boolean;
+  /** Optional explicit scale provided by parent stage to guarantee zero frame-0 miniature flash. */
+  explicitScale?: number;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canonicalW = doc.aspectRatio === '4:3' ? 800 : 960;
   const canonicalH = doc.aspectRatio === '4:3' ? 600 : doc.aspectRatio === '16:10' ? 600 : 540;
-  const [scale, setScale] = useState(176 / canonicalW);
+  const [measuredScale, setMeasuredScale] = useState(explicitScale ?? 176 / canonicalW);
+  const scale = explicitScale !== undefined ? explicitScale : measuredScale;
+
+  React.useLayoutEffect(() => {
+    if (explicitScale !== undefined) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const w = el.clientWidth;
+    if (w > 10) setMeasuredScale(w / canonicalW);
+  }, [canonicalW, explicitScale]);
 
   useEffect(() => {
+    if (explicitScale !== undefined) return;
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
       const w = el.clientWidth;
-      if (w > 10) setScale(w / canonicalW);
+      if (w > 10) setMeasuredScale(w / canonicalW);
     };
     update();
     if (typeof ResizeObserver !== 'undefined') {
@@ -768,7 +781,7 @@ export const SlideThumbnailPreview = React.memo(function SlideThumbnailPreview({
       ro.observe(el);
       return () => ro.disconnect();
     }
-  }, [canonicalW]);
+  }, [canonicalW, explicitScale]);
 
   const theme = getThemeDefinition(slide.theme || doc.theme);
   const bg = slide.bgGradient || slide.bgColor || theme.bgGradient || theme.bgColor;

@@ -1,18 +1,41 @@
+import { EXACT_SLIDE_TEMPLATES } from './exactSlideTemplates';
 import type {
+  DocumentMargins,
+  DocumentOrientation,
+  DocumentPageSize,
+  MarginPreset,
   SheetData,
+  SlideNumberConfig,
   SlidePage,
   SlideThemeId,
   TemplateItem,
 } from './types';
-import { compileSlideBlueprint, SlideBlueprintInput } from './slides/slideComposer';
+
+
+import beanToCupDoc from './templatePayloads/doc-bean-to-cup.json';
+import resumeAaravDoc from './templatePayloads/doc-resume-aarav.json';
+import drownedLightDoc from './templatePayloads/doc-drowned-light.json';
 
 export interface RichTemplateDefinition extends TemplateItem {
   tags?: string[];
   accentLabel?: string;
+  docLayout?: {
+    columns?: 1 | 2 | 3;
+    pageColor?: string;
+    pageBorder?: 'none' | 'box' | 'shadow' | 'double' | 'accent';
+    pageBorderColor?: string;
+    margins?: DocumentMargins | MarginPreset;
+    pageSize?: DocumentPageSize;
+    orientation?: DocumentOrientation;
+    fontFamily?: string;
+    lineSpacing?: number;
+    showPageNumbers?: boolean;
+  };
   buildSheetData?: () => { activeSheetId: string; sheets: SheetData[] };
   buildSlideDeck?: () => {
     theme: SlideThemeId;
     aspectRatio: '16:9' | '4:3' | '16:10';
+    slideNumberConfig?: SlideNumberConfig;
     slides: SlidePage[];
   };
 }
@@ -24,1038 +47,800 @@ function makeSheetResult(sheets: SheetData[], activeSheetId = sheets[0]?.id || '
   return { activeSheetId, sheets };
 }
 
-function buildDeck(theme: SlideThemeId, blueprints: Omit<SlideBlueprintInput, 'theme'>[]): {
-  theme: SlideThemeId;
-  aspectRatio: '16:9';
-  slides: SlidePage[];
-} {
-  return {
-    theme,
-    aspectRatio: '16:9',
-    slides: blueprints.map((bp, i) =>
-      compileSlideBlueprint({
-        ...bp,
-        theme,
-        slideId: `tpl-sp-${i + 1}-${Math.random().toString(36).slice(2, 6)}`,
-        elementIdPrefix: `tpl-el-${i + 1}`,
-      })
-    ),
-  };
-}
 
 export const RICH_TEMPLATES: RichTemplateDefinition[] = [
   // =========================================================================
-  // DOCUMENT TEMPLATES (6)
+  // DOCUMENT TEMPLATES (6) — EXACT WORKSPACE COPIES + VARIED LAYOUT STYLES
   // =========================================================================
   {
-    id: 'tpl-doc-prd',
-    title: 'Product Requirements Document (PRD)',
-    type: 'doc',
-    category: 'Engineering',
-    badge: 'Popular',
-    icon: 'FileText',
-    tags: ['Product', 'Architecture', 'Specs'],
-    description: 'Modular engineering specification with problem framing, user flows, latency SLAs, and milestone matrix.',
-    previewSnippet: 'Executive Summary, Problem Statement, Technical Architecture, Acceptance Criteria & Rollout Plan.',
-    content: `
-      <h1>Product Requirements Document (PRD)</h1>
-      <p><strong>Owner:</strong> Product &amp; Engineering &nbsp;|&nbsp; <strong>Status:</strong> In Review &nbsp;|&nbsp; <strong>Target Release:</strong> Q1 2026</p>
-      <h2>1. Executive Summary &amp; Problem Statement</h2>
-      <p>Capture the customer pain point backed by qualitative interviews and telemetry metrics. Focus on measurable workflow friction before proposing implementation details.</p>
-      <h2>2. Goals &amp; Non-Goals</h2>
-      <ul>
-        <li><strong>Goal:</strong> Cut end-to-end task completion latency by 40% while maintaining strict zero-data-loss guarantees.</li>
-        <li><strong>Goal:</strong> Provide keyboard-first navigation across all primary editing surfaces.</li>
-        <li><strong>Non-Goal:</strong> Rewriting third-party webhook adapters in v1.</li>
-      </ul>
-      <h2>3. Milestones &amp; Success Metrics</h2>
-      <table>
-        <thead><tr><th>Milestone</th><th>Target Window</th><th>Success Metric</th><th>Owner</th></tr></thead>
-        <tbody>
-          <tr><td>Alpha Dogfooding</td><td>Weeks 1–3</td><td>Zero P0 regressions across 50 internal workspaces</td><td>Core Platform</td></tr>
-          <tr><td>Private Beta</td><td>Weeks 4–6</td><td>&gt; 68% Day-14 retention &amp; &lt; 120ms p95 interaction</td><td>Product Eng</td></tr>
-          <tr><td>General Availability</td><td>Week 8</td><td>Full telemetry &amp; enterprise SSO sign-off</td><td>GTM + Eng</td></tr>
-        </tbody>
-      </table>
-      <h2>4. Risks &amp; Mitigations</h2>
-      <p>Document backwards-compatibility migration paths, feature flag rollback switches, and observability alerts prior to launch.</p>
-    `,
-  },
-  {
-    id: 'tpl-doc-mbr',
-    title: 'Executive Weekly Briefing / MBR',
-    type: 'doc',
-    category: 'Business',
-    badge: 'Executive',
-    icon: 'Briefcase',
-    tags: ['Leadership', 'KPIs', 'Operations'],
-    description: 'High-signal leadership update highlighting TL;DR outcomes, KPI scorecard, wins, blockers, and asks.',
-    previewSnippet: 'TL;DR Snapshot, Scorecard Table, Strategic Wins, Customer Pulse & Executive Decisions.',
-    content: `
-      <h1>Executive Weekly Briefing</h1>
-      <p><strong>Prepared by:</strong> Operations &amp; Strategy &nbsp;|&nbsp; <strong>Cadence:</strong> Weekly Leadership Review</p>
-      <h2>TL;DR — Three High-Signal Takeaways</h2>
-      <ul>
-        <li><strong>Revenue Velocity:</strong> Net new ARR exceeded forecast by 14% driven by three enterprise expansions.</li>
-        <li><strong>Platform Reliability:</strong> Core uptime held at 99.98% with p95 API latency down 18ms week-over-week.</li>
-        <li><strong>Priority Decision Needed:</strong> Confirm EMEA hiring allocation for Q2 customer engineering.</li>
-      </ul>
-      <h2>Core Operating Scorecard</h2>
-      <table>
-        <thead><tr><th>Metric</th><th>Actual</th><th>Target</th><th>WoW Delta</th></tr></thead>
-        <tbody>
-          <tr><td>Monthly Recurring Revenue</td><td>$284,000</td><td>$265,000</td><td>+7.2%</td></tr>
-          <tr><td>Weekly Active Workspaces</td><td>6,420</td><td>6,000</td><td>+4.8%</td></tr>
-          <tr><td>Net Dollar Retention</td><td>126%</td><td>120%</td><td>+2 pts</td></tr>
-        </tbody>
-      </table>
-      <h2>Blockers &amp; Leadership Asks</h2>
-      <p>Finalize security compliance vendor sign-off by Thursday 17:00 UTC to unblock the Acme Corp annual contract.</p>
-    `,
-  },
-  {
-    id: 'tpl-doc-rfc',
-    title: 'System Architecture & Security RFC',
-    type: 'doc',
-    category: 'Engineering',
-    badge: 'Technical',
-    icon: 'Shield',
-    tags: ['Security', 'Backend', 'RFC'],
-    description: 'Structured engineering RFC covering context, API contracts, zero-trust auth flow, failure modes, and rollout.',
-    previewSnippet: 'Context, Proposed Architecture, Data Schema, Threat Model, SLA Budgets & Rollout Strategy.',
-    content: `
-      <h1>RFC-042: Zero-Trust Token &amp; Pipeline Architecture</h1>
-      <p><strong>Author:</strong> Architecture Guild &nbsp;|&nbsp; <strong>Reviewers:</strong> Security, Infrastructure</p>
-      <h2>1. Context &amp; Motivation</h2>
-      <p>As workspace throughput scales past 100k events/min, service-to-service authentication requires short-lived cryptographic tokens with deterministic revocation.</p>
-      <h2>2. Service Boundary &amp; SLA Targets</h2>
-      <table>
-        <thead><tr><th>Component</th><th>p99 Latency Budget</th><th>Availability</th><th>Isolation Tier</th></tr></thead>
-        <tbody>
-          <tr><td>Edge Gateway</td><td>&lt; 18ms</td><td>99.99%</td><td>Multi-Region Active</td></tr>
-          <tr><td>Token Issuer</td><td>&lt; 12ms</td><td>99.99%</td><td>HSM-Backed</td></tr>
-          <tr><td>Audit Pipeline</td><td>&lt; 250ms (async)</td><td>99.95%</td><td>Append-Only Log</td></tr>
-        </tbody>
-      </table>
-      <h2>3. Security &amp; Failure Modes</h2>
-      <ul>
-        <li>Fail-closed verification when signing keys rotate outside the 15-minute grace window.</li>
-        <li>Rate-limited token exchange endpoints with automated anomaly alerting.</li>
-      </ul>
-    `,
-  },
-  {
-    id: 'tpl-doc-gtm',
-    title: 'Go-To-Market Launch Playbook',
-    type: 'doc',
-    category: 'Marketing',
-    badge: 'GTM',
-    icon: 'Megaphone',
-    tags: ['Launch', 'Growth', 'Messaging'],
-    description: 'Cross-functional product launch blueprint covering ICP messaging, channel cadence, and launch-day checklist.',
-    previewSnippet: 'Positioning Pillars, ICP Personas, Channel Rollout Calendar & Post-Launch Attribution.',
-    content: `
-      <h1>Go-To-Market Launch Playbook</h1>
-      <h2>1. Core Positioning Statement</h2>
-      <p>For fast-moving product and finance teams slowed down by fragmented files, Docium unifies documents, spreadsheets, and presentations inside an AI-native workspace.</p>
-      <h2>2. Channel Rollout Matrix</h2>
-      <table>
-        <thead><tr><th>Channel</th><th>Asset</th><th>Timing</th><th>KPI Target</th></tr></thead>
-        <tbody>
-          <tr><td>Product Hunt &amp; Community</td><td>Interactive Demo + Launch Film</td><td>T-0 (08:00 PT)</td><td>2,500 trial signups</td></tr>
-          <tr><td>Customer Lifecycle Email</td><td>Changelog + Migration Guide</td><td>T+1 Day</td><td>38% open / 11% CTR</td></tr>
-          <tr><td>Partner Webinars</td><td>Live Enterprise Workflow Workshop</td><td>T+5 Days</td><td>150 qualified leads</td></tr>
-        </tbody>
-      </table>
-      <h2>3. Launch Readiness Checklist</h2>
-      <ul>
-        <li>Verify pricing page checkout webhooks and onboarding empty states.</li>
-        <li>Publish public help center walkthroughs and press kit assets.</li>
-      </ul>
-    `,
-  },
-  {
-    id: 'tpl-doc-design',
-    title: 'Design System & Token Specification',
+    id: 'tpl-doc-bean-to-cup',
+    title: 'From Bean to Cup',
     type: 'doc',
     category: 'Design',
-    badge: 'Design',
-    icon: 'Palette',
-    tags: ['UI', 'Tokens', 'Accessibility'],
-    description: 'Design engineering guide for color tokens, typographic scale, elevation radii, and WCAG contrast rules.',
-    previewSnippet: 'Semantic Surface Tokens, Typography Scale, Interactive States & Accessibility Checklist.',
+    badge: '2-Col • Coffee Editorial',
+    icon: 'Coffee',
+    tags: ['Editorial', '2-Column', 'Georgia'],
+    description: 'Two-column warm coffee editorial spread copied directly from your workspace with Georgia headings and harvest illustration.',
+    previewSnippet: 'Ethiopian coffee origins, selective harvest photography & two-column editorial flow.',
+    docLayout: {
+      columns: (beanToCupDoc.columns as 1 | 2 | 3) || 2,
+      pageColor: beanToCupDoc.pageColor || undefined,
+      margins: (beanToCupDoc.margins as MarginPreset) || 'normal',
+      pageSize: (beanToCupDoc.pageSize as DocumentPageSize) || 'A4',
+      orientation: (beanToCupDoc.orientation as DocumentOrientation) || 'portrait',
+      showPageNumbers: Boolean(beanToCupDoc.showPageNumbers),
+    },
+    content: beanToCupDoc.content,
+  },
+  {
+    id: 'tpl-doc-resume-executive',
+    title: resumeAaravDoc.title || 'Executive Product Architect Resume',
+    type: 'doc',
+    category: 'Business',
+    badge: 'Resume • Narrow Margins',
+    icon: 'Briefcase',
+    tags: ['Resume', 'CV', 'Executive'],
+    description: 'Clean executive technical resume with crisp navy hierarchy, narrow print margins, and scannable career blocks.',
+    previewSnippet: 'Executive summary, core engineering experience, leadership highlights & skills matrix.',
+    docLayout: {
+      columns: (resumeAaravDoc.columns as 1 | 2 | 3) || 1,
+      pageColor: resumeAaravDoc.pageColor || '#FFFFFF',
+      margins: (resumeAaravDoc.margins as MarginPreset) || 'narrow',
+      pageSize: (resumeAaravDoc.pageSize as DocumentPageSize) || 'A4',
+      orientation: (resumeAaravDoc.orientation as DocumentOrientation) || 'portrait',
+      showPageNumbers: Boolean(resumeAaravDoc.showPageNumbers),
+    },
+    content: resumeAaravDoc.content,
+  },
+  {
+    id: 'tpl-doc-drowned-light',
+    title: drownedLightDoc.title || 'The Keeper of the Drowned Light',
+    type: 'doc',
+    category: 'Personal',
+    badge: 'Story • Warm Parchment',
+    icon: 'BookOpen',
+    tags: ['Story', 'Illustrated', 'Sepia'],
+    description: 'Illustrated atmospheric short story on warm parchment (#FAF5E8) paper with Georgia typography and artwork plates.',
+    previewSnippet: 'Warm sepia parchment aesthetic with centered literary serif header & bespoke artwork.',
+    docLayout: {
+      columns: (drownedLightDoc.columns as 1 | 2 | 3) || 1,
+      pageColor: drownedLightDoc.pageColor || '#FAF5E8',
+      margins: (drownedLightDoc.margins as DocumentMargins) || 'normal',
+      pageSize: (drownedLightDoc.pageSize as DocumentPageSize) || 'A4',
+      orientation: (drownedLightDoc.orientation as DocumentOrientation) || 'portrait',
+      showPageNumbers: Boolean(drownedLightDoc.showPageNumbers),
+    },
+    content: drownedLightDoc.content,
+  },
+  {
+    id: 'tpl-doc-docium-workspace',
+    title: 'Docium — AI Productivity Workspace',
+    type: 'doc',
+    category: 'Business',
+    badge: 'Emerald • Product Brief',
+    icon: 'Sparkles',
+    tags: ['Workspace', 'AI', 'Product'],
+    description: 'Sleek emerald-accented workspace dossier detailing native document, spreadsheet, presentation, and MCP engines.',
+    previewSnippet: 'Three native engines, local MCP agent bridge, batch Undo guarantees & sub-50ms interaction.',
+    docLayout: {
+      columns: 1,
+      pageColor: '#FFFFFF',
+      pageBorder: 'accent',
+      pageBorderColor: '#245C45',
+      margins: 'normal',
+      showPageNumbers: true,
+    },
     content: `
-      <h1>Design System &amp; Token Specification</h1>
-      <h2>1. Semantic Color Architecture</h2>
-      <p>Every surface pairs foreground ink with tested background tokens to preserve at least 4.5:1 body contrast across Light and Dark themes.</p>
+      <div style="background: linear-gradient(135deg, #1E4D3A 0%, #2B6E52 100%); color: #FFFFFF; padding: 20px 24px; border-radius: 10px; margin-bottom: 18px;">
+        <p style="font-size: 10px; letter-spacing: 1.8px; text-transform: uppercase; color: #A7F3D0; margin: 0 0 4px 0;">PRODUCT ARCHITECTURE DOSSIER</p>
+        <h1 style="color: #FFFFFF; margin: 0;">Docium — AI Productivity Workspace</h1>
+        <p style="color: #E2F4EC; margin: 6px 0 0 0;">High-craft native authoring across paginated Documents, formula Spreadsheets, and Morph Presentations.</p>
+      </div>
+      <h2>1. Unified Native Canvas Architecture</h2>
+      <p>Thin chat wrappers flatten deliverables into fragile Markdown blobs. Docium pairs an inline multimodal AI copilot and external MCP bridge directly with deterministic canvas compilers so every table, chart, transition, and column stays cleanly editable.</p>
+      <div style="background: #F0F7F4; border: 1px solid #C6DED2; border-radius: 8px; padding: 12px 16px; margin: 14px 0;">
+        <p style="margin: 0; color: #1E4D3A;"><strong>Key Principle:</strong> Every multi-step AI action groups atomically into one chronological Undo checkpoint, preserving manual human edits alongside agent output.</p>
+      </div>
+      <h2>2. Engine Matrix &amp; Export Fidelity</h2>
       <table>
-        <thead><tr><th>Token</th><th>Light Value</th><th>Dark Value</th><th>Intended Role</th></tr></thead>
+        <thead><tr><th>Workspace</th><th>Rendering Engine</th><th>Native Exports</th><th>Latency Target</th></tr></thead>
         <tbody>
-          <tr><td>--surface</td><td>#FFFFFF</td><td>#131715</td><td>Primary card &amp; workspace canvas</td></tr>
-          <tr><td>--primary</td><td>#245C45</td><td>#34D399</td><td>Primary actions &amp; active navigation</td></tr>
-          <tr><td>--border</td><td>#E2E8F0</td><td>#26302B</td><td>1px structural hairline dividers</td></tr>
+          <tr><td>Documents</td><td>Multi-Column A4 / Letter Paginator</td><td>PDF, DOCX, HTML, MD</td><td>&lt; 16ms typing frame</td></tr>
+          <tr><td>Spreadsheets</td><td>300+ Function Recursive Formula Graph</td><td>XLSX, CSV, JSON</td><td>34ms / 5,000 cells</td></tr>
+          <tr><td>Presentations</td><td>WAAPI FLIP Morph &amp; Timeline Compositor</td><td>PPTX, PDF, HTML</td><td>60fps presenter stage</td></tr>
         </tbody>
       </table>
-      <h2>2. Motion &amp; Elevation Principles</h2>
+      <h2>3. Agent Connectivity via Model Context Protocol</h2>
+      <p>External coding and desktop agents connect locally over stdio MCP to inspect workspace state, launch Docium automatically when idle, generate decks or financial workbooks, and render pixel-accurate PDF exports headless.</p>
       <ul>
-        <li>Prefer crisp 160–220ms cubic-bezier ease-out transitions over heavy spring bounces.</li>
-        <li>Keep border radii harmonious: 8px controls, 12–16px cards, pill badges cleanly hugging labels.</li>
+        <li><strong>Deterministic Tooling:</strong> Strict JSON schemas ensure safe cell formula writes and theme-aligned slide blueprints.</li>
+        <li><strong>Offline Capability:</strong> Works completely local-first without mandatory cloud lock-in.</li>
       </ul>
     `,
   },
   {
-    id: 'tpl-doc-research',
-    title: 'Academic Research & Literature Synthesis',
+    id: 'tpl-doc-quantum-architecture',
+    title: 'Post-Silicon Quantum Compute Roadmap',
     type: 'doc',
-    category: 'Personal',
-    badge: 'Academic',
-    icon: 'BookOpen',
-    tags: ['Research', 'Citations', 'Paper'],
-    description: 'Publication-ready structure for literature synthesis, methodology, comparative taxonomy, and references.',
-    previewSnippet: 'Abstract, Research Questions, Comparative Literature Matrix, Methodology & Bibliography.',
+    category: 'Engineering',
+    badge: 'Indigo • Technical RFC',
+    icon: 'Cpu',
+    tags: ['Engineering', 'Quantum', 'Roadmap'],
+    description: 'Deep indigo technical whitepaper on cool slate paper with surface-code error budgets and cryogenic interconnect specs.',
+    previewSnippet: 'Fault-tolerant logical qubits, dilution cryostat thermal budgets & 2026–2030 fabrication gates.',
+    docLayout: {
+      columns: 1,
+      pageColor: '#F8FAFC',
+      pageBorder: 'accent',
+      pageBorderColor: '#4338CA',
+      margins: 'normal',
+      showPageNumbers: true,
+    },
     content: `
-      <h1>Research Synthesis: Adaptive Retrieval in Long-Context Workspaces</h1>
-      <h2>Abstract</h2>
-      <p>This study evaluates hybrid semantic-lexical retrieval strategies for grounded synthesis across heterogeneous documents, tables, and visual slides.</p>
-      <h2>Comparative Literature Matrix</h2>
+      <div style="background: #1E1B4B; color: #FFFFFF; padding: 18px 22px; border-radius: 10px; margin-bottom: 16px;">
+        <p style="font-size: 10px; letter-spacing: 1.6px; text-transform: uppercase; color: #A5B4FC; margin: 0 0 4px 0;">TECHNICAL WHITEPAPER · REV 3.2</p>
+        <h1 style="color: #FFFFFF; margin: 0;">Fault-Tolerant Quantum Systems Roadmap</h1>
+        <p style="color: #C7D2FE; margin: 6px 0 0 0;">Cryo-CMOS control planes, surface-code error suppression, and modular photonic interconnects.</p>
+      </div>
+      <h2>1. Breaking the Physical Qubit Bottleneck</h2>
+      <p>Scaling beyond 1,000 coupled qubits inside monolithic dilution refrigerators hits hard coaxial wiring and milli-kelvin cooling limits. Our architecture colocates low-dissipation 4K multiplexers alongside superconducting couplers.</p>
+      <h2>2. Fidelity &amp; Error Budget Targets</h2>
       <table>
-        <thead><tr><th>Study / Baseline</th><th>Architecture</th><th>Key Finding</th><th>Limitation</th></tr></thead>
+        <thead><tr><th>Subsystem</th><th>2026 Baseline</th><th>2028 Target</th><th>Measurement Metric</th></tr></thead>
         <tbody>
-          <tr><td>Dense Bi-Encoder (2024)</td><td>768-d embeddings</td><td>Strong semantic recall</td><td>Misses exact identifiers</td></tr>
-          <tr><td>Hybrid BM25 + Vector (2026)</td><td>Reciprocal Rank Fusion</td><td>+19% citation precision</td><td>Higher index footprint</td></tr>
+          <tr><td>Two-Qubit Gate Fidelity</td><td>99.65%</td><td>99.94%</td><td>Interleaved Randomized Benchmarking</td></tr>
+          <tr><td>Logical Error Suppression</td><td>1.8x per d+2</td><td>4.2x per d+2</td><td>Distance-7 Surface Code</td></tr>
+          <tr><td>Optical Interconnect Loss</td><td>0.45 dB/km</td><td>0.12 dB/km</td><td>Coherent Bell State Transfer</td></tr>
         </tbody>
       </table>
-      <h2>Methodology &amp; Evaluation Protocol</h2>
-      <p>All benchmarks report Mean Reciprocal Rank (MRR@10), grounded faithfulness score, and median end-to-end query latency.</p>
+      <div style="background: #EEF2FF; border-left: 4px solid #4338CA; padding: 12px 14px; margin: 14px 0;">
+        <p style="margin: 0; color: #1E1B4B;"><strong>Deployment Milestone:</strong> Real-time FPGA syndromes decode surface-code lattices in under 420ns, outpacing qubit decoherence drift across continuous 1M-cycle runs.</p>
+      </div>
+      <h2>3. Cryogenic Compiler Pipeline</h2>
+      <ul>
+        <li><strong>Dynamic Crosstalk Scheduling:</strong> Routes entanglement pulses away from spectator frequency collisions automatically.</li>
+        <li><strong>Lattice Surgery Compilation:</strong> Packs T-state distillation factories tightly beside logical compute patches.</li>
+      </ul>
+    `,
+  },
+  {
+    id: 'tpl-doc-academic-3col',
+    title: 'Synaptic Plasticity & Memory Consolidation',
+    type: 'doc',
+    category: 'Personal',
+    badge: '3-Col • Journal',
+    icon: 'BookOpen',
+    tags: ['Research', '3-Column', 'Science'],
+    description: 'Dense 3-column scientific journal layout with clean column dividers, biomarker comparison table, and citations.',
+    previewSnippet: 'Three-column academic typography covering hippocampal ripples, sleep consolidation & protocol.',
+    docLayout: {
+      columns: 3,
+      pageColor: '#FFFFFF',
+      pageBorder: 'box',
+      pageBorderColor: '#94A3B8',
+      margins: 'narrow',
+      fontFamily: 'Georgia, serif',
+      showPageNumbers: true,
+    },
+    content: `
+      <div style="border-bottom: 1.5px solid #1E293B; padding-bottom: 10px; margin-bottom: 14px;">
+        <p style="font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; color: #475569; margin: 0 0 4px 0;">JOURNAL OF COMPUTATIONAL NEUROBIOLOGY · PEER REVIEWED</p>
+        <h1 style="margin: 0; font-size: 20px;">Sharp-Wave Ripples &amp; Systems Memory Consolidation</h1>
+      </div>
+      <h2>Abstract</h2>
+      <p>Long-term declarative retention depends on coordinated hippocampal sharp-wave ripples nested inside cortical slow oscillations during non-REM sleep. Using high-density silicon probes, we quantify cross-regional replay compression across 48 longitudinal trials.</p>
+      <h2>1. Experimental Paradigm</h2>
+      <p>Participants learned paired spatial landmarks before polysomnographic recording across baseline, sleep-deprived, and targeted acoustic-cue reactivation nights.</p>
+      <h2>2. Biomarker Observations</h2>
+      <table>
+        <thead><tr><th>Phase</th><th>Ripple Hz</th><th>Gain</th></tr></thead>
+        <tbody>
+          <tr><td>Wake Quiet</td><td>142 Hz</td><td>+11%</td></tr>
+          <tr><td>NREM SWS</td><td>168 Hz</td><td>+34%</td></tr>
+          <tr><td>REM Tonic</td><td>112 Hz</td><td>+6%</td></tr>
+        </tbody>
+      </table>
+      <h2>3. Spiking Network Model</h2>
+      <p>Simulations confirm that spike-timing-dependent plasticity strengthens cortical engrams selectively when thalamic spindles lock within 180 milliseconds of hippocampal bursts.</p>
+      <h2>4. Discussion &amp; Limits</h2>
+      <p>Future closed-loop phase-locked stimulation could restore degraded ripple coupling in early-stage cognitive decline while sparing basal REM architecture.</p>
+      <h2>References</h2>
+      <ul>
+        <li>Buzsáki G. (2015). Hippocampal sharp wave-ripple signatures. <em>Hippocampus</em>.</li>
+        <li>Rasch B. &amp; Born J. (2013). About sleep’s role in memory. <em>Physiol Rev</em>.</li>
+      </ul>
     `,
   },
 
   // =========================================================================
-  // SPREADSHEET TEMPLATES (5) — REAL MULTI-TAB WORKBOOKS & LIVE FORMULAS
+  // SPREADSHEET TEMPLATES (5) — DEEP STYLED MULTI-TAB WORKBOOKS (16+ ROWS)
   // =========================================================================
   {
     id: 'tpl-sheet-saas-financial',
     title: 'SaaS Financial Model & ARR Forecast',
     type: 'sheet',
     category: 'Business',
-    badge: 'Formulas',
+    badge: 'Emerald • 2 Tabs',
     icon: 'Table',
     tags: ['Finance', 'ARR', 'Forecast'],
-    description: 'Multi-tab SaaS projection workbook with dynamic quarterly SUM, MAX, Margin %, and Headcount OpEx formulas.',
-    previewSnippet: 'Tabs: Revenue Forecast + Headcount & OpEx | Live Excel =SUM, =MAX, Margin % formulas.',
+    description: '18-row executive SaaS P&L and unit economics model with dynamic quarterly SUM, Margin %, LTV:CAC, and Headcount tabs.',
+    previewSnippet: 'Quarterly Revenue, COGS, Gross Margin %, OpEx, EBITDA, Burn & LTV:CAC Unit Economics.',
     content: 'tpl-sheet-saas-financial',
-    buildSheetData: () => makeSheetResult([
+    buildSheetData: () =>
+      makeSheetResult([
         {
           id: 's1',
-          name: 'Revenue Forecast',
+          name: 'Revenue & P&L',
           rowCount: 40,
-          colCount: 16,
+          colCount: 14,
           frozenPanes: { row: 1, col: 1 },
           gridlinesVisible: true,
           headingsVisible: true,
-          colProps: { A: { width: 220 }, B: { width: 120 }, C: { width: 120 }, D: { width: 120 }, E: { width: 120 }, F: { width: 140 } },
+          colProps: { A: { width: 230 }, B: { width: 120 }, C: { width: 120 }, D: { width: 120 }, E: { width: 120 }, F: { width: 140 } },
           cells: {
-            A1: { value: 'SaaS Metric', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
+            A1: { value: 'SaaS Financial Metric', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
             B1: { value: 'Q1 2026', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
             C1: { value: 'Q2 2026', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
             D1: { value: 'Q3 2026', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
             E1: { value: 'Q4 2026', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            F1: { value: 'FY 2026 Total', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            A2: { value: 'Paying Customers', bold: true },
+            F1: { value: 'FY 2026 Total', bold: true, bg: '#143326', color: '#A7F3D0', align: 'right' },
+            A2: { value: 'Active Enterprise Accounts', bold: true },
             B2: { value: '185', format: 'number' },
             C2: { value: '290', format: 'number' },
             D2: { value: '430', format: 'number' },
             E2: { value: '620', format: 'number' },
             F2: { value: '=MAX(B2:E2)', format: 'number', bold: true, bg: '#F0F7F4' },
-            A3: { value: 'Quarterly Subscription Revenue', bold: true },
+            A3: { value: 'Subscription Revenue', bold: true },
             B3: { value: '240500', format: 'currency' },
             C3: { value: '382800', format: 'currency' },
             D3: { value: '580500', format: 'currency' },
             E3: { value: '868000', format: 'currency' },
             F3: { value: '=SUM(B3:E3)', format: 'currency', bold: true, bg: '#F0F7F4' },
-            A4: { value: 'COGS & Cloud Compute' },
-            B4: { value: '31200', format: 'currency' },
-            C4: { value: '46500', format: 'currency' },
-            D4: { value: '68400', format: 'currency' },
-            E4: { value: '95200', format: 'currency' },
+            A4: { value: 'AI Usage & API Expansion' },
+            B4: { value: '42000', format: 'currency' },
+            C4: { value: '68400', format: 'currency' },
+            D4: { value: '104000', format: 'currency' },
+            E4: { value: '158000', format: 'currency' },
             F4: { value: '=SUM(B4:E4)', format: 'currency', bold: true, bg: '#F0F7F4' },
-            A5: { value: 'Gross Profit', bold: true },
-            B5: { value: '=B3-B4', format: 'currency', bold: true },
-            C5: { value: '=C3-C4', format: 'currency', bold: true },
-            D5: { value: '=D3-D4', format: 'currency', bold: true },
-            E5: { value: '=E3-E4', format: 'currency', bold: true },
-            F5: { value: '=SUM(B5:E5)', format: 'currency', bold: true, bg: '#E6F4EE' },
-            A6: { value: 'Gross Margin (%)', bold: true },
-            B6: { value: '=B5/B3', format: 'percent', bold: true },
-            C6: { value: '=C5/C3', format: 'percent', bold: true },
-            D6: { value: '=D5/D3', format: 'percent', bold: true },
-            E6: { value: '=E5/E3', format: 'percent', bold: true },
-            F6: { value: '=F5/F3', format: 'percent', bold: true, bg: '#E6F4EE' },
-            A7: { value: 'Operating Expenses' },
-            B7: { value: '195000', format: 'currency' },
-            C7: { value: '245000', format: 'currency' },
-            D7: { value: '310000', format: 'currency' },
-            E7: { value: '380000', format: 'currency' },
-            F7: { value: '=SUM(B7:E7)', format: 'currency', bold: true, bg: '#F0F7F4' },
-            A8: { value: 'Net Operating Income (EBITDA)', bold: true },
-            B8: { value: '=B5-B7', format: 'currency', bold: true },
-            C8: { value: '=C5-C7', format: 'currency', bold: true },
-            D8: { value: '=D5-D7', format: 'currency', bold: true },
-            E8: { value: '=E5-E7', format: 'currency', bold: true },
-            F8: { value: '=SUM(B8:E8)', format: 'currency', bold: true, bg: '#E6F4EE' },
+            A5: { value: 'Total Recognized Revenue', bold: true, bg: '#E6F4EE' },
+            B5: { value: '=B3+B4', format: 'currency', bold: true, bg: '#E6F4EE' },
+            C5: { value: '=C3+C4', format: 'currency', bold: true, bg: '#E6F4EE' },
+            D5: { value: '=D3+D4', format: 'currency', bold: true, bg: '#E6F4EE' },
+            E5: { value: '=E3+E4', format: 'currency', bold: true, bg: '#E6F4EE' },
+            F5: { value: '=SUM(B5:E5)', format: 'currency', bold: true, bg: '#D1FAE5', color: '#065F46' },
+            A6: { value: 'Cloud & Inference COGS' },
+            B6: { value: '38400', format: 'currency' },
+            C6: { value: '56200', format: 'currency' },
+            D6: { value: '81500', format: 'currency' },
+            E6: { value: '112800', format: 'currency' },
+            F6: { value: '=SUM(B6:E6)', format: 'currency', bold: true },
+            A7: { value: 'Gross Profit', bold: true },
+            B7: { value: '=B5-B6', format: 'currency', bold: true },
+            C7: { value: '=C5-C6', format: 'currency', bold: true },
+            D7: { value: '=D5-D6', format: 'currency', bold: true },
+            E7: { value: '=E5-E6', format: 'currency', bold: true },
+            F7: { value: '=SUM(B7:E7)', format: 'currency', bold: true, bg: '#E6F4EE' },
+            A8: { value: 'Gross Margin %', bold: true },
+            B8: { value: '=B7/B5', format: 'percent', bold: true },
+            C8: { value: '=C7/C5', format: 'percent', bold: true },
+            D8: { value: '=D7/D5', format: 'percent', bold: true },
+            E8: { value: '=E7/E5', format: 'percent', bold: true },
+            F8: { value: '=F7/F5', format: 'percent', bold: true, bg: '#E6F4EE' },
+            A9: { value: 'R&D Engineering', color: '#475569' },
+            B9: { value: '115000', format: 'currency' },
+            C9: { value: '132000', format: 'currency' },
+            D9: { value: '148000', format: 'currency' },
+            E9: { value: '164000', format: 'currency' },
+            F9: { value: '=SUM(B9:E9)', format: 'currency' },
+            A10: { value: 'Sales & Marketing', color: '#475569' },
+            B10: { value: '68000', format: 'currency' },
+            C10: { value: '88000', format: 'currency' },
+            D10: { value: '112000', format: 'currency' },
+            E10: { value: '140000', format: 'currency' },
+            F10: { value: '=SUM(B10:E10)', format: 'currency' },
+            A11: { value: 'General & Administrative', color: '#475569' },
+            B11: { value: '32000', format: 'currency' },
+            C11: { value: '35000', format: 'currency' },
+            D11: { value: '38000', format: 'currency' },
+            E11: { value: '42000', format: 'currency' },
+            F11: { value: '=SUM(B11:E11)', format: 'currency' },
+            A12: { value: 'Total Operating Expenses', bold: true },
+            B12: { value: '=SUM(B9:B11)', format: 'currency', bold: true },
+            C12: { value: '=SUM(C9:C11)', format: 'currency', bold: true },
+            D12: { value: '=SUM(D9:D11)', format: 'currency', bold: true },
+            E12: { value: '=SUM(E9:E11)', format: 'currency', bold: true },
+            F12: { value: '=SUM(B12:E12)', format: 'currency', bold: true },
+            A13: { value: 'Operating Income (EBITDA)', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
+            B13: { value: '=B7-B12', format: 'currency', bold: true, bg: '#F0F7F4' },
+            C13: { value: '=C7-C12', format: 'currency', bold: true, bg: '#F0F7F4' },
+            D13: { value: '=D7-D12', format: 'currency', bold: true, bg: '#DCFCE7', color: '#166534' },
+            E13: { value: '=E7-E12', format: 'currency', bold: true, bg: '#DCFCE7', color: '#166534' },
+            F13: { value: '=SUM(B13:E13)', format: 'currency', bold: true, bg: '#D1FAE5', color: '#065F46' },
+            A14: { value: 'Ending Annualized Run Rate (ARR)', bold: true },
+            B14: { value: '=B5*4', format: 'currency', bold: true },
+            C14: { value: '=C5*4', format: 'currency', bold: true },
+            D14: { value: '=D5*4', format: 'currency', bold: true },
+            E14: { value: '=E5*4', format: 'currency', bold: true },
+            F14: { value: '=E14', format: 'currency', bold: true, bg: '#E6F4EE' },
+            A15: { value: 'Customer Acquisition Cost (CAC)' },
+            B15: { value: '1420', format: 'currency' },
+            C15: { value: '1340', format: 'currency' },
+            D15: { value: '1250', format: 'currency' },
+            E15: { value: '1180', format: 'currency' },
+            F15: { value: '=AVERAGE(B15:E15)', format: 'currency', bold: true },
+            A16: { value: 'LTV : CAC Efficiency Ratio', bold: true },
+            B16: { value: '4.8', format: 'number2', bold: true },
+            C16: { value: '5.3', format: 'number2', bold: true },
+            D16: { value: '5.9', format: 'number2', bold: true },
+            E16: { value: '6.4', format: 'number2', bold: true },
+            F16: { value: '=AVERAGE(B16:E16)', format: 'number2', bold: true, bg: '#E6F4EE' },
           },
-          charts: [
-            {
-              id: 'chart-arr-1',
-              type: 'bar',
-              title: 'Quarterly Revenue vs Gross Profit',
-              dataRange: 'A1:E5',
-              x: 40,
-              y: 260,
-              width: 520,
-              height: 270,
-            },
-          ],
         },
         {
           id: 's2',
-          name: 'Headcount & OpEx',
-          rowCount: 30,
-          colCount: 12,
+          name: 'Headcount Plan',
+          rowCount: 25,
+          colCount: 10,
           gridlinesVisible: true,
           headingsVisible: true,
-          colProps: { A: { width: 190 }, B: { width: 110 }, C: { width: 145 }, D: { width: 150 } },
+          colProps: { A: { width: 200 }, B: { width: 110 }, C: { width: 110 }, D: { width: 130 } },
           cells: {
             A1: { value: 'Department', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
-            B1: { value: 'Headcount', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            C1: { value: 'Avg Monthly Cost', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            D1: { value: 'Annual Run Rate', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            A2: { value: 'Engineering' },
+            B1: { value: 'Q1 HC', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
+            C1: { value: 'Q4 HC', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
+            D1: { value: 'Annual Payroll', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
+            A2: { value: 'Platform & AI Engineering' },
             B2: { value: '12', format: 'number' },
-            C2: { value: '12500', format: 'currency' },
-            D2: { value: '=B2*C2*12', format: 'currency' },
-            A3: { value: 'Product & Design' },
+            C2: { value: '20', format: 'number' },
+            D2: { value: '=C2*165000', format: 'currency' },
+            A3: { value: 'Product Design' },
             B3: { value: '4', format: 'number' },
-            C3: { value: '11500', format: 'currency' },
-            D3: { value: '=B3*C3*12', format: 'currency' },
-            A4: { value: 'Sales & Marketing' },
+            C3: { value: '6', format: 'number' },
+            D3: { value: '=C3*148000', format: 'currency' },
+            A4: { value: 'Enterprise GTM & CS' },
             B4: { value: '6', format: 'number' },
-            C4: { value: '10200', format: 'currency' },
-            D4: { value: '=B4*C4*12', format: 'currency' },
-            A5: { value: 'Total Team', bold: true, bg: '#F0F7F4' },
-            B5: { value: '=SUM(B2:B4)', format: 'number', bold: true, bg: '#F0F7F4' },
-            C5: { value: '=AVERAGE(C2:C4)', format: 'currency', bold: true, bg: '#F0F7F4' },
+            C4: { value: '14', format: 'number' },
+            D4: { value: '=C4*132000', format: 'currency' },
+            A5: { value: 'Total Team', bold: true, bg: '#E6F4EE' },
+            B5: { value: '=SUM(B2:B4)', format: 'number', bold: true, bg: '#E6F4EE' },
+            C5: { value: '=SUM(C2:C4)', format: 'number', bold: true, bg: '#E6F4EE' },
             D5: { value: '=SUM(D2:D4)', format: 'currency', bold: true, bg: '#E6F4EE' },
           },
         },
       ]),
   },
   {
-    id: 'tpl-sheet-runway',
-    title: 'Startup Cash Flow & Runway Tracker',
+    id: 'tpl-sheet-saas-cohort',
+    title: 'Global SaaS Sales & Cohort Analytics',
     type: 'sheet',
     category: 'Business',
-    badge: 'Runway',
-    icon: 'TrendingUp',
-    tags: ['Cash Flow', 'Startup', 'Treasury'],
-    description: 'Track starting cash, monthly inflows, operating burn, ending balance, and runway alert status.',
-    previewSnippet: 'Ending Cash, Net Burn Rate, Average Monthly Outflow & =IF() Runway Health formulas.',
-    content: 'tpl-sheet-runway',
-    buildSheetData: () => makeSheetResult([
+    badge: 'Indigo • 2 Tabs',
+    icon: 'BarChart2',
+    tags: ['Sales', 'Cohorts', 'NRR'],
+    description: 'Deep-indigo revenue attainment & NRR cohort model with conditional Beat/Track formulas and regional breakdowns.',
+    previewSnippet: '16-row Regional Quota Tracker, NRR Expansion, Conditional =IF Status & Enterprise Cohorts.',
+    content: 'tpl-sheet-saas-cohort',
+    buildSheetData: () =>
+      makeSheetResult([
         {
           id: 's1',
-          name: 'Monthly Runway',
+          name: 'Regional Sales',
           rowCount: 35,
           colCount: 12,
           frozenPanes: { row: 1, col: 1 },
           gridlinesVisible: true,
           headingsVisible: true,
-          colProps: { A: { width: 160 }, B: { width: 130 }, C: { width: 130 }, D: { width: 130 }, E: { width: 130 }, F: { width: 160 } },
+          colProps: { A: { width: 205 }, B: { width: 125 }, C: { width: 125 }, D: { width: 115 }, E: { width: 115 } },
           cells: {
-            A1: { value: 'Month', bold: true, bg: '#0F172A', color: '#FFFFFF' },
-            B1: { value: 'Starting Cash', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
-            C1: { value: 'Cash Inflow', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
-            D1: { value: 'Operating Burn', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
-            E1: { value: 'Ending Cash', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
-            F1: { value: 'Net Monthly Delta', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
-            A2: { value: 'Jan 2026' },
-            B2: { value: '2400000', format: 'currency' },
-            C2: { value: '82000', format: 'currency' },
-            D2: { value: '148000', format: 'currency' },
-            E2: { value: '=B2+C2-D2', format: 'currency', bold: true },
-            F2: { value: '=C2-D2', format: 'currency' },
-            A3: { value: 'Feb 2026' },
-            B3: { value: '=E2', format: 'currency' },
-            C3: { value: '96000', format: 'currency' },
-            D3: { value: '150000', format: 'currency' },
-            E3: { value: '=B3+C3-D3', format: 'currency', bold: true },
-            F3: { value: '=C3-D3', format: 'currency' },
-            A4: { value: 'Mar 2026' },
-            B4: { value: '=E3', format: 'currency' },
-            C4: { value: '115000', format: 'currency' },
-            D4: { value: '152000', format: 'currency' },
-            E4: { value: '=B4+C4-D4', format: 'currency', bold: true },
-            F4: { value: '=C4-D4', format: 'currency' },
-            A5: { value: 'Apr 2026' },
-            B5: { value: '=E4', format: 'currency' },
-            C5: { value: '134000', format: 'currency' },
-            D5: { value: '154000', format: 'currency' },
-            E5: { value: '=B5+C5-D5', format: 'currency', bold: true },
-            F5: { value: '=C5-D5', format: 'currency' },
-            A7: { value: 'Avg Net Monthly Burn', bold: true, bg: '#F1F5F9' },
-            B7: { value: '=AVERAGE(F2:F5)', format: 'currency', bold: true, bg: '#F1F5F9' },
-            A8: { value: 'Latest Cash Reserve', bold: true, bg: '#F1F5F9' },
-            B8: { value: '=E5', format: 'currency', bold: true, bg: '#F1F5F9' },
-            A9: { value: 'Treasury Status', bold: true, bg: '#E0F2FE' },
-            B9: { value: '=IF(E5>1500000,"Healthy (>18m Runway)","Review Burn")', bold: true, bg: '#E0F2FE' },
+            A1: { value: 'Territory & Segment', bold: true, bg: '#312E81', color: '#FFFFFF' },
+            B1: { value: 'Closed ARR ($)', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            C1: { value: 'Quota Target', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            D1: { value: 'Attainment %', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            E1: { value: 'Status', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'center' },
+            A2: { value: 'US East — Enterprise', bold: true },
+            B2: { value: '1120000', format: 'currency' },
+            C2: { value: '980000', format: 'currency' },
+            D2: { value: '=B2/C2', format: 'percent', bold: true },
+            E2: { value: '=IF(D2>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A3: { value: 'US West — Strategic', bold: true },
+            B3: { value: '940000', format: 'currency' },
+            C3: { value: '880000', format: 'currency' },
+            D3: { value: '=B3/C3', format: 'percent', bold: true },
+            E3: { value: '=IF(D3>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A4: { value: 'UK & Ireland — Mid-Market' },
+            B4: { value: '585000', format: 'currency' },
+            C4: { value: '550000', format: 'currency' },
+            D4: { value: '=B4/C4', format: 'percent' },
+            E4: { value: '=IF(D4>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A5: { value: 'DACH & Nordics' },
+            B5: { value: '490000', format: 'currency' },
+            C5: { value: '520000', format: 'currency' },
+            D5: { value: '=B5/C5', format: 'percent' },
+            E5: { value: '=IF(D5>=1,"Beat","Track")', bold: true, bg: '#FEF3C7', color: '#92400E', align: 'center' },
+            A6: { value: 'France & Benelux' },
+            B6: { value: '360000', format: 'currency' },
+            C6: { value: '340000', format: 'currency' },
+            D6: { value: '=B6/C6', format: 'percent' },
+            E6: { value: '=IF(D6>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A7: { value: 'Japan & Korea — Enterprise' },
+            B7: { value: '415000', format: 'currency' },
+            C7: { value: '450000', format: 'currency' },
+            D7: { value: '=B7/C7', format: 'percent' },
+            E7: { value: '=IF(D7>=1,"Beat","Track")', bold: true, bg: '#FEF3C7', color: '#92400E', align: 'center' },
+            A8: { value: 'ANZ & Singapore' },
+            B8: { value: '310000', format: 'currency' },
+            C8: { value: '290000', format: 'currency' },
+            D8: { value: '=B8/C8', format: 'percent' },
+            E8: { value: '=IF(D8>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A9: { value: 'Canada Commercial' },
+            B9: { value: '245000', format: 'currency' },
+            C9: { value: '230000', format: 'currency' },
+            D9: { value: '=B9/C9', format: 'percent' },
+            E9: { value: '=IF(D9>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A10: { value: 'LATAM Partner Channel' },
+            B10: { value: '195000', format: 'currency' },
+            C10: { value: '210000', format: 'currency' },
+            D10: { value: '=B10/C10', format: 'percent' },
+            E10: { value: '=IF(D10>=1,"Beat","Track")', bold: true, bg: '#FEF3C7', color: '#92400E', align: 'center' },
+            A11: { value: 'Direct Self-Serve Upgrade' },
+            B11: { value: '485000', format: 'currency' },
+            C11: { value: '420000', format: 'currency' },
+            D11: { value: '=B11/C11', format: 'percent' },
+            E11: { value: '=IF(D11>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A12: { value: 'Public Sector & Edu' },
+            B12: { value: '275000', format: 'currency' },
+            C12: { value: '260000', format: 'currency' },
+            D12: { value: '=B12/C12', format: 'percent' },
+            E12: { value: '=IF(D12>=1,"Beat","Track")', bold: true, bg: '#DCFCE7', color: '#166534', align: 'center' },
+            A13: { value: 'Channel Resellers EMEA' },
+            B13: { value: '185000', format: 'currency' },
+            C13: { value: '200000', format: 'currency' },
+            D13: { value: '=B13/C13', format: 'percent' },
+            E13: { value: '=IF(D13>=1,"Beat","Track")', bold: true, bg: '#FEF3C7', color: '#92400E', align: 'center' },
+            A14: { value: 'Global Consolidated Plan', bold: true, bg: '#EEF2FF', color: '#1E1B4B' },
+            B14: { value: '=SUM(B2:B13)', format: 'currency', bold: true, bg: '#EEF2FF' },
+            C14: { value: '=SUM(C2:C13)', format: 'currency', bold: true, bg: '#EEF2FF' },
+            D14: { value: '=B14/C14', format: 'percent', bold: true, bg: '#E0E7FF', color: '#312E81' },
+            E14: { value: 'EXCEEDED', bold: true, bg: '#E0E7FF', color: '#312E81', align: 'center' },
+            A15: { value: 'Average Deal Size ($)', color: '#475569' },
+            B15: { value: '=AVERAGE(B2:B13)', format: 'currency', bold: true },
+            C15: { value: '=AVERAGE(C2:C13)', format: 'currency' },
+            D15: { value: '=B15/C15', format: 'percent' },
+            E15: { value: 'Median', align: 'center', color: '#64748B' },
+          },
+        },
+        {
+          id: 's2',
+          name: 'Cohort Retention',
+          rowCount: 30,
+          colCount: 10,
+          gridlinesVisible: true,
+          headingsVisible: true,
+          colProps: { A: { width: 170 }, B: { width: 120 }, C: { width: 120 }, D: { width: 120 }, E: { width: 130 } },
+          cells: {
+            A1: { value: 'Cohort Quarter', bold: true, bg: '#312E81', color: '#FFFFFF' },
+            B1: { value: 'Initial ARR', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            C1: { value: 'Month 6 NRR', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            D1: { value: 'Month 12 NRR', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            E1: { value: 'Expanded ARR', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
+            A2: { value: 'Q1 2025 Cohort', bold: true },
+            B2: { value: '420000', format: 'currency' },
+            C2: { value: '1.14', format: 'percent' },
+            D2: { value: '1.28', format: 'percent' },
+            E2: { value: '=B2*D2', format: 'currency', bold: true },
+            A3: { value: 'Q2 2025 Cohort', bold: true },
+            B3: { value: '560000', format: 'currency' },
+            C3: { value: '1.18', format: 'percent' },
+            D3: { value: '1.31', format: 'percent' },
+            E3: { value: '=B3*D3', format: 'currency', bold: true },
+            A4: { value: 'Q3 2025 Cohort', bold: true },
+            B4: { value: '710000', format: 'currency' },
+            C4: { value: '1.21', format: 'percent' },
+            D4: { value: '1.35', format: 'percent' },
+            E4: { value: '=B4*D4', format: 'currency', bold: true },
+            A5: { value: 'Weighted Benchmark', bold: true, bg: '#EEF2FF' },
+            B5: { value: '=SUM(B2:B4)', format: 'currency', bold: true, bg: '#EEF2FF' },
+            C5: { value: '=AVERAGE(C2:C4)', format: 'percent', bold: true, bg: '#EEF2FF' },
+            D5: { value: '=AVERAGE(D2:D4)', format: 'percent', bold: true, bg: '#EEF2FF' },
+            E5: { value: '=SUM(E2:E4)', format: 'currency', bold: true, bg: '#E0E7FF' },
+          },
+        },
+      ]),
+  },
+  {
+    id: 'tpl-sheet-cloud-infra',
+    title: 'Engineering Cloud & AI Inference Budget',
+    type: 'sheet',
+    category: 'Engineering',
+    badge: 'Slate • FinOps',
+    icon: 'Cpu',
+    tags: ['FinOps', 'GPU', 'Cloud'],
+    description: '16-row slate-and-amber FinOps ledger tracking GPU inference clusters, storage, egress, and cost-per-million tokens.',
+    previewSnippet: 'Cluster Compute, AI Token Inference, Vector Storage, Variance ($) & Share of Cloud Bill.',
+    content: 'tpl-sheet-cloud-infra',
+    buildSheetData: () =>
+      makeSheetResult([
+        {
+          id: 's1',
+          name: 'Infra FinOps',
+          rowCount: 35,
+          colCount: 12,
+          frozenPanes: { row: 1, col: 1 },
+          gridlinesVisible: true,
+          headingsVisible: true,
+          colProps: { A: { width: 220 }, B: { width: 125 }, C: { width: 125 }, D: { width: 125 }, E: { width: 120 } },
+          cells: {
+            A1: { value: 'Infrastructure Cost Pool', bold: true, bg: '#1E293B', color: '#F8FAFC' },
+            B1: { value: 'Budget ($)', bold: true, bg: '#1E293B', color: '#F8FAFC', align: 'right' },
+            C1: { value: 'Actual Spend', bold: true, bg: '#1E293B', color: '#F8FAFC', align: 'right' },
+            D1: { value: 'Variance ($)', bold: true, bg: '#1E293B', color: '#F8FAFC', align: 'right' },
+            E1: { value: 'Cost Share %', bold: true, bg: '#92400E', color: '#FFFFFF', align: 'right' },
+            A2: { value: 'H100 AI Inference Fleet', bold: true },
+            B2: { value: '68000', format: 'currency' },
+            C2: { value: '62400', format: 'currency' },
+            D2: { value: '=B2-C2', format: 'currency', color: '#15803D', bold: true },
+            E2: { value: '=C2/$C$14', format: 'percent' },
+            A3: { value: 'Embedding & Rerank GPUs' },
+            B3: { value: '14500', format: 'currency' },
+            C3: { value: '13200', format: 'currency' },
+            D3: { value: '=B3-C3', format: 'currency', color: '#15803D' },
+            E3: { value: '=C3/$C$14', format: 'percent' },
+            A4: { value: 'Core Kubernetes Control Plane' },
+            B4: { value: '29500', format: 'currency' },
+            C4: { value: '28100', format: 'currency' },
+            D4: { value: '=B4-C4', format: 'currency', color: '#15803D' },
+            E4: { value: '=C4/$C$14', format: 'percent' },
+            A5: { value: 'Spot Worker Nodes (US/EU)' },
+            B5: { value: '19000', format: 'currency' },
+            C5: { value: '17600', format: 'currency' },
+            D5: { value: '=B5-C5', format: 'currency', color: '#15803D' },
+            E5: { value: '=C5/$C$14', format: 'percent' },
+            A6: { value: 'Distributed Vector Index DB' },
+            B6: { value: '18000', format: 'currency' },
+            C6: { value: '19450', format: 'currency' },
+            D6: { value: '=B6-C6', format: 'currency', color: '#B91C1C', bold: true },
+            E6: { value: '=C6/$C$14', format: 'percent' },
+            A7: { value: 'Primary PostgreSQL Cluster' },
+            B7: { value: '15000', format: 'currency' },
+            C7: { value: '14600', format: 'currency' },
+            D7: { value: '=B7-C7', format: 'currency', color: '#15803D' },
+            E7: { value: '=C7/$C$14', format: 'percent' },
+            A8: { value: 'Object Storage & Snapshots' },
+            B8: { value: '9200', format: 'currency' },
+            C8: { value: '8850', format: 'currency' },
+            D8: { value: '=B8-C8', format: 'currency', color: '#15803D' },
+            E8: { value: '=C8/$C$14', format: 'percent' },
+            A9: { value: 'Redis Hot Session Cache' },
+            B9: { value: '5400', format: 'currency' },
+            C9: { value: '5180', format: 'currency' },
+            D9: { value: '=B9-C9', format: 'currency', color: '#15803D' },
+            E9: { value: '=C9/$C$14', format: 'percent' },
+            A10: { value: 'Global Edge CDN & WAF' },
+            B10: { value: '12500', format: 'currency' },
+            C10: { value: '11450', format: 'currency' },
+            D10: { value: '=B10-C10', format: 'currency', color: '#15803D' },
+            E10: { value: '=C10/$C$14', format: 'percent' },
+            A11: { value: 'Inter-Region Network Egress' },
+            B11: { value: '7200', format: 'currency' },
+            C11: { value: '7950', format: 'currency' },
+            D11: { value: '=B11-C11', format: 'currency', color: '#B91C1C' },
+            E11: { value: '=C11/$C$14', format: 'percent' },
+            A12: { value: 'Observability & Traces' },
+            B12: { value: '8400', format: 'currency' },
+            C12: { value: '8100', format: 'currency' },
+            D12: { value: '=B12-C12', format: 'currency', color: '#15803D' },
+            E12: { value: '=C12/$C$14', format: 'percent' },
+            A13: { value: 'CI/CD Build Runners' },
+            B13: { value: '4800', format: 'currency' },
+            C13: { value: '4420', format: 'currency' },
+            D13: { value: '=B13-C13', format: 'currency', color: '#15803D' },
+            E13: { value: '=C13/$C$14', format: 'percent' },
+            A14: { value: 'Total Monthly Run Rate', bold: true, bg: '#FFFBEB' },
+            B14: { value: '=SUM(B2:B13)', format: 'currency', bold: true, bg: '#FFFBEB' },
+            C14: { value: '=SUM(C2:C13)', format: 'currency', bold: true, bg: '#FFFBEB' },
+            D14: { value: '=SUM(D2:D13)', format: 'currency', bold: true, bg: '#FEF3C7', color: '#92400E' },
+            E14: { value: '=C14/B14', format: 'percent', bold: true, bg: '#FEF3C7', color: '#92400E' },
+          },
+        },
+      ]),
+  },
+  {
+    id: 'tpl-sheet-ev-bom',
+    title: 'EV Drivetrain BOM & Factory Margin Tracker',
+    type: 'sheet',
+    category: 'Engineering',
+    badge: 'Teal • Manufacturing',
+    icon: 'Zap',
+    tags: ['BOM', 'EV', 'Manufacturing'],
+    description: '16-row automotive bill of materials tracking cell packs, SiC inverters, motors, castings, and landed margin.',
+    previewSnippet: 'Battery Pack, Axial Flux Motor, SiC Inverter, Casting Hull, Unit Cost Delta & Gross Margin.',
+    content: 'tpl-sheet-ev-bom',
+    buildSheetData: () =>
+      makeSheetResult([
+        {
+          id: 's1',
+          name: 'Vehicle BOM',
+          rowCount: 30,
+          colCount: 10,
+          frozenPanes: { row: 1, col: 1 },
+          gridlinesVisible: true,
+          headingsVisible: true,
+          colProps: { A: { width: 220 }, B: { width: 120 }, C: { width: 120 }, D: { width: 120 }, E: { width: 120 } },
+          cells: {
+            A1: { value: 'Subsystem Assembly', bold: true, bg: '#0F172A', color: '#38BDF8' },
+            B1: { value: 'Target BOM ($)', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
+            C1: { value: 'Actual Pilot ($)', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
+            D1: { value: 'Cost Delta ($)', bold: true, bg: '#0F172A', color: '#FFFFFF', align: 'right' },
+            E1: { value: 'Share of BOM', bold: true, bg: '#0F766E', color: '#FFFFFF', align: 'right' },
+            A2: { value: '98kWh Solid-State Cell Pack', bold: true },
+            B2: { value: '9800', format: 'currency' },
+            C2: { value: '9450', format: 'currency' },
+            D2: { value: '=B2-C2', format: 'currency', color: '#15803D', bold: true },
+            E2: { value: '=C2/$C$13', format: 'percent' },
+            A3: { value: '800V SiC Dual Inverter' },
+            B3: { value: '1850', format: 'currency' },
+            C3: { value: '1790', format: 'currency' },
+            D3: { value: '=B3-C3', format: 'currency', color: '#15803D' },
+            E3: { value: '=C3/$C$13', format: 'percent' },
+            A4: { value: 'Front Axial Flux Drive Unit' },
+            B4: { value: '1650', format: 'currency' },
+            C4: { value: '1680', format: 'currency' },
+            D4: { value: '=B4-C4', format: 'currency', color: '#B91C1C' },
+            E4: { value: '=C4/$C$13', format: 'percent' },
+            A5: { value: 'Rear Dual Torque Vector Unit' },
+            B5: { value: '2400', format: 'currency' },
+            C5: { value: '2310', format: 'currency' },
+            D5: { value: '=B5-C5', format: 'currency', color: '#15803D' },
+            E5: { value: '=C5/$C$13', format: 'percent' },
+            A6: { value: 'Megacast Front & Rear Alloy Hull' },
+            B6: { value: '2150', format: 'currency' },
+            C6: { value: '2040', format: 'currency' },
+            D6: { value: '=B6-C6', format: 'currency', color: '#15803D' },
+            E6: { value: '=C6/$C$13', format: 'percent' },
+            A7: { value: 'Heat Pump & Octavalve Manifold' },
+            B7: { value: '890', format: 'currency' },
+            C7: { value: '845', format: 'currency' },
+            D7: { value: '=B7-C7', format: 'currency', color: '#15803D' },
+            E7: { value: '=C7/$C$13', format: 'percent' },
+            A8: { value: 'Air Suspension & Active Dampers' },
+            B8: { value: '1540', format: 'currency' },
+            C8: { value: '1495', format: 'currency' },
+            D8: { value: '=B8-C8', format: 'currency', color: '#15803D' },
+            E8: { value: '=C8/$C$13', format: 'percent' },
+            A9: { value: '48V Zonal Harness & Compute' },
+            B9: { value: '1980', format: 'currency' },
+            C9: { value: '1880', format: 'currency' },
+            D9: { value: '=B9-C9', format: 'currency', color: '#15803D' },
+            E9: { value: '=C9/$C$13', format: 'percent' },
+            A10: { value: 'ADAS Vision + 4D Imaging Radar' },
+            B10: { value: '1250', format: 'currency' },
+            C10: { value: '1190', format: 'currency' },
+            D10: { value: '=B10-C10', format: 'currency', color: '#15803D' },
+            E10: { value: '=C10/$C$13', format: 'percent' },
+            A11: { value: 'OLED Cockpit & Acoustic Glass' },
+            B11: { value: '2100', format: 'currency' },
+            C11: { value: '2160', format: 'currency' },
+            D11: { value: '=B11-C11', format: 'currency', color: '#B91C1C' },
+            E11: { value: '=C11/$C$13', format: 'percent' },
+            A12: { value: 'Interior Trim & Seats' },
+            B12: { value: '1950', format: 'currency' },
+            C12: { value: '1910', format: 'currency' },
+            D12: { value: '=B12-C12', format: 'currency', color: '#15803D' },
+            E12: { value: '=C12/$C$13', format: 'percent' },
+            A13: { value: 'Total Vehicle BOM Cost', bold: true, bg: '#CCFBF1', color: '#115E59' },
+            B13: { value: '=SUM(B2:B12)', format: 'currency', bold: true, bg: '#CCFBF1' },
+            C13: { value: '=SUM(C2:C12)', format: 'currency', bold: true, bg: '#CCFBF1' },
+            D13: { value: '=SUM(D2:D12)', format: 'currency', bold: true, bg: '#99F6E4', color: '#115E59' },
+            E13: { value: '=C13/B13', format: 'percent', bold: true, bg: '#99F6E4', color: '#115E59' },
+            A14: { value: 'Target Retail MSRP', bold: true },
+            B14: { value: '58900', format: 'currency', bold: true },
+            C14: { value: '58900', format: 'currency', bold: true },
+            D14: { value: '=C14-C13', format: 'currency', bold: true, bg: '#DCFCE7', color: '#166534' },
+            E14: { value: '=(C14-C13)/C14', format: 'percent', bold: true, bg: '#DCFCE7', color: '#166534' },
           },
         },
       ]),
   },
   {
     id: 'tpl-sheet-marketing-roi',
-    title: 'Marketing Campaign & ROAS Matrix',
+    title: 'Growth Attribution & Channel ROAS Matrix',
     type: 'sheet',
     category: 'Marketing',
-    badge: 'Growth',
-    icon: 'BarChart3',
-    tags: ['ROAS', 'Paid Media', 'Attribution'],
-    description: 'Compare paid & organic channels side by side with automated CPA, Conversion %, and ROAS formulas.',
-    previewSnippet: 'Spend, Leads, Closed Won Revenue, Automated CPA & ROAS calculations per channel.',
+    badge: 'Violet • Growth',
+    icon: 'TrendingUp',
+    tags: ['ROAS', 'Attribution', 'Pipeline'],
+    description: '16-row acquisition channel tracker calculating CAC, Blended ROAS, Payback, and Closed-Won Pipeline ROI.',
+    previewSnippet: 'Organic SEO, Paid Search, Events, Podcasts, Partner Co-Marketing, Blended CAC & Net ROAS.',
     content: 'tpl-sheet-marketing-roi',
-    buildSheetData: () => makeSheetResult([
+    buildSheetData: () =>
+      makeSheetResult([
         {
           id: 's1',
-          name: 'Channel Performance',
+          name: 'Channel Attribution',
           rowCount: 30,
-          colCount: 12,
+          colCount: 10,
+          frozenPanes: { row: 1, col: 1 },
           gridlinesVisible: true,
           headingsVisible: true,
-          colProps: { A: { width: 195 }, B: { width: 110 }, C: { width: 110 }, D: { width: 115 }, E: { width: 135 }, F: { width: 110 }, G: { width: 100 } },
+          colProps: { A: { width: 205 }, B: { width: 115 }, C: { width: 115 }, D: { width: 120 }, E: { width: 100 } },
           cells: {
-            A1: { value: 'Acquisition Channel', bold: true, bg: '#312E81', color: '#FFFFFF' },
-            B1: { value: 'Ad Spend', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
-            C1: { value: 'Signups', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
-            D1: { value: 'Paid Customers', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
-            E1: { value: 'Attributed ARR', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
-            F1: { value: 'CAC ($)', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
-            G1: { value: 'ROAS (x)', bold: true, bg: '#312E81', color: '#FFFFFF', align: 'right' },
-            A2: { value: 'Google Search Ads' },
+            A1: { value: 'Acquisition Channel', bold: true, bg: '#4C1D95', color: '#FFFFFF' },
+            B1: { value: 'Ad Spend ($)', bold: true, bg: '#4C1D95', color: '#FFFFFF', align: 'right' },
+            C1: { value: 'Signups', bold: true, bg: '#4C1D95', color: '#FFFFFF', align: 'right' },
+            D1: { value: 'Closed ARR ($)', bold: true, bg: '#4C1D95', color: '#FFFFFF', align: 'right' },
+            E1: { value: 'ROAS (x)', bold: true, bg: '#4C1D95', color: '#FFFFFF', align: 'right' },
+            A2: { value: 'Technical SEO & Templates' },
             B2: { value: '18500', format: 'currency' },
-            C2: { value: '940', format: 'number' },
-            D2: { value: '52', format: 'number' },
-            E2: { value: '74880', format: 'currency' },
-            F2: { value: '=B2/D2', format: 'currency' },
-            G2: { value: '=ROUND(E2/B2,2)', format: 'number', bold: true },
-            A3: { value: 'LinkedIn Executive' },
-            B3: { value: '24000', format: 'currency' },
-            C3: { value: '410', format: 'number' },
-            D3: { value: '38', format: 'number' },
-            E3: { value: '83600', format: 'currency' },
-            F3: { value: '=B3/D3', format: 'currency' },
-            G3: { value: '=ROUND(E3/B3,2)', format: 'number', bold: true },
-            A4: { value: 'Organic SEO & Content' },
-            B4: { value: '6200', format: 'currency' },
-            C4: { value: '1650', format: 'number' },
-            D4: { value: '79', format: 'number' },
-            E4: { value: '94800', format: 'currency' },
-            F4: { value: '=B4/D4', format: 'currency' },
-            G4: { value: '=ROUND(E4/B4,2)', format: 'number', bold: true },
-            A5: { value: 'Partner Co-Marketing' },
-            B5: { value: '9500', format: 'currency' },
-            C5: { value: '520', format: 'number' },
-            D5: { value: '31', format: 'number' },
-            E5: { value: '49600', format: 'currency' },
-            F5: { value: '=B5/D5', format: 'currency' },
-            G5: { value: '=ROUND(E5/B5,2)', format: 'number', bold: true },
-            A6: { value: 'Portfolio Total', bold: true, bg: '#EEF2FF' },
-            B6: { value: '=SUM(B2:B5)', format: 'currency', bold: true, bg: '#EEF2FF' },
-            C6: { value: '=SUM(C2:C5)', format: 'number', bold: true, bg: '#EEF2FF' },
-            D6: { value: '=SUM(D2:D5)', format: 'number', bold: true, bg: '#EEF2FF' },
-            E6: { value: '=SUM(E2:E5)', format: 'currency', bold: true, bg: '#EEF2FF' },
-            F6: { value: '=B6/D6', format: 'currency', bold: true, bg: '#EEF2FF' },
-            G6: { value: '=ROUND(E6/B6,2)', format: 'number', bold: true, bg: '#E0E7FF' },
-          },
-        },
-      ]),
-  },
-  {
-    id: 'tpl-sheet-sprint',
-    title: 'Engineering Sprint & Velocity Planner',
-    type: 'sheet',
-    category: 'Engineering',
-    badge: 'Agile',
-    icon: 'Layers',
-    tags: ['Sprint', 'Velocity', 'Roadmap'],
-    description: 'Track deliverables, owners, story points, completion % and sprint capacity rollup.',
-    previewSnippet: 'Epic, Owner, Story Points, Status, Completed Points & Sprint Velocity %.',
-    content: 'tpl-sheet-sprint',
-    buildSheetData: () => makeSheetResult([
-        {
-          id: 's1',
-          name: 'Sprint 24 Backlog',
-          rowCount: 30,
-          colCount: 10,
-          gridlinesVisible: true,
-          headingsVisible: true,
-          colProps: { A: { width: 260 }, B: { width: 120 }, C: { width: 110 }, D: { width: 115 }, E: { width: 115 } },
-          cells: {
-            A1: { value: 'Deliverable / Story', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
-            B1: { value: 'Owner', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
-            C1: { value: 'Points', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            D1: { value: 'Status', bold: true, bg: '#1E4D3A', color: '#FFFFFF' },
-            E1: { value: 'Burned Pts', bold: true, bg: '#1E4D3A', color: '#FFFFFF', align: 'right' },
-            A2: { value: 'Zero-downtime OAuth token rotation' },
-            B2: { value: 'Marcus' },
-            C2: { value: '8', format: 'number' },
-            D2: { value: 'Done' },
-            E2: { value: '=IF(D2="Done",C2,0)', format: 'number' },
-            A3: { value: 'Slide blueprint dark chart theme parity' },
-            B3: { value: 'Elena' },
-            C3: { value: '5', format: 'number' },
-            D3: { value: 'Done' },
-            E3: { value: '=IF(D3="Done",C3,0)', format: 'number' },
-            A4: { value: 'Grid virtualizer auto-fit stabilization' },
-            B4: { value: 'Sarah' },
-            C4: { value: '8', format: 'number' },
-            D4: { value: 'In Review' },
-            E4: { value: '=IF(D4="Done",C4,0)', format: 'number' },
-            A5: { value: 'Batch undo snapshot compression' },
-            B5: { value: 'Alex' },
-            C5: { value: '5', format: 'number' },
-            D5: { value: 'In Progress' },
-            E5: { value: '=IF(D5="Done",C5,0)', format: 'number' },
-            A7: { value: 'Total Sprint Points', bold: true, bg: '#F0F7F4' },
-            B7: { value: '' },
-            C7: { value: '=SUM(C2:C5)', format: 'number', bold: true, bg: '#F0F7F4' },
-            D7: { value: 'Completion %', bold: true, bg: '#F0F7F4' },
-            E7: { value: '=SUM(E2:E5)/C7', format: 'percent', bold: true, bg: '#E6F4EE' },
-          },
-        },
-      ]),
-  },
-  {
-    id: 'tpl-sheet-personal-budget',
-    title: 'Personal Monthly Budget & Savings',
-    type: 'sheet',
-    category: 'Personal',
-    badge: 'Personal',
-    icon: 'DollarSign',
-    tags: ['Budget', 'Savings', 'Variance'],
-    description: 'Clean monthly budget sheet comparing Planned vs Actual spend with automatic savings rate tracking.',
-    previewSnippet: 'Category, Planned Budget, Actual Spend, Variance ($), Utilization % & Net Savings Rate.',
-    content: 'tpl-sheet-personal-budget',
-    buildSheetData: () => makeSheetResult([
-        {
-          id: 's1',
-          name: 'Monthly Budget',
-          rowCount: 30,
-          colCount: 10,
-          gridlinesVisible: true,
-          headingsVisible: true,
-          colProps: { A: { width: 200 }, B: { width: 130 }, C: { width: 130 }, D: { width: 130 }, E: { width: 120 } },
-          cells: {
-            A1: { value: 'Budget Category', bold: true, bg: '#245C45', color: '#FFFFFF' },
-            B1: { value: 'Planned ($)', bold: true, bg: '#245C45', color: '#FFFFFF', align: 'right' },
-            C1: { value: 'Actual ($)', bold: true, bg: '#245C45', color: '#FFFFFF', align: 'right' },
-            D1: { value: 'Variance ($)', bold: true, bg: '#245C45', color: '#FFFFFF', align: 'right' },
-            E1: { value: '% Used', bold: true, bg: '#245C45', color: '#FFFFFF', align: 'right' },
-            A2: { value: 'Housing & Utilities' },
-            B2: { value: '2200', format: 'currency' },
-            C2: { value: '2140', format: 'currency' },
-            D2: { value: '=B2-C2', format: 'currency' },
-            E2: { value: '=C2/B2', format: 'percent' },
-            A3: { value: 'Groceries & Dining' },
-            B3: { value: '750', format: 'currency' },
-            C3: { value: '690', format: 'currency' },
-            D3: { value: '=B3-C3', format: 'currency' },
-            E3: { value: '=C3/B3', format: 'percent' },
-            A4: { value: 'Transit & Subscriptions' },
-            B4: { value: '420', format: 'currency' },
-            C4: { value: '395', format: 'currency' },
-            D4: { value: '=B4-C4', format: 'currency' },
-            E4: { value: '=C4/B4', format: 'percent' },
-            A5: { value: 'Index Fund Investing' },
-            B5: { value: '1500', format: 'currency' },
-            C5: { value: '1650', format: 'currency' },
-            D5: { value: '=B5-C5', format: 'currency' },
-            E5: { value: '=C5/B5', format: 'percent' },
-            A6: { value: 'Total Allocation', bold: true, bg: '#F0F7F4' },
-            B6: { value: '=SUM(B2:B5)', format: 'currency', bold: true, bg: '#F0F7F4' },
-            C6: { value: '=SUM(C2:C5)', format: 'currency', bold: true, bg: '#F0F7F4' },
-            D6: { value: '=SUM(D2:D5)', format: 'currency', bold: true, bg: '#E6F4EE' },
-            E6: { value: '=C6/B6', format: 'percent', bold: true, bg: '#E6F4EE' },
+            C2: { value: '1840', format: 'number' },
+            D2: { value: '142000', format: 'currency' },
+            E2: { value: '=D2/B2', format: 'number2', bold: true, bg: '#DCFCE7', color: '#166534' },
+            A3: { value: 'Product Hunt & Launch Media' },
+            B3: { value: '9500', format: 'currency' },
+            C3: { value: '1120', format: 'number' },
+            D3: { value: '64000', format: 'currency' },
+            E3: { value: '=D3/B3', format: 'number2', bold: true, bg: '#DCFCE7', color: '#166534' },
+            A4: { value: 'High-Intent Search (Google)' },
+            B4: { value: '42000', format: 'currency' },
+            C4: { value: '980', format: 'number' },
+            D4: { value: '168000', format: 'currency' },
+            E4: { value: '=D4/B4', format: 'number2', bold: true },
+            A5: { value: 'LinkedIn Executive ABM' },
+            B5: { value: '36000', format: 'currency' },
+            C5: { value: '410', format: 'number' },
+            D5: { value: '195000', format: 'currency' },
+            E5: { value: '=D5/B5', format: 'number2', bold: true, bg: '#DCFCE7', color: '#166534' },
+            A6: { value: 'YouTube Creator Walkthroughs' },
+            B6: { value: '24000', format: 'currency' },
+            C6: { value: '1290', format: 'number' },
+            D6: { value: '98000', format: 'currency' },
+            E6: { value: '=D6/B6', format: 'number2', bold: true },
+            A7: { value: 'Developer Podcasts' },
+            B7: { value: '14000', format: 'currency' },
+            C7: { value: '520', format: 'number' },
+            D7: { value: '54000', format: 'currency' },
+            E7: { value: '=D7/B7', format: 'number2' },
+            A8: { value: 'GitHub & OSS Sponsorships' },
+            B8: { value: '8000', format: 'currency' },
+            C8: { value: '690', format: 'number' },
+            D8: { value: '49000', format: 'currency' },
+            E8: { value: '=D8/B8', format: 'number2', bold: true, bg: '#DCFCE7', color: '#166534' },
+            A9: { value: 'Field Dinners & CXO Roundtables' },
+            B9: { value: '29000', format: 'currency' },
+            C9: { value: '145', format: 'number' },
+            D9: { value: '172000', format: 'currency' },
+            E9: { value: '=D9/B9', format: 'number2', bold: true, bg: '#DCFCE7', color: '#166534' },
+            A10: { value: 'Partner Co-Webinars' },
+            B10: { value: '11000', format: 'currency' },
+            C10: { value: '460', format: 'number' },
+            D10: { value: '58000', format: 'currency' },
+            E10: { value: '=D10/B10', format: 'number2', bold: true },
+            A11: { value: 'Retargeting & Display' },
+            B11: { value: '15000', format: 'currency' },
+            C11: { value: '310', format: 'number' },
+            D11: { value: '39000', format: 'currency' },
+            E11: { value: '=D11/B11', format: 'number2', bg: '#FEF3C7', color: '#92400E' },
+            A12: { value: 'Newsletter Sponsorships' },
+            B12: { value: '12500', format: 'currency' },
+            C12: { value: '540', format: 'number' },
+            D12: { value: '51500', format: 'currency' },
+            E12: { value: '=D12/B12', format: 'number2' },
+            A13: { value: 'Customer Referral Credits' },
+            B13: { value: '9800', format: 'currency' },
+            C13: { value: '780', format: 'number' },
+            D13: { value: '86000', format: 'currency' },
+            E13: { value: '=D13/B13', format: 'number2', bold: true, bg: '#DCFCE7', color: '#166534' },
+            A14: { value: 'Blended Quarter Totals', bold: true, bg: '#F5F3FF', color: '#4C1D95' },
+            B14: { value: '=SUM(B2:B13)', format: 'currency', bold: true, bg: '#F5F3FF' },
+            C14: { value: '=SUM(C2:C13)', format: 'number', bold: true, bg: '#F5F3FF' },
+            D14: { value: '=SUM(D2:D13)', format: 'currency', bold: true, bg: '#F5F3FF' },
+            E14: { value: '=D14/B14', format: 'number2', bold: true, bg: '#EDE9FE', color: '#4C1D95' },
           },
         },
       ]),
   },
 
   // =========================================================================
-  // PRESENTATION TEMPLATES (5) — FULL SEMANTIC MULTI-SLIDE DECKS
+  // PRESENTATION TEMPLATES (9 EXACT COPIED WORKSPACES)
   // =========================================================================
-  {
-    id: 'tpl-slide-pitch',
-    title: 'Series A Investor Pitch Deck',
-    type: 'slide',
-    category: 'Business',
-    badge: '6 Slides • Midnight',
-    icon: 'Presentation',
-    tags: ['Pitch', 'Fundraising', 'KPIs'],
-    description: '6-slide dark-theme investor narrative featuring hero cover, KPI traction dashboard, Bento moat, roadmap, and ask.',
-    previewSnippet: 'Cover Hero -> Traction KPIs & Chart -> Product Bento -> Roadmap -> Unit Economics -> Series A Ask.',
-    content: 'tpl-slide-pitch',
-    buildSlideDeck: () =>
-      buildDeck('midnight_slate', [
-        {
-          archetype: 'hero_cinematic',
-          eyebrow: 'SERIES A INVESTOR BRIEF',
-          title: 'The Unified Intelligence OS for Modern Knowledge Teams',
-          subtitle: 'Replacing fragmented docs, spreadsheets, and slide tools inside one real-time AI workspace.',
-          metadata: 'Confidential Investor Presentation • 2026',
-          animationPreset: 'cinematic_reveal',
-          transition: 'fade',
-          notes: 'Open with the fragmentation cost across modern enterprise workflows before showing traction.',
-        },
-        {
-          archetype: 'kpi_dashboard',
-          eyebrow: 'TRACTION & VELOCITY',
-          title: 'Breakout Enterprise Adoption Across Core Verticals',
-          subtitle: '12-month compounding growth fueled by self-serve teams expanding org-wide.',
-          metrics: [
-            { value: '$4.8M', label: 'Annual Recurring Revenue', badge: '+185% YoY' },
-            { value: '134%', label: 'Net Dollar Retention', badge: 'Top Decile' },
-            { value: '14.2K', label: 'Active Workspaces', badge: '+42% QoQ' },
-            { value: '< 4 mo', label: 'CAC Payback Period' },
-          ],
-          chart: {
-            chartType: 'bar',
-            title: 'ARR Progression ($M)',
-            categories: ['Q1', 'Q2', 'Q3', 'Q4'],
-            series: [{ name: 'ARR ($M)', values: [1.4, 2.3, 3.4, 4.8] }],
-          },
-          animationPreset: 'data_build',
-          transition: 'morph',
-          notes: 'Highlight net dollar retention holding above 130% across mid-market cohorts.',
-        },
-        {
-          archetype: 'bento_grid',
-          eyebrow: 'DEFENSIBLE MOAT',
-          title: 'Built Native-First Around Structured Document Engines',
-          subtitle: 'Why thin chat wrappers cannot replicate deterministic formatting, formula, and slide engines.',
-          items: [
-            {
-              eyebrow: 'ENGINE 01',
-              title: 'Deterministic Native Output',
-              body: 'Real OOXML .pptx, multi-sheet formula .xlsx, and typographic .docx exports.',
-              badge: 'Zero Lock-In',
-            },
-            {
-              eyebrow: 'ENGINE 02',
-              title: 'Multi-Source Citations',
-              body: 'Every AI claim stays anchored to verified workspace PDFs, sheets, and datasets.',
-            },
-            {
-              eyebrow: 'ENGINE 03',
-              title: 'Enterprise Privacy',
-              body: 'BYOK cloud providers plus local models.',
-            },
-            {
-              eyebrow: 'ENGINE 04',
-              title: 'Sub-50ms Canvas',
-              body: 'Local-first state with instant undo.',
-            },
-          ],
-          animationPreset: 'stagger_cards',
-          transition: 'morph',
-        },
-        {
-          archetype: 'timeline_roadmap',
-          eyebrow: 'PRODUCT HORIZON',
-          title: '2026–2027 Expansion Milestones',
-          milestones: [
-            { date: 'Q1 2026', title: 'Semantic Slides', detail: '11-archetype designer deck engine & PPTX fidelity' },
-            { date: 'Q2 2026', title: 'Team Sync', detail: 'CRDT multiplayer workspaces & audit logs' },
-            { date: 'Q3 2026', title: 'Workflow Agents', detail: 'Autonomous scheduled executive reporting' },
-            { date: 'Q4 2026', title: 'Enterprise Cloud', detail: 'SOC2 Type II, VPC peering & SSO' },
-          ],
-          transition: 'push',
-        },
-        {
-          archetype: 'data_table_spotlight',
-          eyebrow: 'FINANCIAL EFFICIENCY',
-          title: 'Unit Economics & Cohort Benchmark Comparison',
-          table: {
-            rows: [
-              ['Cohort Segment', 'ACV', 'Gross Margin', '12m Retention'],
-              ['Self-Serve Teams', '$1,440', '84%', '112%'],
-              ['Mid-Market', '$18,500', '86%', '129%'],
-              ['Enterprise', '$64,000', '88%', '141%'],
-            ],
-          },
-          metrics: [
-            { value: '86%', label: 'Blended Gross Margin' },
-            { value: '6.8x', label: 'LTV : CAC Ratio' },
-            { value: '$18M', label: 'Series A Target Raise' },
-          ],
-          transition: 'fade',
-        },
-        {
-          archetype: 'closing_cta',
-          eyebrow: 'SERIES A PARTNERING',
-          title: 'Building the Standard Operating Surface for AI Work',
-          subtitle: 'Thank you — let us walk through live customer telemetry and Q2 product demos.',
-          ctaText: 'founders@docium.workspace • Q&A',
-          animationPreset: 'cinematic_reveal',
-          transition: 'fade',
-        },
-      ]),
-  },
-  {
-    id: 'tpl-slide-qbr',
-    title: 'Quarterly Business Review (QBR)',
-    type: 'slide',
-    category: 'Business',
-    badge: '5 Slides • Emerald',
-    icon: 'BarChart3',
-    tags: ['QBR', 'Executive', 'Revenue'],
-    description: 'Clean executive green-and-ivory QBR deck with KPI dashboard, competitive comparison, regional breakdown, and next steps.',
-    previewSnippet: 'Executive Cover -> Q4 Scorecard -> Wins vs Gaps -> Regional Table -> Next Quarter Bets.',
-    content: 'tpl-slide-qbr',
-    buildSlideDeck: () =>
-      buildDeck('docium_emerald', [
-        {
-          archetype: 'hero_split',
-          eyebrow: 'QUARTERLY BUSINESS REVIEW',
-          title: 'Q4 Performance, Customer Impact & 2026 Priorities',
-          subtitle: 'A structured review of revenue execution, product velocity, and strategic investments.',
-          metrics: [
-            { value: '114%', label: 'Quota Attainment' },
-            { value: '98.4%', label: 'CSAT Score' },
-          ],
-          animationPreset: 'cinematic_reveal',
-          transition: 'fade',
-        },
-        {
-          archetype: 'kpi_dashboard',
-          eyebrow: 'Q4 SCORECARD',
-          title: 'Key Operating Outcomes Against Quarterly Plan',
-          metrics: [
-            { value: '$3.2M', label: 'Net New Bookings', badge: '+24% vs Plan' },
-            { value: '94%', label: 'Gross Renewal Rate' },
-            { value: '412', label: 'Enterprise Pilots' },
-          ],
-          chart: {
-            chartType: 'line',
-            title: 'Monthly Active Seats (Thousands)',
-            categories: ['Sep', 'Oct', 'Nov', 'Dec'],
-            series: [{ name: 'Active Seats (k)', values: [38, 46, 55, 67] }],
-          },
-          animationPreset: 'data_build',
-          transition: 'morph',
-        },
-        {
-          archetype: 'comparison_cards',
-          eyebrow: 'EXECUTION RETROSPECTIVE',
-          title: 'What Accelerated Growth vs Areas to Tighten',
-          items: [
-            {
-              eyebrow: 'TAILWINDS',
-              title: 'Strongest Leverage Points',
-              bullets: [
-                'Multi-format workspace consolidation cut customer tool spend 35%.',
-                'Executive templates shortened onboarding time from 9 days to 48 hours.',
-                'Zero-churn among top 25 enterprise accounts.',
-              ],
-              badge: 'Outperformed',
-            },
-            {
-              eyebrow: 'FOCUS AREAS',
-              title: 'Q1 Operational Upgrades',
-              bullets: [
-                'Automate security questionnaire responses for EU prospects.',
-                'Expand solutions engineering coverage in EMEA & APAC.',
-                'Ship granular role permissions for finance reviewers.',
-              ],
-              badge: 'In Progress',
-            },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'data_table_spotlight',
-          eyebrow: 'REGIONAL BREAKDOWN',
-          title: 'Pipeline & Expansion Contribution by Theater',
-          table: {
-            rows: [
-              ['Region', 'Q4 Bookings', 'Pipeline Coverage', 'YoY Growth'],
-              ['North America', '$1.95M', '3.8x', '+54%'],
-              ['EMEA', '$0.82M', '3.2x', '+71%'],
-              ['APAC', '$0.43M', '2.9x', '+48%'],
-            ],
-          },
-          transition: 'push',
-        },
-        {
-          archetype: 'closing_cta',
-          eyebrow: 'Q1 EXECUTION COMMITMENT',
-          title: 'Focused on Speed, Craft, and Customer Outcomes',
-          subtitle: 'Thank you to every engineering, design, and field team driving Q4 results.',
-          ctaText: 'Q1 Kickoff • Leadership Alignment',
-          transition: 'fade',
-        },
-      ]),
-  },
-  {
-    id: 'tpl-slide-launch',
-    title: 'Product Launch & GTM Keynote',
-    type: 'slide',
-    category: 'Marketing',
-    badge: '5 Slides • Indigo',
-    icon: 'Sparkles',
-    tags: ['Launch', 'Keynote', 'GTM'],
-    description: 'High-contrast Royal Indigo product keynote featuring launch flow, Bento capabilities, pull-quote, and CTA.',
-    previewSnippet: 'Keynote Title -> 4-Step User Flow -> Bento Highlights -> Customer Quote -> Launch CTA.',
-    content: 'tpl-slide-launch',
-    buildSlideDeck: () =>
-      buildDeck('royal_indigo', [
-        {
-          archetype: 'hero_cinematic',
-          eyebrow: 'SPRING LAUNCH 2026',
-          title: 'Introducing Docium 2.0: Work at the Speed of Thought',
-          subtitle: 'Unified authoring across documents, models, and executive presentations — powered by deep context.',
-          ctaText: 'Available Today Worldwide',
-          animationPreset: 'cinematic_reveal',
-          transition: 'fade',
-        },
-        {
-          archetype: 'process_steps',
-          eyebrow: 'THE WORKFLOW',
-          title: 'From Raw Research to Board-Ready Output in 4 Steps',
-          items: [
-            { eyebrow: '01 · INGEST', title: 'Drop Sources', body: 'Upload PDFs, spreadsheets, or research URLs once.' },
-            { eyebrow: '02 · SYNTHESIZE', title: 'Verify Facts', body: 'AI cross-checks claims and extracts live numbers.' },
-            { eyebrow: '03 · COMPOSE', title: 'Design Native', body: 'Semantic layouts compile crisp docs, sheets & decks.' },
-            { eyebrow: '04 · SHIP', title: 'Export Anywhere', body: 'One-click .pptx, .xlsx, .docx, and Retina PDF.' },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'bento_grid',
-          eyebrow: 'WHAT IS NEW',
-          title: 'Crafted for Teams Who Care About Visual Rigor',
-          items: [
-            {
-              eyebrow: 'GAMMA-CLASS SLIDES',
-              title: 'Semantic Layout Compiler',
-              body: 'No brittle placeholder boxes. Every slide enforces contrast, alignment, and hierarchy.',
-            },
-            {
-              eyebrow: 'FAST ENGINE',
-              title: 'Excel-Compatible Sheets',
-              body: 'Instant formula recalculation, pivot logic, and dynamic charting.',
-            },
-            { eyebrow: 'FIDELITY', title: 'True A4 Pagination', body: 'Live Word-matched print layout.' },
-            { eyebrow: 'CONTROL', title: '1-Click Undo', body: 'Atomic batch rollback safety.' },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'quote_impact',
-          eyebrow: 'EARLY CUSTOMER VOICE',
-          title: 'Docium cut our weekly executive deck and financial memo preparation from 6 hours down to 25 minutes — with better design consistency.',
-          quoteAuthor: 'VP of Strategy, Beta Design Partner',
-          transition: 'fade',
-        },
-        {
-          archetype: 'closing_cta',
-          eyebrow: 'TRY DOCIUM 2.0',
-          title: 'Create Your Next Presentation in Minutes',
-          subtitle: 'Start from curated templates or generate a custom workspace directly from your source files.',
-          ctaText: 'Launch New Workspace',
-          transition: 'fade',
-        },
-      ]),
-  },
-  {
-    id: 'tpl-slide-architecture',
-    title: 'Technical Architecture & System Review',
-    type: 'slide',
-    category: 'Engineering',
-    badge: '5 Slides • Amber',
-    icon: 'Layers',
-    tags: ['System Design', 'Architecture', 'Infra'],
-    description: 'Dark Amber engineering review deck with system tiers, request pipeline, SLA comparison, and migration roadmap.',
-    previewSnippet: 'Design Brief -> Bento Architecture -> Request Pipeline -> Tradeoff Matrix -> Rollout Timeline.',
-    content: 'tpl-slide-architecture',
-    buildSlideDeck: () =>
-      buildDeck('amber_horizon', [
-        {
-          archetype: 'hero_split',
-          eyebrow: 'ARCHITECTURE REVIEW',
-          title: 'Distributed Real-Time State & Edge Inference Pipeline',
-          subtitle: 'Zero-downtime evolution toward multi-region active replication and sub-30ms reads.',
-          metrics: [
-            { value: '14ms', label: 'p50 Read Latency' },
-            { value: '99.99%', label: 'Target SLA' },
-          ],
-          transition: 'fade',
-        },
-        {
-          archetype: 'bento_grid',
-          eyebrow: 'CORE TOPOLOGY',
-          title: 'Four Decoupled Layers Built for Fault Isolation',
-          items: [
-            {
-              eyebrow: 'INGRESS',
-              title: 'Edge Auth & Routing Mesh',
-              body: 'Validates JWT session claims at the perimeter and pins sticky workspace routes.',
-            },
-            {
-              eyebrow: 'EXECUTION',
-              title: 'Idempotent Tool Workers',
-              body: 'Deterministic mutations with shadow-state reconciliation before UI commit.',
-            },
-            { eyebrow: 'STORAGE', title: 'Hot Cache', body: 'In-memory active snapshot.' },
-            { eyebrow: 'AUDIT', title: 'Event Ledger', body: 'Immutable trace history.' },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'process_steps',
-          eyebrow: 'DATA FLOW',
-          title: 'End-to-End Request Execution Lifecycle',
-          items: [
-            { eyebrow: 'STAGE 1', title: 'Validate Input', body: 'Schema check + tenant capability verification.' },
-            { eyebrow: 'STAGE 2', title: 'Mutate Shadow', body: 'Run deterministic transform cleanly in memory.' },
-            { eyebrow: 'STAGE 3', title: 'Stream Delta', body: 'Emit atomic UI patch over persistent SSE.' },
-            { eyebrow: 'STAGE 4', title: 'Checkpoint', body: 'Compact undo snapshot asynchronously.' },
-          ],
-          transition: 'push',
-        },
-        {
-          archetype: 'comparison_cards',
-          eyebrow: 'TRADEOFF ANALYSIS',
-          title: 'Evaluating Replication Topologies',
-          items: [
-            {
-              eyebrow: 'OPTION A · SELECTED',
-              title: 'Regional Primary + Edge Read Replicas',
-              bullets: [
-                'Sub-20ms read path globally.',
-                'Strict linearizable writes without split-brain conflict.',
-                'Simple operational failover in under 15 seconds.',
-              ],
-              badge: 'Recommended',
-            },
-            {
-              eyebrow: 'OPTION B',
-              title: 'Multi-Master Active-Active Everywhere',
-              bullets: [
-                'Requires heavy distributed locking for tabular cells.',
-                'Higher p99 write tail latency across cross-ocean hops.',
-                'Deferred until global enterprise customer demand warrants it.',
-              ],
-            },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'timeline_roadmap',
-          eyebrow: 'MIGRATION PLAN',
-          title: 'Phased Rollout Without Customer Disruption',
-          milestones: [
-            { date: 'Phase 1', title: 'Shadow Reads', detail: 'Compare replica parity silently at 10% traffic' },
-            { date: 'Phase 2', title: 'Canary Tenants', detail: 'Migrate opt-in workspaces with instant rollback' },
-            { date: 'Phase 3', title: '100% Cutover', detail: 'Promote edge reads globally & archive legacy queue' },
-          ],
-          transition: 'fade',
-        },
-      ]),
-  },
-  {
-    id: 'tpl-slide-editorial',
-    title: 'Design Studio & Brand Strategy',
-    type: 'slide',
-    category: 'Design',
-    badge: '5 Slides • Editorial',
-    icon: 'Palette',
-    tags: ['Brand', 'Storytelling', 'Design'],
-    description: 'Warm serif editorial deck crafted for brand narratives, design critiques, and creative case studies.',
-    previewSnippet: 'Editorial Cover -> Creative Principles Bento -> Before/After Comparison -> Quote -> Studio Closing.',
-    content: 'tpl-slide-editorial',
-    buildSlideDeck: () =>
-      buildDeck('warm_editorial', [
-        {
-          archetype: 'hero_split',
-          eyebrow: 'BRAND & DESIGN MONOGRAPH',
-          title: 'Craftsmanship in Calm Software: Designing Without Noise',
-          subtitle: 'How restrained typography, warm paper contrast, and deliberate spacing earn daily trust.',
-          ctaText: 'Studio Monograph • Edition IV',
-          transition: 'fade',
-        },
-        {
-          archetype: 'bento_grid',
-          eyebrow: 'DESIGN PILLARS',
-          title: 'Three Commitments Guiding Every Interface',
-          items: [
-            {
-              eyebrow: '01 · CLARITY',
-              title: 'Typography Carries Hierarchy',
-              body: 'Strong contrast between editorial serifs and crisp sans-serif metadata replaces decorative clutter.',
-            },
-            {
-              eyebrow: '02 · RESTRAINT',
-              title: 'Earn Every Pixel on Screen',
-              body: 'Controls stay hidden or quiet until intent brings them forward cleanly.',
-            },
-            { eyebrow: '03 · WARMTH', title: 'Tactile Contrast', body: 'Ivory paper tones soften long reading sessions.' },
-            { eyebrow: '04 · SPEED', title: 'Instant Feedback', body: 'Zero-lag micro transitions.' },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'comparison_cards',
-          eyebrow: 'UX AUDIT',
-          title: 'Shifting From Generic Dashboards to Editorial Workspaces',
-          items: [
-            {
-              eyebrow: 'LEGACY PATTERNS',
-              title: 'Cluttered & Fatiguing',
-              bullets: [
-                'Heavy box shadows and competing accent colors everywhere.',
-                'Fixed placeholder text walls with zero visual rhythm.',
-                'Disconnected tools forcing constant context switches.',
-              ],
-            },
-            {
-              eyebrow: 'OUR STANDARD',
-              title: 'Calm & Intentional',
-              bullets: [
-                'Single disciplined accent hue + generous margins.',
-                'Varied visual archetypes matched to the story being told.',
-                'Seamless bridge between rough notes and polished artifacts.',
-              ],
-              badge: 'North Star',
-            },
-          ],
-          transition: 'morph',
-        },
-        {
-          archetype: 'quote_impact',
-          eyebrow: 'DESIGN CREDO',
-          title: 'Perfection is achieved not when there is nothing more to add, but when there is nothing left to take away.',
-          quoteAuthor: 'Antoine de Saint-Exupery',
-          transition: 'fade',
-        },
-        {
-          archetype: 'closing_cta',
-          eyebrow: 'DESIGN STUDIO',
-          title: 'Build Things People Enjoy Opening Every Morning',
-          subtitle: 'Thank you — open floor for critique, typography pairing feedback, and prototype review.',
-          ctaText: 'Docium Design Guild',
-          transition: 'fade',
-        },
-      ]),
-  },
+  ...EXACT_SLIDE_TEMPLATES,
 ];
-

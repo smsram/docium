@@ -3,6 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: "security",
+    optimizePackageImports: ["lucide-react"],
   },
   serverExternalPackages: ['sharp', '@napi-rs/canvas', 'unpdf'],
   cacheComponents: true,

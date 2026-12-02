@@ -8,6 +8,7 @@ import {
   Palette,
   SlidersHorizontal,
   Layers,
+  Server,
 } from 'lucide-react';
 
 export default function SettingsLayout({
@@ -22,6 +23,7 @@ export default function SettingsLayout({
     { label: 'Appearance', href: '/settings/appearance', icon: Palette },
     { label: 'General', href: '/settings/general', icon: SlidersHorizontal },
     { label: 'Integrations', href: '/settings/integrations', icon: Layers },
+    { label: 'MCP Server', href: '/settings/mcp', icon: Server },
   ];
 
   return (

@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import {
   createDeferredWorkspaceStorage,
+  getDeletedWorkspaceItems,
+  recordDeletedWorkspaceItem,
   recordItemTypeHint,
   recordThemePreference,
 } from './storage/safeStorage';
@@ -875,10 +877,16 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             content: docContent,
             wordCount: docWordCount,
             readingTime: Math.max(1, Math.ceil(docWordCount / 200)),
-            pageSize: 'A4',
-            orientation: 'portrait',
-            margins: 'normal',
-            showPageNumbers: false,
+            pageSize: tpl.docLayout?.pageSize || 'A4',
+            orientation: tpl.docLayout?.orientation || 'portrait',
+            margins: tpl.docLayout?.margins || 'normal',
+            columns: tpl.docLayout?.columns || 1,
+            pageColor: tpl.docLayout?.pageColor,
+            pageBorder: tpl.docLayout?.pageBorder,
+            pageBorderColor: tpl.docLayout?.pageBorderColor,
+            fontFamily: tpl.docLayout?.fontFamily,
+            lineSpacing: tpl.docLayout?.lineSpacing,
+            showPageNumbers: tpl.docLayout?.showPageNumbers ?? false,
           };
           set((state) => ({ documents: [newDoc, ...state.documents] }));
           return id;
@@ -917,6 +925,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             type: 'slide',
             aspectRatio: deckPreset?.aspectRatio || '16:9',
             theme: deckPreset?.theme || 'docium_emerald',
+            slideNumberConfig: deckPreset?.slideNumberConfig,
             slides: deckPreset?.slides?.length
               ? deckPreset.slides
               : [
@@ -956,6 +965,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       },
 
       deleteDocument: (id, permanent = false) => {
+        if (permanent) {
+          recordDeletedWorkspaceItem(id);
+        }
+        const now = new Date().toISOString();
         set((state) => {
           if (permanent) {
             return {
@@ -967,22 +980,23 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             };
           }
           return {
-            documents: state.documents.map((d) => (d.id === id ? { ...d, trashed: true } : d)),
-            sheets: state.sheets.map((s) => (s.id === id ? { ...s, trashed: true } : s)),
-            slides: state.slides.map((sl) => (sl.id === id ? { ...sl, trashed: true } : sl)),
-            pdfs: state.pdfs.map((p) => (p.id === id ? { ...p, trashed: true } : p)),
-            projects: state.projects.map((pr) => (pr.id === id ? { ...pr, trashed: true } : pr)),
+            documents: state.documents.map((d) => (d.id === id ? { ...d, trashed: true, updatedAt: now } : d)),
+            sheets: state.sheets.map((s) => (s.id === id ? { ...s, trashed: true, updatedAt: now } : s)),
+            slides: state.slides.map((sl) => (sl.id === id ? { ...sl, trashed: true, updatedAt: now } : sl)),
+            pdfs: state.pdfs.map((p) => (p.id === id ? { ...p, trashed: true, updatedAt: now } : p)),
+            projects: state.projects.map((pr) => (pr.id === id ? { ...pr, trashed: true, updatedAt: now } : pr)),
           };
         });
       },
 
       restoreDocument: (id) => {
+        const now = new Date().toISOString();
         set((state) => ({
-          documents: state.documents.map((d) => (d.id === id ? { ...d, trashed: false } : d)),
-          sheets: state.sheets.map((s) => (s.id === id ? { ...s, trashed: false } : s)),
-          slides: state.slides.map((sl) => (sl.id === id ? { ...sl, trashed: false } : sl)),
-          pdfs: state.pdfs.map((p) => (p.id === id ? { ...p, trashed: false } : p)),
-          projects: state.projects.map((pr) => (pr.id === id ? { ...pr, trashed: false } : pr)),
+          documents: state.documents.map((d) => (d.id === id ? { ...d, trashed: false, updatedAt: now } : d)),
+          sheets: state.sheets.map((s) => (s.id === id ? { ...s, trashed: false, updatedAt: now } : s)),
+          slides: state.slides.map((sl) => (sl.id === id ? { ...sl, trashed: false, updatedAt: now } : sl)),
+          pdfs: state.pdfs.map((p) => (p.id === id ? { ...p, trashed: false, updatedAt: now } : p)),
+          projects: state.projects.map((pr) => (pr.id === id ? { ...pr, trashed: false, updatedAt: now } : pr)),
         }));
       },
 
@@ -2545,6 +2559,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       },
 
       clearAllWorkspaceData: () => {
+        const cur = get();
+        for (const item of [...cur.documents, ...cur.sheets, ...cur.slides, ...cur.pdfs]) {
+          recordDeletedWorkspaceItem(item.id);
+        }
         set({
           documents: [],
           sheets: [],
@@ -2680,7 +2698,106 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         // workspace loading skeleton stays visible after every refresh until
         // some unrelated store update happens to fire.
         useWorkspaceStore.setState({ _hasHydrated: true });
+        void pullWorkspaceUpdatesFromServer();
       },
     }
   )
 );
+
+function mergeByUpdatedAt<T extends { id: string; updatedAt?: string }>(
+  localList: T[],
+  diskList: T[],
+  deletedIds: Record<string, string>
+): { merged: T[]; changed: boolean } {
+  const toMs = (iso?: string) => {
+    if (!iso) return 0;
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? t : 0;
+  };
+  let changed = false;
+  const map = new Map<string, T>();
+
+  for (const item of localList) {
+    if (!item?.id) continue;
+    const delMs = toMs(deletedIds[item.id]);
+    if (delMs > toMs(item.updatedAt)) {
+      changed = true;
+      continue;
+    }
+    map.set(item.id, item);
+  }
+
+  for (const diskItem of diskList) {
+    if (!diskItem?.id) continue;
+    const diskMs = toMs(diskItem.updatedAt);
+    const delMs = toMs(deletedIds[diskItem.id]);
+    if (delMs > diskMs) continue;
+
+    const existing = map.get(diskItem.id);
+    if (!existing) {
+      map.set(diskItem.id, diskItem);
+      changed = true;
+    } else if (diskMs > toMs(existing.updatedAt)) {
+      map.set(diskItem.id, diskItem);
+      changed = true;
+    }
+  }
+
+  return { merged: Array.from(map.values()), changed };
+}
+
+export async function pullWorkspaceUpdatesFromServer(): Promise<void> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  try {
+    const res = await fetch('/api/mcp/workspace', { cache: 'no-store' });
+    if (!res.ok) return;
+    const disk = (await res.json()) as {
+      deletedIds?: Record<string, string>;
+      documents?: DocumentItem[];
+      sheets?: SpreadsheetItem[];
+      slides?: PresentationItem[];
+      pdfs?: PdfItem[];
+    };
+
+    const localDeleted = getDeletedWorkspaceItems();
+    const combinedDeleted: Record<string, string> = { ...localDeleted, ...(disk.deletedIds || {}) };
+    const state = useWorkspaceStore.getState();
+
+    const docRes = mergeByUpdatedAt(
+      state.documents,
+      Array.isArray(disk.documents) ? normalizeWorkspaceItems(disk.documents, 'doc') : [],
+      combinedDeleted
+    );
+    const sheetRes = mergeByUpdatedAt(
+      state.sheets,
+      Array.isArray(disk.sheets) ? normalizeWorkspaceItems(disk.sheets, 'sheet') : [],
+      combinedDeleted
+    );
+    const slideRes = mergeByUpdatedAt(
+      state.slides,
+      Array.isArray(disk.slides) ? normalizeWorkspaceItems(disk.slides, 'slide') : [],
+      combinedDeleted
+    );
+    const pdfRes = mergeByUpdatedAt(
+      state.pdfs,
+      Array.isArray(disk.pdfs) ? normalizeWorkspaceItems(disk.pdfs, 'pdf') : [],
+      combinedDeleted
+    );
+
+    if (docRes.changed || sheetRes.changed || slideRes.changed || pdfRes.changed) {
+      for (const d of docRes.merged) recordItemTypeHint(d.id, 'doc');
+      for (const s of sheetRes.merged) recordItemTypeHint(s.id, 'sheet');
+      for (const sl of slideRes.merged) recordItemTypeHint(sl.id, 'slide');
+      for (const p of pdfRes.merged) recordItemTypeHint(p.id, 'pdf');
+
+      useWorkspaceStore.setState({
+        documents: docRes.merged,
+        sheets: sheetRes.merged,
+        slides: slideRes.merged,
+        pdfs: pdfRes.merged,
+      });
+    }
+  } catch {
+    // Non-fatal if offline
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "docium": {
+      "command": "npx",
+      "args": ["tsx", "src/mcp/docium-mcp-server.ts"],
+      "cwd": "d:/Projects/Programming/Open Source/Docium",
+      "env": {
+        "DOCIUM_PORT": "3000"
+      }
+    }
+  }
+}
+

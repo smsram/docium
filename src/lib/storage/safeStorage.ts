@@ -96,6 +96,78 @@ function writeTitleJournal(state: Record<string, unknown>) {
   }
 }
 
+const DELETED_IDS_KEY = 'docium-workspace-deleted-v1';
+let lastSyncedWorkspaceSignature = '';
+
+export function recordDeletedWorkspaceItem(id: string) {
+  if (typeof window === 'undefined' || !id) return;
+  try {
+    const raw = window.localStorage.getItem(DELETED_IDS_KEY);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    map[id] = new Date().toISOString();
+    const entries = Object.entries(map);
+    if (entries.length > 200) {
+      entries.sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]));
+      window.localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Object.fromEntries(entries.slice(0, 200))));
+    } else {
+      window.localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+export function getDeletedWorkspaceItems(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DELETED_IDS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function buildWorkspaceItemsSignature(state: Record<string, unknown>, deletedIds: Record<string, string>): string {
+  const parts: string[] = [];
+  for (const key of ['documents', 'sheets', 'slides', 'pdfs'] as const) {
+    const list = state[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const rec = item as Record<string, unknown>;
+      if (rec?.id) {
+        parts.push(`${key}:${rec.id}:${rec.updatedAt || ''}:${rec.trashed ? 1 : 0}`);
+      }
+    }
+  }
+  const delKeys = Object.keys(deletedIds);
+  if (delKeys.length > 0) parts.push(`del:${delKeys.length}:${deletedIds[delKeys[delKeys.length - 1]] || ''}`);
+  return parts.join('|');
+}
+
+function syncWorkspaceToDiskBackground(state: Record<string, unknown>) {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  const deletedIds = getDeletedWorkspaceItems();
+  const sig = buildWorkspaceItemsSignature(state, deletedIds);
+  if (sig === lastSyncedWorkspaceSignature) return;
+  lastSyncedWorkspaceSignature = sig;
+
+  void fetch('/api/mcp/workspace', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({
+      action: 'sync_from_browser',
+      deletedIds,
+      documents: Array.isArray(state.documents) ? state.documents : [],
+      sheets: Array.isArray(state.sheets) ? state.sheets : [],
+      slides: Array.isArray(state.slides) ? state.slides : [],
+      pdfs: Array.isArray(state.pdfs) ? state.pdfs : [],
+    }),
+  }).catch(() => {
+    // Non-fatal if server is offline or restarting
+  });
+}
+
 /** Reconciles backup titles from the synchronous journal into the freshly loaded state (object mutation, no re-stringify). */
 function applyTitleJournal(state: Record<string, unknown> | undefined) {
   try {
@@ -203,6 +275,9 @@ export function createDeferredWorkspaceStorage<S>(): PersistStorage<S, Promise<v
           `${name}-bootstrap`,
           JSON.stringify({ state: bootstrapState, version: value.version })
         );
+
+        // 3. Fire-and-forget disk workspace mirror (only when item metadata/timestamps changed)
+        syncWorkspaceToDiskBackground(state);
       }
     } catch (err: unknown) {
       const error = err as { name?: string; code?: number };

@@ -25,6 +25,7 @@ import {
   Palette,
   SlidersHorizontal,
   Plug,
+  Server,
   PanelLeft,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -279,6 +280,15 @@ export function CommandPalette() {
         category: 'Navigation',
         icon: <Plug className="w-4 h-4" />,
         action: () => navigateTo('/settings/integrations'),
+      },
+      {
+        id: 'nav-settings-mcp',
+        label: 'Settings: MCP Server',
+        description: 'Connect external agents (Antigravity, Claude, Cursor) via MCP',
+        category: 'Navigation',
+        keywords: 'mcp model context protocol agent headless server stdio',
+        icon: <Server className="w-4 h-4" />,
+        action: () => navigateTo('/settings/mcp'),
       },
     ];
 

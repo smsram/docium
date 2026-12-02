@@ -2281,11 +2281,11 @@ function collectDocumentFonts(nodes: any[]): { dominantFont: string; allFonts: S
   return { dominantFont, allFonts };
 }
 
-export async function exportToDocx(
+export async function generateDocxBlob(
   title: string,
   htmlContent: string,
   options?: DocxExportOptions
-): Promise<void> {
+): Promise<Blob> {
   const cleanTitle = title || 'Untitled Document';
   const pageSizeKey = options?.pageSize && options.pageSize !== 'custom' ? options.pageSize : 'A4';
   const paperMm = PAPER_SIZES_MM[pageSizeKey] || PAPER_SIZES_MM.A4;
@@ -2633,7 +2633,16 @@ export async function exportToDocx(
     ],
   });
 
-  const blob = await Packer.toBlob(wordDoc);
+  return await Packer.toBlob(wordDoc);
+}
+
+export async function exportToDocx(
+  title: string,
+  htmlContent: string,
+  options?: DocxExportOptions
+): Promise<void> {
+  const cleanTitle = title || 'Untitled Document';
+  const blob = await generateDocxBlob(cleanTitle, htmlContent, options);
   downloadBlob(blob, `${cleanTitle.toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'document'}.docx`);
 }
 

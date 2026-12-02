@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import { WorkspaceAI } from '@/components/workspace/WorkspaceAI';
@@ -25,7 +25,10 @@ function formatRelativeChatTime(iso?: string): string {
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+const emptySubscribe = () => () => {};
+
 export default function AiChatPage() {
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const {
     generalConversations,
     activeGeneralId,
@@ -172,10 +175,10 @@ export default function AiChatPage() {
                       <p className="truncate text-xs">{conv.title}</p>
                       <p className="text-[10px] font-normal text-[var(--text-muted)] flex items-center gap-1.5">
                         <span>{msgCount === 0 ? 'Empty' : `${msgCount} msg${msgCount === 1 ? '' : 's'}`}</span>
-                        {conv.updatedAt && (
+                        {mounted && conv.updatedAt && (
                           <>
                             <span>•</span>
-                            <span>{formatRelativeChatTime(conv.updatedAt)}</span>
+                            <span suppressHydrationWarning>{formatRelativeChatTime(conv.updatedAt)}</span>
                           </>
                         )}
                       </p>

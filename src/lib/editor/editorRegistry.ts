@@ -81,6 +81,54 @@ class DocumentEditorRegistry {
   private activeDocumentId: string | null = null;
   private listeners = new Set<(docId: string, editor: Editor | null) => void>();
   private waitResolvers = new Map<string, Array<(editor: Editor) => void>>();
+  private aiBatchDepth = new Map<string, number>();
+  private aiBatchListeners = new Map<string, Set<(phase: 'begin' | 'end') => void>>();
+
+  public beginAiBatch(documentId: string): void {
+    if (!documentId) return;
+    const prev = this.aiBatchDepth.get(documentId) || 0;
+    this.aiBatchDepth.set(documentId, prev + 1);
+    if (prev === 0) {
+      this.aiBatchListeners.get(documentId)?.forEach((cb) => {
+        try {
+          cb('begin');
+        } catch {
+          // ignore
+        }
+      });
+    }
+  }
+
+  public endAiBatch(documentId: string): void {
+    if (!documentId) return;
+    const cur = this.aiBatchDepth.get(documentId) || 0;
+    if (cur <= 1) {
+      this.aiBatchDepth.delete(documentId);
+      this.aiBatchListeners.get(documentId)?.forEach((cb) => {
+        try {
+          cb('end');
+        } catch {
+          // ignore
+        }
+      });
+    } else {
+      this.aiBatchDepth.set(documentId, cur - 1);
+    }
+  }
+
+  public isInAiBatch(documentId: string): boolean {
+    return (this.aiBatchDepth.get(documentId) || 0) > 0;
+  }
+
+  public subscribeAiBatch(documentId: string, cb: (phase: 'begin' | 'end') => void): () => void {
+    if (!this.aiBatchListeners.has(documentId)) {
+      this.aiBatchListeners.set(documentId, new Set());
+    }
+    this.aiBatchListeners.get(documentId)!.add(cb);
+    return () => {
+      this.aiBatchListeners.get(documentId)?.delete(cb);
+    };
+  }
 
   /**
    * Register a mounted Tiptap Editor instance for a given document.

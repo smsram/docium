@@ -368,6 +368,57 @@ function mapTransitionTag(slide: SlidePage): string {
   }
 }
 
+async function resolveLocalImageToDataUri(
+  src: string | undefined,
+  cache: Map<string, string>
+): Promise<string | undefined> {
+  if (!src || src.startsWith('data:image/')) return src;
+  if (!src.startsWith('/templates-media/')) return src;
+  const cached = cache.get(src);
+  if (cached) return cached;
+
+  const extRaw = src.split('.').pop()?.toLowerCase() || 'png';
+  const mime =
+    extRaw === 'jpg' || extRaw === 'jpeg'
+      ? 'image/jpeg'
+      : extRaw === 'webp'
+      ? 'image/webp'
+      : extRaw === 'avif'
+      ? 'image/avif'
+      : extRaw === 'svg'
+      ? 'image/svg+xml'
+      : 'image/png';
+
+  try {
+    if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+      const res = await fetch(src);
+      if (!res.ok) return src;
+      const ab = await res.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const dataUri = `data:${mime};base64,${btoa(bin)}`;
+      cache.set(src, dataUri);
+      return dataUri;
+    } else {
+      const fsMod = await import(/*turbopackIgnore: true*/ 'node:fs');
+      const pathMod = await import(/*turbopackIgnore: true*/ 'node:path');
+      const diskPath = pathMod.join(process.cwd(), 'public', src.slice(1));
+      if (fsMod.existsSync(/*turbopackIgnore: true*/ diskPath)) {
+        const b64 = fsMod.readFileSync(/*turbopackIgnore: true*/ diskPath).toString('base64');
+        const dataUri = `data:${mime};base64,${b64}`;
+        cache.set(src, dataUri);
+        return dataUri;
+      }
+    }
+  } catch {
+    // Keep original string if asset cannot be read
+  }
+  return src;
+}
+
 /**
  * Pure-JS PowerPoint (.pptx) Exporter via JSZip.
  * Exports slides, positioned shapes, formatted typography, tables, charts (summary table/box),
@@ -381,7 +432,30 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
   const slideRels: string[][] = [];
   const slideMediaCounter = { count: 0 };
 
-  doc.slides.forEach((slide, sIdx) => {
+  const mediaCache = new Map<string, string>();
+  const resolvedSlides = await Promise.all(
+    doc.slides.map(async (slide) => {
+      const bgImage = await resolveLocalImageToDataUri(slide.bgImage, mediaCache);
+      const elements = await Promise.all(
+        slide.elements.map(async (el) => {
+          const nextContent =
+            el.type === 'image' ? await resolveLocalImageToDataUri(el.content, mediaCache) : el.content;
+          const nextCardImg = el.cardData?.imageUrl
+            ? await resolveLocalImageToDataUri(el.cardData.imageUrl, mediaCache)
+            : el.cardData?.imageUrl;
+          if (nextContent === el.content && nextCardImg === el.cardData?.imageUrl) return el;
+          return {
+            ...el,
+            content: nextContent ?? el.content,
+            cardData: el.cardData ? { ...el.cardData, imageUrl: nextCardImg } : el.cardData,
+          };
+        })
+      );
+      return { ...slide, bgImage, elements };
+    })
+  );
+
+  resolvedSlides.forEach((slide, sIdx) => {
     const theme = getThemeDefinition(slide.theme || doc.theme);
     const bgHex = toHex6(slide.bgColor || theme.bgColor, 'FFFFFF');
     const relsForSlide: string[] = [

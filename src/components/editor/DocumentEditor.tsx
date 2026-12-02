@@ -3,6 +3,7 @@
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { Minimize2 } from 'lucide-react';
 import { useEditor } from '@tiptap/react';
+import { undoDepth, closeHistory } from '@tiptap/pm/history';
 import StarterKit from '@tiptap/starter-kit';
 import { TableRow } from '@tiptap/extension-table-row';
 import TextAlign from '@tiptap/extension-text-align';
@@ -231,8 +232,22 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
     pageBorderWidth: number;
     pageBorderOffset: 'edge' | 'margin' | 'wide';
   };
-  const layoutUndoRef = useRef<LayoutSnapshot[]>([]);
-  const layoutRedoRef = useRef<LayoutSnapshot[]>([]);
+  type DocHistoryEntry =
+    | { kind: 'content' }
+    | { kind: 'layout'; before: LayoutSnapshot; after: LayoutSnapshot; groupKey?: string; ts: number }
+    | {
+        kind: 'ai_batch';
+        beforeHtml: string;
+        afterHtml: string;
+        beforeLayout: LayoutSnapshot;
+        afterLayout: LayoutSnapshot;
+      };
+  const docUndoRef = useRef<DocHistoryEntry[]>([]);
+  const docRedoRef = useRef<DocHistoryEntry[]>([]);
+  const isReplayingHistoryRef = useRef(false);
+  const prevUndoDepthRef = useRef(0);
+  const editorInstanceRef = useRef<ReturnType<typeof useEditor>>(null);
+  const aiBatchStartRef = useRef<{ beforeHtml: string; beforeLayout: LayoutSnapshot } | null>(null);
   const [layoutHistoryTick, setLayoutHistoryTick] = useState(0);
 
   const captureLayoutSnapshot = useCallback(
@@ -315,12 +330,42 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
     [documentId, updateDocument]
   );
 
-  const recordLayoutUndoPoint = useCallback(() => {
-    layoutUndoRef.current.push(captureLayoutSnapshot());
-    if (layoutUndoRef.current.length > 40) layoutUndoRef.current.shift();
-    layoutRedoRef.current = [];
-    setLayoutHistoryTick((t) => t + 1);
-  }, [captureLayoutSnapshot]);
+  const captureLayoutSnapshotRef = useRef(captureLayoutSnapshot);
+  captureLayoutSnapshotRef.current = captureLayoutSnapshot;
+  const applyLayoutSnapshotRef = useRef(applyLayoutSnapshot);
+  applyLayoutSnapshotRef.current = applyLayoutSnapshot;
+
+  const updateLayoutWithUndo = useCallback(
+    (patch: Partial<LayoutSnapshot>, groupKey?: string) => {
+      const before = captureLayoutSnapshot();
+      const after: LayoutSnapshot = { ...before, ...patch };
+      applyLayoutSnapshot(after);
+
+      if (!editorRegistry.isInAiBatch(documentId) && !isReplayingHistoryRef.current) {
+        const now = performance.now();
+        const top = docUndoRef.current[docUndoRef.current.length - 1];
+        if (groupKey && top?.kind === 'layout' && top.groupKey === groupKey && now - top.ts < 450) {
+          top.after = after;
+          top.ts = now;
+        } else {
+          docUndoRef.current.push({ kind: 'layout', before, after, groupKey, ts: now });
+          if (docUndoRef.current.length > 60) docUndoRef.current.shift();
+        }
+        docRedoRef.current = [];
+        setLayoutHistoryTick((t) => t + 1);
+        const ed = editorInstanceRef.current;
+        if (ed && !ed.isDestroyed && ed.view) {
+          try {
+            ed.view.dispatch(closeHistory(ed.state.tr));
+            prevUndoDepthRef.current = undoDepth(ed.state);
+          } catch {
+            // non-fatal
+          }
+        }
+      }
+    },
+    [captureLayoutSnapshot, applyLayoutSnapshot, documentId]
+  );
 
   // Modals state
   const [pageSetupModalOpen, setPageSetupModalOpen] = useState(false);
@@ -525,7 +570,66 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
         setSaveStatus('saved');
       }, 700);
     },
+    onTransaction: ({ editor: activeEd, transaction }) => {
+      if (isReplayingHistoryRef.current) return;
+      if (editorRegistry.isInAiBatch(documentId)) return;
+      if (!transaction.docChanged || transaction.getMeta('addToHistory') === false) return;
+      const newDepth = undoDepth(activeEd.state);
+      if (newDepth > prevUndoDepthRef.current) {
+        const diff = newDepth - prevUndoDepthRef.current;
+        for (let i = 0; i < diff; i++) {
+          docUndoRef.current.push({ kind: 'content' });
+        }
+        if (docUndoRef.current.length > 80) docUndoRef.current.splice(0, docUndoRef.current.length - 80);
+        docRedoRef.current = [];
+        setLayoutHistoryTick((t) => t + 1);
+      }
+      prevUndoDepthRef.current = newDepth;
+    },
   });
+
+  editorInstanceRef.current = editor;
+
+  useEffect(() => {
+    if (!documentId) return;
+    return editorRegistry.subscribeAiBatch(documentId, (phase) => {
+      const ed = editorInstanceRef.current;
+      if (phase === 'begin') {
+        aiBatchStartRef.current = {
+          beforeHtml: ed && !ed.isDestroyed ? ed.getHTML() : doc?.content || '<p></p>',
+          beforeLayout: captureLayoutSnapshotRef.current(),
+        };
+      } else if (phase === 'end' && aiBatchStartRef.current) {
+        const startSnap = aiBatchStartRef.current;
+        aiBatchStartRef.current = null;
+        const afterHtml = ed && !ed.isDestroyed ? ed.getHTML() : doc?.content || '<p></p>';
+        const afterLayout = captureLayoutSnapshotRef.current();
+        const htmlChanged = afterHtml !== startSnap.beforeHtml;
+        const layoutChanged = JSON.stringify(afterLayout) !== JSON.stringify(startSnap.beforeLayout);
+        if (htmlChanged || layoutChanged) {
+          // Remove any fragmented steps that may have snuck in during this batch
+          if (ed && !ed.isDestroyed && ed.view) {
+            try {
+              ed.view.dispatch(closeHistory(ed.state.tr));
+              prevUndoDepthRef.current = undoDepth(ed.state);
+            } catch {
+              // non-fatal
+            }
+          }
+          docUndoRef.current.push({
+            kind: 'ai_batch',
+            beforeHtml: startSnap.beforeHtml,
+            afterHtml,
+            beforeLayout: startSnap.beforeLayout,
+            afterLayout,
+          });
+          if (docUndoRef.current.length > 80) docUndoRef.current.shift();
+          docRedoRef.current = [];
+          setLayoutHistoryTick((t) => t + 1);
+        }
+      }
+    });
+  }, [documentId, doc?.content]);
 
   // Clean up debounce timer on unmount to prevent null editor.view crash
   useEffect(() => {
@@ -538,32 +642,86 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
   }, []);
 
   const handleUnifiedUndo = useCallback(() => {
-    if (editor && !editor.isDestroyed && editor.can().undo()) {
-      editor.chain().focus().undo().run();
+    if (docUndoRef.current.length === 0) {
+      if (editor && !editor.isDestroyed && editor.can().undo()) {
+        isReplayingHistoryRef.current = true;
+        try {
+          editor.chain().focus().undo().run();
+          prevUndoDepthRef.current = undoDepth(editor.state);
+        } finally {
+          isReplayingHistoryRef.current = false;
+        }
+      }
       return;
     }
-    if (layoutUndoRef.current.length > 0) {
-      const prev = layoutUndoRef.current.pop()!;
-      layoutRedoRef.current.push(captureLayoutSnapshot());
-      applyLayoutSnapshot(prev);
+
+    const entry = docUndoRef.current.pop()!;
+    isReplayingHistoryRef.current = true;
+    try {
+      if (entry.kind === 'content') {
+        if (editor && !editor.isDestroyed && editor.can().undo()) {
+          editor.chain().focus().undo().run();
+          prevUndoDepthRef.current = undoDepth(editor.state);
+          docRedoRef.current.push({ kind: 'content' });
+        }
+      } else if (entry.kind === 'layout') {
+        applyLayoutSnapshot(entry.before);
+        docRedoRef.current.push(entry);
+      } else if (entry.kind === 'ai_batch') {
+        if (editor && !editor.isDestroyed) {
+          editor.chain().setMeta('addToHistory', false).setContent(entry.beforeHtml).run();
+          prevUndoDepthRef.current = undoDepth(editor.state);
+        }
+        applyLayoutSnapshot(entry.beforeLayout);
+        docRedoRef.current.push(entry);
+      }
       setLayoutHistoryTick((t) => t + 1);
+    } finally {
+      isReplayingHistoryRef.current = false;
     }
-  }, [editor, captureLayoutSnapshot, applyLayoutSnapshot]);
+  }, [editor, applyLayoutSnapshot]);
 
   const handleUnifiedRedo = useCallback(() => {
-    if (editor && !editor.isDestroyed && editor.can().redo()) {
-      editor.chain().focus().redo().run();
+    if (docRedoRef.current.length === 0) {
+      if (editor && !editor.isDestroyed && editor.can().redo()) {
+        isReplayingHistoryRef.current = true;
+        try {
+          editor.chain().focus().redo().run();
+          prevUndoDepthRef.current = undoDepth(editor.state);
+        } finally {
+          isReplayingHistoryRef.current = false;
+        }
+      }
       return;
     }
-    if (layoutRedoRef.current.length > 0) {
-      const next = layoutRedoRef.current.pop()!;
-      layoutUndoRef.current.push(captureLayoutSnapshot());
-      applyLayoutSnapshot(next);
-      setLayoutHistoryTick((t) => t + 1);
-    }
-  }, [editor, captureLayoutSnapshot, applyLayoutSnapshot]);
 
-  // Global keyboard shortcuts: Escape Focus Mode, Ctrl+Shift+F, Ctrl+F Find & Replace, Ctrl+Z / Ctrl+Y Unified Undo/Redo
+    const entry = docRedoRef.current.pop()!;
+    isReplayingHistoryRef.current = true;
+    try {
+      if (entry.kind === 'content') {
+        if (editor && !editor.isDestroyed && editor.can().redo()) {
+          editor.chain().focus().redo().run();
+          prevUndoDepthRef.current = undoDepth(editor.state);
+          docUndoRef.current.push({ kind: 'content' });
+        }
+      } else if (entry.kind === 'layout') {
+        applyLayoutSnapshot(entry.after);
+        docUndoRef.current.push(entry);
+      } else if (entry.kind === 'ai_batch') {
+        if (editor && !editor.isDestroyed) {
+          editor.chain().setMeta('addToHistory', false).setContent(entry.afterHtml).run();
+          prevUndoDepthRef.current = undoDepth(editor.state);
+        }
+        applyLayoutSnapshot(entry.afterLayout);
+        docUndoRef.current.push(entry);
+      }
+      setLayoutHistoryTick((t) => t + 1);
+    } finally {
+      isReplayingHistoryRef.current = false;
+    }
+  }, [editor, applyLayoutSnapshot]);
+
+  // Global keyboard shortcuts (capture phase so Ctrl+Z/Y always respect unified content+layout chronology)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -590,20 +748,22 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
         window.dispatchEvent(new CustomEvent('docium:open-find-replace'));
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
         if (isExternalEditable) return;
-        if (!editor?.isFocused && layoutUndoRef.current.length > 0) {
+        if (docUndoRef.current.length > 0 || editor?.can().undo()) {
           e.preventDefault();
+          e.stopPropagation();
           handleUnifiedUndo();
         }
       } else if (mod && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
         if (isExternalEditable) return;
-        if (!editor?.isFocused && layoutRedoRef.current.length > 0) {
+        if (docRedoRef.current.length > 0 || editor?.can().redo()) {
           e.preventDefault();
+          e.stopPropagation();
           handleUnifiedRedo();
         }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isFocusMode, handleToggleFocusMode, editor, handleUnifiedUndo, handleUnifiedRedo]);
 
   // Register editor in central EditorRegistry with StrictMode remount safety
@@ -1024,34 +1184,20 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
     showPageNumbers?: boolean;
     differentFirstPage?: boolean;
   }) => {
-    setPageSize(settings.pageSize);
-    setOrientation(settings.orientation);
-    setMargins(settings.margins);
-    setMarginPreset(settings.marginPreset);
-    setColumns(settings.columns);
-    if (settings.headerText !== undefined) setHeaderText(settings.headerText);
-    if (settings.footerText !== undefined) setFooterText(settings.footerText);
-    if (settings.firstPageHeaderText !== undefined) setFirstPageHeaderText(settings.firstPageHeaderText);
-    if (settings.firstPageFooterText !== undefined) setFirstPageFooterText(settings.firstPageFooterText);
-    if (settings.showHeaderLine !== undefined) setShowHeaderLine(settings.showHeaderLine);
-    if (settings.showFooterLine !== undefined) setShowFooterLine(settings.showFooterLine);
-    if (settings.showPageNumbers !== undefined) setShowPageNumbers(settings.showPageNumbers);
-    if (settings.differentFirstPage !== undefined) setDifferentFirstPage(settings.differentFirstPage);
-
-    updateDocument(documentId, {
+    updateLayoutWithUndo({
       pageSize: settings.pageSize,
       orientation: settings.orientation,
       margins: settings.margins,
       marginPreset: settings.marginPreset,
       columns: settings.columns,
-      headerText: settings.headerText,
-      footerText: settings.footerText,
-      firstPageHeaderText: settings.firstPageHeaderText,
-      firstPageFooterText: settings.firstPageFooterText,
-      showHeaderLine: settings.showHeaderLine,
-      showFooterLine: settings.showFooterLine,
-      showPageNumbers: settings.showPageNumbers,
-      differentFirstPage: settings.differentFirstPage,
+      ...(settings.headerText !== undefined ? { headerText: settings.headerText } : {}),
+      ...(settings.footerText !== undefined ? { footerText: settings.footerText } : {}),
+      ...(settings.firstPageHeaderText !== undefined ? { firstPageHeaderText: settings.firstPageHeaderText } : {}),
+      ...(settings.firstPageFooterText !== undefined ? { firstPageFooterText: settings.firstPageFooterText } : {}),
+      ...(settings.showHeaderLine !== undefined ? { showHeaderLine: settings.showHeaderLine } : {}),
+      ...(settings.showFooterLine !== undefined ? { showFooterLine: settings.showFooterLine } : {}),
+      ...(settings.showPageNumbers !== undefined ? { showPageNumbers: settings.showPageNumbers } : {}),
+      ...(settings.differentFirstPage !== undefined ? { differentFirstPage: settings.differentFirstPage } : {}),
     });
   };
 
@@ -1125,8 +1271,8 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
           }}
           onUndo={handleUnifiedUndo}
           onRedo={handleUnifiedRedo}
-          canUndo={Boolean(editor?.can().undo()) || (layoutHistoryTick >= 0 && layoutUndoRef.current.length > 0)}
-          canRedo={Boolean(editor?.can().redo()) || (layoutHistoryTick >= 0 && layoutRedoRef.current.length > 0)}
+          canUndo={layoutHistoryTick >= 0 && (docUndoRef.current.length > 0 || Boolean(editor?.can().undo()))}
+          canRedo={layoutHistoryTick >= 0 && (docRedoRef.current.length > 0 || Boolean(editor?.can().redo()))}
           onExportDocx={() =>
             editor &&
             exportToDocx(title, editor.getHTML(), {
@@ -1226,64 +1372,20 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
           pageBorderColor={pageBorderColor}
           pageBorderWidth={pageBorderWidth}
           pageBorderOffset={pageBorderOffset}
-          onChangePageSize={(sz) => {
-            recordLayoutUndoPoint();
-            setPageSize(sz);
-            updateDocument(documentId, { pageSize: sz });
-          }}
-          onChangeOrientation={(ort) => {
-            recordLayoutUndoPoint();
-            setOrientation(ort);
-            updateDocument(documentId, { orientation: ort });
-          }}
+          onChangePageSize={(sz) => updateLayoutWithUndo({ pageSize: sz })}
+          onChangeOrientation={(ort) => updateLayoutWithUndo({ orientation: ort })}
           onChangeMarginPreset={(p) => {
-            recordLayoutUndoPoint();
-            setMarginPreset(p);
             const resolved = getResolvedMargins(p);
-            setMargins(resolved);
-            updateDocument(documentId, { marginPreset: p, margins: resolved });
+            updateLayoutWithUndo({ marginPreset: p, margins: resolved });
           }}
-          onChangeMargins={(m) => {
-            recordLayoutUndoPoint();
-            setMargins(m);
-            setMarginPreset('custom');
-            updateDocument(documentId, { margins: m, marginPreset: 'custom' });
-          }}
-          onChangeColumns={(col) => {
-            recordLayoutUndoPoint();
-            setColumns(col);
-            updateDocument(documentId, { columns: col });
-          }}
-          onChangeWatermark={(wm) => {
-            recordLayoutUndoPoint();
-            setWatermarkText(wm);
-            updateDocument(documentId, { watermarkText: wm });
-          }}
-          onChangePageColor={(pc) => {
-            recordLayoutUndoPoint();
-            setPageColor(pc);
-            updateDocument(documentId, { pageColor: pc });
-          }}
-          onChangePageBorder={(pb) => {
-            recordLayoutUndoPoint();
-            setPageBorder(pb);
-            updateDocument(documentId, { pageBorder: pb });
-          }}
-          onChangePageBorderColor={(pbc) => {
-            recordLayoutUndoPoint();
-            setPageBorderColor(pbc);
-            updateDocument(documentId, { pageBorderColor: pbc });
-          }}
-          onChangePageBorderWidth={(pbw) => {
-            recordLayoutUndoPoint();
-            setPageBorderWidth(pbw);
-            updateDocument(documentId, { pageBorderWidth: pbw });
-          }}
-          onChangePageBorderOffset={(pbo) => {
-            recordLayoutUndoPoint();
-            setPageBorderOffset(pbo);
-            updateDocument(documentId, { pageBorderOffset: pbo });
-          }}
+          onChangeMargins={(m) => updateLayoutWithUndo({ margins: m, marginPreset: 'custom' })}
+          onChangeColumns={(col) => updateLayoutWithUndo({ columns: col })}
+          onChangeWatermark={(wm) => updateLayoutWithUndo({ watermarkText: wm }, 'watermark')}
+          onChangePageColor={(pc) => updateLayoutWithUndo({ pageColor: pc })}
+          onChangePageBorder={(pb) => updateLayoutWithUndo({ pageBorder: pb })}
+          onChangePageBorderColor={(pbc) => updateLayoutWithUndo({ pageBorderColor: pbc })}
+          onChangePageBorderWidth={(pbw) => updateLayoutWithUndo({ pageBorderWidth: pbw })}
+          onChangePageBorderOffset={(pbo) => updateLayoutWithUndo({ pageBorderOffset: pbo })}
           onOpenLinkModal={() => setLinkModalOpen(true)}
           onOpenCitationModal={() => setCitationModalOpen(true)}
           onOpenPageSetupModal={() => setPageSetupModalOpen(true)}
@@ -1291,11 +1393,7 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
           onOpenChartModal={() => setChartModalOpen(true)}
           onOpenDrawingModal={() => setDrawingModalOpen(true)}
           onOpenEquationModal={() => setEquationModalOpen(true)}
-          onEnablePageNumbers={() => {
-            const next = !showPageNumbers;
-            setShowPageNumbers(next);
-            updateDocument(documentId, { showPageNumbers: next });
-          }}
+          onEnablePageNumbers={() => updateLayoutWithUndo({ showPageNumbers: !showPageNumbers })}
           citations={citations}
           commentsCount={comments.length}
           unresolvedCount={unresolvedCommentsCount}
@@ -1340,11 +1438,9 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
             <DocumentRuler
               pageDimensions={pageDimensions}
               zoomLevel={zoomLevel}
-              onUpdateMargins={(newMargins) => {
-                setMargins(newMargins);
-                setMarginPreset('custom');
-                updateDocument(documentId, { margins: newMargins, marginPreset: 'custom' });
-              }}
+              onUpdateMargins={(newMargins) =>
+                updateLayoutWithUndo({ margins: newMargins, marginPreset: 'custom' }, 'h-ruler-margins')
+              }
             />
           )}
 
@@ -1354,12 +1450,9 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
               <VerticalRuler
                 pageDimensions={pageDimensions}
                 zoomLevel={zoomLevel}
-                onUpdateMargins={(newMargins) => {
-                  recordLayoutUndoPoint();
-                  setMargins(newMargins);
-                  setMarginPreset('custom');
-                  updateDocument(documentId, { margins: newMargins, marginPreset: 'custom' });
-                }}
+                onUpdateMargins={(newMargins) =>
+                  updateLayoutWithUndo({ margins: newMargins, marginPreset: 'custom' }, 'v-ruler-margins')
+                }
               />
             )}
 
@@ -1374,40 +1467,18 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
             footerAlign={footerAlign}
             firstPageHeaderText={firstPageHeaderText}
             firstPageFooterText={firstPageFooterText}
-            onUpdateHeaderText={(txt) => {
-              setHeaderText(txt);
-              updateDocument(documentId, { headerText: txt });
-            }}
-            onUpdateFooterText={(txt) => {
-              setFooterText(txt);
-              updateDocument(documentId, { footerText: txt });
-            }}
-            onUpdateHeaderAlign={(al) => {
-              setHeaderAlign(al);
-              updateDocument(documentId, { headerAlign: al });
-            }}
-            onUpdateFooterAlign={(al) => {
-              setFooterAlign(al);
-              updateDocument(documentId, { footerAlign: al });
-            }}
-            onUpdateFirstPageHeaderText={(txt) => {
-              setFirstPageHeaderText(txt);
-              updateDocument(documentId, { firstPageHeaderText: txt });
-            }}
-            onUpdateFirstPageFooterText={(txt) => {
-              setFirstPageFooterText(txt);
-              updateDocument(documentId, { firstPageFooterText: txt });
-            }}
+            onUpdateHeaderText={(txt) => updateLayoutWithUndo({ headerText: txt })}
+            onUpdateFooterText={(txt) => updateLayoutWithUndo({ footerText: txt })}
+            onUpdateHeaderAlign={(al) => updateLayoutWithUndo({ headerAlign: al })}
+            onUpdateFooterAlign={(al) => updateLayoutWithUndo({ footerAlign: al })}
+            onUpdateFirstPageHeaderText={(txt) => updateLayoutWithUndo({ firstPageHeaderText: txt })}
+            onUpdateFirstPageFooterText={(txt) => updateLayoutWithUndo({ firstPageFooterText: txt })}
             showHeaderLine={showHeaderLine}
             showFooterLine={showFooterLine}
             showPageNumbers={showPageNumbers}
             pageNumberPosition={pageNumberPosition}
             differentFirstPage={differentFirstPage}
-            onToggleDifferentFirstPage={() => {
-              const next = !differentFirstPage;
-              setDifferentFirstPage(next);
-              updateDocument(documentId, { differentFirstPage: next });
-            }}
+            onToggleDifferentFirstPage={() => updateLayoutWithUndo({ differentFirstPage: !differentFirstPage })}
             columns={columns}
             showFormattingMarks={showFormattingMarks}
             watermarkText={watermarkText}
@@ -1663,34 +1734,43 @@ export function DocumentEditor({ documentId, showBackToHome = false }: DocumentE
             }
 
             if (action === 'modify_page_layout') {
-              recordLayoutUndoPoint();
-              if (payload.pageSize) setPageSize(payload.pageSize as DocumentPageSize);
-              if (payload.orientation) setOrientation(payload.orientation as DocumentOrientation);
-              if (payload.marginPreset) setMarginPreset(payload.marginPreset as MarginPreset);
-              if (payload.margins) {
-                const resolved = typeof payload.margins === 'string'
-                  ? getResolvedMargins(payload.margins as MarginPreset)
-                  : (payload.margins as DocumentMargins);
-                setMargins(resolved);
-              }
-              if (payload.columns) setColumns(Number(payload.columns) as 1 | 2 | 3);
-              if (payload.headerText !== undefined) setHeaderText(String(payload.headerText));
-              if (payload.footerText !== undefined) setFooterText(String(payload.footerText));
-              if (payload.headerAlign !== undefined) setHeaderAlign(payload.headerAlign as 'left' | 'center' | 'right');
-              if (payload.footerAlign !== undefined) setFooterAlign(payload.footerAlign as 'left' | 'center' | 'right');
-              if (payload.firstPageHeaderText !== undefined) setFirstPageHeaderText(String(payload.firstPageHeaderText));
-              if (payload.firstPageFooterText !== undefined) setFirstPageFooterText(String(payload.firstPageFooterText));
-              if (payload.showHeaderLine !== undefined) setShowHeaderLine(Boolean(payload.showHeaderLine));
-              if (payload.showFooterLine !== undefined) setShowFooterLine(Boolean(payload.showFooterLine));
-              if (payload.showPageNumbers !== undefined) setShowPageNumbers(Boolean(payload.showPageNumbers));
-              if (payload.pageNumberPosition !== undefined) setPageNumberPosition(payload.pageNumberPosition as 'bottom-center' | 'bottom-right' | 'top-right');
-              if (payload.differentFirstPage !== undefined) setDifferentFirstPage(Boolean(payload.differentFirstPage));
-              if (payload.watermarkText !== undefined) setWatermarkText(String(payload.watermarkText));
-              if (payload.pageColor !== undefined) setPageColor(String(payload.pageColor));
-              if (payload.pageBorder !== undefined) setPageBorder(payload.pageBorder as 'none' | 'box' | 'shadow' | 'double' | 'accent');
-              if (payload.pageBorderColor !== undefined) setPageBorderColor(String(payload.pageBorderColor));
-              if (payload.pageBorderWidth !== undefined) setPageBorderWidth(Number(payload.pageBorderWidth));
-              if (payload.pageBorderOffset !== undefined) setPageBorderOffset(payload.pageBorderOffset as 'edge' | 'margin' | 'wide');
+              updateLayoutWithUndo({
+                ...(payload.pageSize ? { pageSize: payload.pageSize as DocumentPageSize } : {}),
+                ...(payload.orientation ? { orientation: payload.orientation as DocumentOrientation } : {}),
+                ...(payload.marginPreset ? { marginPreset: payload.marginPreset as MarginPreset } : {}),
+                ...(payload.margins
+                  ? {
+                      margins:
+                        typeof payload.margins === 'string'
+                          ? getResolvedMargins(payload.margins as MarginPreset)
+                          : (payload.margins as DocumentMargins),
+                    }
+                  : {}),
+                ...(payload.columns ? { columns: Number(payload.columns) as 1 | 2 | 3 } : {}),
+                ...(payload.headerText !== undefined ? { headerText: String(payload.headerText) } : {}),
+                ...(payload.footerText !== undefined ? { footerText: String(payload.footerText) } : {}),
+                ...(payload.headerAlign !== undefined ? { headerAlign: payload.headerAlign as 'left' | 'center' | 'right' } : {}),
+                ...(payload.footerAlign !== undefined ? { footerAlign: payload.footerAlign as 'left' | 'center' | 'right' } : {}),
+                ...(payload.firstPageHeaderText !== undefined ? { firstPageHeaderText: String(payload.firstPageHeaderText) } : {}),
+                ...(payload.firstPageFooterText !== undefined ? { firstPageFooterText: String(payload.firstPageFooterText) } : {}),
+                ...(payload.showHeaderLine !== undefined ? { showHeaderLine: Boolean(payload.showHeaderLine) } : {}),
+                ...(payload.showFooterLine !== undefined ? { showFooterLine: Boolean(payload.showFooterLine) } : {}),
+                ...(payload.showPageNumbers !== undefined ? { showPageNumbers: Boolean(payload.showPageNumbers) } : {}),
+                ...(payload.pageNumberPosition !== undefined
+                  ? { pageNumberPosition: payload.pageNumberPosition as 'bottom-center' | 'bottom-right' | 'top-right' }
+                  : {}),
+                ...(payload.differentFirstPage !== undefined ? { differentFirstPage: Boolean(payload.differentFirstPage) } : {}),
+                ...(payload.watermarkText !== undefined ? { watermarkText: String(payload.watermarkText) } : {}),
+                ...(payload.pageColor !== undefined ? { pageColor: String(payload.pageColor) } : {}),
+                ...(payload.pageBorder !== undefined
+                  ? { pageBorder: payload.pageBorder as 'none' | 'box' | 'shadow' | 'double' | 'accent' }
+                  : {}),
+                ...(payload.pageBorderColor !== undefined ? { pageBorderColor: String(payload.pageBorderColor) } : {}),
+                ...(payload.pageBorderWidth !== undefined ? { pageBorderWidth: Number(payload.pageBorderWidth) } : {}),
+                ...(payload.pageBorderOffset !== undefined
+                  ? { pageBorderOffset: payload.pageBorderOffset as 'edge' | 'margin' | 'wide' }
+                  : {}),
+              });
             }
 
             return editorRegistry.executeAction(

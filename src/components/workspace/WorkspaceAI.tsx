@@ -644,7 +644,9 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     const livePreStoreSlide =
       documentFormat === 'slide' ? livePreState.slides.find((sl) => sl.id === workspaceId) : undefined;
     const preUndoSlides = livePreStoreSlide ? livePreStoreSlide.slides : undefined;
-    if (documentFormat === 'sheet') {
+    if (documentFormat === 'doc') {
+      editorRegistry.beginAiBatch(workspaceId);
+    } else if (documentFormat === 'sheet') {
       sheetRegistry.beginAiBatch(workspaceId);
     } else if (documentFormat === 'slide') {
       slideRegistry.beginAiBatch(workspaceId);
@@ -1116,7 +1118,9 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         generationEndTime: Date.now(),
       });
     } finally {
-      if (documentFormat === 'sheet') {
+      if (documentFormat === 'doc') {
+        editorRegistry.endAiBatch(workspaceId);
+      } else if (documentFormat === 'sheet') {
         sheetRegistry.endAiBatch(workspaceId);
       } else if (documentFormat === 'slide') {
         slideRegistry.endAiBatch(workspaceId);

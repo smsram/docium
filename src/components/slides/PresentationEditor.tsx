@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/lib/store';
 import {
   EditorActionResult,
+  PresentationItem,
   SlideAnimationCategory,
   SlideAnimationConfig,
   SlideAnimationEffect,
@@ -13,6 +14,7 @@ import {
   SlideElement,
   SlideLayoutType,
   SlideMediaData,
+  SlideNumberConfig,
   SlidePage,
   SlideShapeKind,
   SlideThemeId,
@@ -149,9 +151,15 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
   const [bgImageUrlModalOpen, setBgImageUrlModalOpen] = useState(false);
   const [mediaUrlModal, setMediaUrlModal] = useState<{ open: boolean; kind: 'video' | 'audio' }>({ open: false, kind: 'video' });
 
-  // Undo / Redo Stacks + Clipboard
-  const undoStackRef = useRef<SlidePage[][]>([]);
-  const redoStackRef = useRef<SlidePage[][]>([]);
+  // Undo / Redo Stacks (slides + deck-level theme, aspectRatio, slideNumberConfig) + Clipboard
+  type DeckUndoSnapshot = {
+    slides: SlidePage[];
+    theme?: SlideThemeId;
+    aspectRatio?: SlideAspectRatio;
+    slideNumberConfig?: SlideNumberConfig;
+  };
+  const undoStackRef = useRef<DeckUndoSnapshot[]>([]);
+  const redoStackRef = useRef<DeckUndoSnapshot[]>([]);
   const [historyCounters, setHistoryCounters] = useState({ undo: 0, redo: 0 });
   const clipboardElementRef = useRef<SlideElement | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -159,6 +167,12 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
 
   // Zustand updates slide arrays immutably; direct O(1) structural snapshot avoids multi-MB base64 cloning lag during Undo/Redo.
   const cloneSlidesSafe = (list: SlidePage[]): SlidePage[] => [...list];
+  const captureDeckSnapshot = (live: PresentationItem): DeckUndoSnapshot => ({
+    slides: cloneSlidesSafe(live.slides),
+    theme: live.theme,
+    aspectRatio: live.aspectRatio,
+    slideNumberConfig: live.slideNumberConfig,
+  });
 
   const pulseSaved = useCallback(() => {
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
@@ -178,11 +192,23 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
   const pushUndoSnapshot = useCallback(() => {
     const liveDoc = useWorkspaceStore.getState().slides.find((s) => s.id === presentationId) || doc;
     if (!liveDoc) return;
-    undoStackRef.current.push(cloneSlidesSafe(liveDoc.slides));
+    undoStackRef.current.push(captureDeckSnapshot(liveDoc));
     if (undoStackRef.current.length > 50) undoStackRef.current.shift();
     redoStackRef.current = [];
     setHistoryCounters({ undo: undoStackRef.current.length, redo: 0 });
   }, [presentationId, doc]);
+
+  const applyDeckSnapshot = useCallback(
+    (snap: DeckUndoSnapshot, targetId: string) => {
+      updateSlide(targetId, {
+        slides: snap.slides,
+        theme: snap.theme,
+        aspectRatio: snap.aspectRatio,
+        slideNumberConfig: snap.slideNumberConfig,
+      });
+    },
+    [updateSlide]
+  );
 
   const handleUndo = useCallback(() => {
     const now = performance.now();
@@ -192,13 +218,13 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
     const liveDoc = useWorkspaceStore.getState().slides.find((s) => s.id === presentationId) || doc;
     if (!liveDoc) return;
     const prev = undoStackRef.current.pop()!;
-    redoStackRef.current.push(cloneSlidesSafe(liveDoc.slides));
+    redoStackRef.current.push(captureDeckSnapshot(liveDoc));
     if (redoStackRef.current.length > 50) redoStackRef.current.shift();
-    replacePresentationSlides(liveDoc.id, prev);
-    setActiveSlideIndex((i) => Math.max(0, Math.min(prev.length - 1, i)));
+    applyDeckSnapshot(prev, liveDoc.id);
+    setActiveSlideIndex((i) => Math.max(0, Math.min(prev.slides.length - 1, i)));
     setHistoryCounters({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
     pulseSaved();
-  }, [presentationId, doc, replacePresentationSlides, pulseSaved]);
+  }, [presentationId, doc, applyDeckSnapshot, pulseSaved]);
 
   const handleRedo = useCallback(() => {
     const now = performance.now();
@@ -208,10 +234,10 @@ export function PresentationEditor({ presentationId, showBackToHome = false }: P
     const liveDoc = useWorkspaceStore.getState().slides.find((s) => s.id === presentationId) || doc;
     if (!liveDoc) return;
     const next = redoStackRef.current.pop()!;
-    undoStackRef.current.push(cloneSlidesSafe(liveDoc.slides));
+    undoStackRef.current.push(captureDeckSnapshot(liveDoc));
     if (undoStackRef.current.length > 50) undoStackRef.current.shift();
-    replacePresentationSlides(liveDoc.id, next);
-    setActiveSlideIndex((i) => Math.max(0, Math.min(next.length - 1, i)));
+    applyDeckSnapshot(next, liveDoc.id);
+    setActiveSlideIndex((i) => Math.max(0, Math.min(next.slides.length - 1, i)));
     setHistoryCounters({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
     pulseSaved();
   }, [presentationId, doc, replacePresentationSlides, pulseSaved]);
