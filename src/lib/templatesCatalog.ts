@@ -159,51 +159,6 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
     `,
   },
   {
-    id: 'tpl-doc-quantum-architecture',
-    title: 'Post-Silicon Quantum Compute Roadmap',
-    type: 'doc',
-    category: 'Engineering',
-    badge: 'Indigo • Technical RFC',
-    icon: 'Cpu',
-    tags: ['Engineering', 'Quantum', 'Roadmap'],
-    description: 'Deep indigo technical whitepaper on cool slate paper with surface-code error budgets and cryogenic interconnect specs.',
-    previewSnippet: 'Fault-tolerant logical qubits, dilution cryostat thermal budgets & 2026–2030 fabrication gates.',
-    docLayout: {
-      columns: 1,
-      pageColor: '#F8FAFC',
-      pageBorder: 'accent',
-      pageBorderColor: '#4338CA',
-      margins: 'normal',
-      showPageNumbers: true,
-    },
-    content: `
-      <div style="background: #1E1B4B; color: #FFFFFF; padding: 18px 22px; border-radius: 10px; margin-bottom: 16px;">
-        <p style="font-size: 10px; letter-spacing: 1.6px; text-transform: uppercase; color: #A5B4FC; margin: 0 0 4px 0;">TECHNICAL WHITEPAPER · REV 3.2</p>
-        <h1 style="color: #FFFFFF; margin: 0;">Fault-Tolerant Quantum Systems Roadmap</h1>
-        <p style="color: #C7D2FE; margin: 6px 0 0 0;">Cryo-CMOS control planes, surface-code error suppression, and modular photonic interconnects.</p>
-      </div>
-      <h2>1. Breaking the Physical Qubit Bottleneck</h2>
-      <p>Scaling beyond 1,000 coupled qubits inside monolithic dilution refrigerators hits hard coaxial wiring and milli-kelvin cooling limits. Our architecture colocates low-dissipation 4K multiplexers alongside superconducting couplers.</p>
-      <h2>2. Fidelity &amp; Error Budget Targets</h2>
-      <table>
-        <thead><tr><th>Subsystem</th><th>2026 Baseline</th><th>2028 Target</th><th>Measurement Metric</th></tr></thead>
-        <tbody>
-          <tr><td>Two-Qubit Gate Fidelity</td><td>99.65%</td><td>99.94%</td><td>Interleaved Randomized Benchmarking</td></tr>
-          <tr><td>Logical Error Suppression</td><td>1.8x per d+2</td><td>4.2x per d+2</td><td>Distance-7 Surface Code</td></tr>
-          <tr><td>Optical Interconnect Loss</td><td>0.45 dB/km</td><td>0.12 dB/km</td><td>Coherent Bell State Transfer</td></tr>
-        </tbody>
-      </table>
-      <div style="background: #EEF2FF; border-left: 4px solid #4338CA; padding: 12px 14px; margin: 14px 0;">
-        <p style="margin: 0; color: #1E1B4B;"><strong>Deployment Milestone:</strong> Real-time FPGA syndromes decode surface-code lattices in under 420ns, outpacing qubit decoherence drift across continuous 1M-cycle runs.</p>
-      </div>
-      <h2>3. Cryogenic Compiler Pipeline</h2>
-      <ul>
-        <li><strong>Dynamic Crosstalk Scheduling:</strong> Routes entanglement pulses away from spectator frequency collisions automatically.</li>
-        <li><strong>Lattice Surgery Compilation:</strong> Packs T-state distillation factories tightly beside logical compute patches.</li>
-      </ul>
-    `,
-  },
-  {
     id: 'tpl-doc-academic-3col',
     title: 'Synaptic Plasticity & Memory Consolidation',
     type: 'doc',
@@ -260,11 +215,11 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
     title: 'SaaS Financial Model & ARR Forecast',
     type: 'sheet',
     category: 'Business',
-    badge: 'Emerald • 2 Tabs',
+    badge: 'Emerald • Charts & 2 Tabs',
     icon: 'Table',
-    tags: ['Finance', 'ARR', 'Forecast'],
-    description: '18-row executive SaaS P&L and unit economics model with dynamic quarterly SUM, Margin %, LTV:CAC, and Headcount tabs.',
-    previewSnippet: 'Quarterly Revenue, COGS, Gross Margin %, OpEx, EBITDA, Burn & LTV:CAC Unit Economics.',
+    tags: ['Finance', 'ARR', 'Charts'],
+    description: 'Executive SaaS P&L and unit economics model featuring live Revenue vs COGS & ARR trajectory graphs alongside dynamic formulas.',
+    previewSnippet: 'Quarterly Revenue & Margin graphs, Burn & LTV:CAC Unit Economics + Headcount Tab.',
     content: 'tpl-sheet-saas-financial',
     buildSheetData: () =>
       makeSheetResult([
@@ -375,6 +330,32 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
             E16: { value: '6.4', format: 'number2', bold: true },
             F16: { value: '=AVERAGE(B16:E16)', format: 'number2', bold: true, bg: '#E6F4EE' },
           },
+          charts: [
+            {
+              id: 'ch-saas-rev',
+              type: 'column',
+              title: 'Quarterly Revenue & Operating Mix',
+              dataRange: 'A1:E7',
+              x: 740,
+              y: 28,
+              width: 440,
+              height: 290,
+              showLegend: true,
+              palette: 'forest',
+            },
+            {
+              id: 'ch-saas-payroll',
+              type: 'area',
+              title: 'Subscription vs AI Revenue Trajectory',
+              dataRange: 'A3:E5',
+              x: 740,
+              y: 340,
+              width: 440,
+              height: 260,
+              showLegend: true,
+              palette: 'forest',
+            },
+          ],
         },
         {
           id: 's2',
@@ -414,11 +395,11 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
     title: 'Global SaaS Sales & Cohort Analytics',
     type: 'sheet',
     category: 'Business',
-    badge: 'Indigo • 2 Tabs',
+    badge: 'Indigo • Visual Graphs',
     icon: 'BarChart2',
-    tags: ['Sales', 'Cohorts', 'NRR'],
-    description: 'Deep-indigo revenue attainment & NRR cohort model with conditional Beat/Track formulas and regional breakdowns.',
-    previewSnippet: '16-row Regional Quota Tracker, NRR Expansion, Conditional =IF Status & Enterprise Cohorts.',
+    tags: ['Sales', 'Cohorts', 'Charts'],
+    description: 'Deep-indigo revenue attainment & NRR cohort analytics pairing regional quota vs closed ARR bar charts with retention graphs.',
+    previewSnippet: 'Regional Quota vs Closed ARR Graph, NRR Cohort Expansion Chart & Beat/Track Metrics.',
     content: 'tpl-sheet-saas-cohort',
     buildSheetData: () =>
       makeSheetResult([
@@ -508,6 +489,20 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
             D15: { value: '=B15/C15', format: 'percent' },
             E15: { value: 'Median', align: 'center', color: '#64748B' },
           },
+          charts: [
+            {
+              id: 'ch-cohort-sales',
+              type: 'bar',
+              title: 'Territory Closed ARR vs Quota',
+              dataRange: 'A1:C8',
+              x: 690,
+              y: 28,
+              width: 460,
+              height: 310,
+              showLegend: true,
+              palette: 'corporate',
+            },
+          ],
         },
         {
           id: 's2',
@@ -544,6 +539,20 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
             D5: { value: '=AVERAGE(D2:D4)', format: 'percent', bold: true, bg: '#EEF2FF' },
             E5: { value: '=SUM(E2:E4)', format: 'currency', bold: true, bg: '#E0E7FF' },
           },
+          charts: [
+            {
+              id: 'ch-cohort-line',
+              type: 'line',
+              title: 'Net Revenue Retention by Cohort',
+              dataRange: 'A1:B4',
+              x: 660,
+              y: 28,
+              width: 420,
+              height: 260,
+              showLegend: true,
+              palette: 'corporate',
+            },
+          ],
         },
       ]),
   },
@@ -552,11 +561,11 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
     title: 'Engineering Cloud & AI Inference Budget',
     type: 'sheet',
     category: 'Engineering',
-    badge: 'Slate • FinOps',
+    badge: 'Slate • FinOps Graphs',
     icon: 'Cpu',
-    tags: ['FinOps', 'GPU', 'Cloud'],
-    description: '16-row slate-and-amber FinOps ledger tracking GPU inference clusters, storage, egress, and cost-per-million tokens.',
-    previewSnippet: 'Cluster Compute, AI Token Inference, Vector Storage, Variance ($) & Share of Cloud Bill.',
+    tags: ['FinOps', 'GPU', 'Charts'],
+    description: 'FinOps budget tracker combining live doughnut spend allocation and budget vs actual variance charts across GPU clusters.',
+    previewSnippet: 'Interactive Spend Breakdown Doughnut + Budget vs Actual GPU Cluster Graph.',
     content: 'tpl-sheet-cloud-infra',
     buildSheetData: () =>
       makeSheetResult([
@@ -641,6 +650,32 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
             D14: { value: '=SUM(D2:D13)', format: 'currency', bold: true, bg: '#FEF3C7', color: '#92400E' },
             E14: { value: '=C14/B14', format: 'percent', bold: true, bg: '#FEF3C7', color: '#92400E' },
           },
+          charts: [
+            {
+              id: 'ch-finops-doughnut',
+              type: 'doughnut',
+              title: 'Actual Cloud Spend Share by Pool',
+              dataRange: 'A1:C7',
+              x: 720,
+              y: 28,
+              width: 440,
+              height: 290,
+              showLegend: true,
+              palette: 'vibrant',
+            },
+            {
+              id: 'ch-finops-variance',
+              type: 'column',
+              title: 'Budget vs Actual Infrastructure ($)',
+              dataRange: 'A1:C8',
+              x: 720,
+              y: 340,
+              width: 440,
+              height: 260,
+              showLegend: true,
+              palette: 'vibrant',
+            },
+          ],
         },
       ]),
   },
@@ -746,11 +781,11 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
     title: 'Growth Attribution & Channel ROAS Matrix',
     type: 'sheet',
     category: 'Marketing',
-    badge: 'Violet • Growth',
+    badge: 'Violet • Growth Charts',
     icon: 'TrendingUp',
-    tags: ['ROAS', 'Attribution', 'Pipeline'],
-    description: '16-row acquisition channel tracker calculating CAC, Blended ROAS, Payback, and Closed-Won Pipeline ROI.',
-    previewSnippet: 'Organic SEO, Paid Search, Events, Podcasts, Partner Co-Marketing, Blended CAC & Net ROAS.',
+    tags: ['ROAS', 'Attribution', 'Charts'],
+    description: 'Channel attribution dashboard pairing ROAS efficiency graphs and Spend vs Pipeline charts with full conversion formulas.',
+    previewSnippet: 'Ad Spend vs Closed ARR Chart, Pipeline Share Doughnut & Blended Net ROAS Matrix.',
     content: 'tpl-sheet-marketing-roi',
     buildSheetData: () =>
       makeSheetResult([
@@ -835,6 +870,20 @@ export const RICH_TEMPLATES: RichTemplateDefinition[] = [
             D14: { value: '=SUM(D2:D13)', format: 'currency', bold: true, bg: '#F5F3FF' },
             E14: { value: '=D14/B14', format: 'number2', bold: true, bg: '#EDE9FE', color: '#4C1D95' },
           },
+          charts: [
+            {
+              id: 'ch-growth-roas',
+              type: 'column',
+              title: 'Channel Spend vs Closed ARR ($)',
+              dataRange: 'A1:D7',
+              x: 680,
+              y: 28,
+              width: 450,
+              height: 300,
+              showLegend: true,
+              palette: 'vibrant',
+            },
+          ],
         },
       ]),
   },

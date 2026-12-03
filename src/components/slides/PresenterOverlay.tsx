@@ -325,12 +325,34 @@ export function RenderSlideStage({
   }, [prevSlide, slide, transType, isDualPush]);
 
   const hasLiveObjectMorph = !isDualPush && morphPairs.size > 0;
-  const transClass =
+  const transitionKey = `${slide.id}-t-${morphTick || 0}`;
+  const [settledTransKey, setSettledTransKey] = useState<string | null>(null);
+  const [settledAnimKeys, setSettledAnimKeys] = useState<Record<string, true>>({});
+
+  const isTransSettled = settledTransKey === transitionKey;
+
+  useEffect(() => {
+    setSettledAnimKeys({});
+  }, [transitionKey]);
+
+  const rawTransClass =
     isDualPush || hasLiveObjectMorph
       ? ''
       : transType && transType !== 'none'
       ? `ppt-trans-${transType}`
       : '';
+  const transClass = isTransSettled ? '' : rawTransClass;
+
+  useEffect(() => {
+    if (!rawTransClass && !isDualPush) {
+      setSettledTransKey(transitionKey);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSettledTransKey(transitionKey);
+    }, Math.max(460, transDur) + 80);
+    return () => clearTimeout(timer);
+  }, [rawTransClass, isDualPush, transDur, transitionKey]);
 
   // Run true 4-way dual-slide WAAPI Push (outgoing prevSlide + incoming curSlide move together as one connected canvas)
   useLayoutEffect(() => {
@@ -363,11 +385,12 @@ export function RenderSlideStage({
       [{ transform: currFrom }, { transform: 'translate3d(0, 0, 0)' }],
       { duration: dur, easing, fill: 'backwards' }
     );
+    a2.onfinish = () => setSettledTransKey(transitionKey);
     return () => {
       a1.cancel();
       a2.cancel();
     };
-  }, [isDualPush, pushDir, transDur, morphTick, slide.id]);
+  }, [isDualPush, pushDir, transDur, morphTick, slide.id, transitionKey]);
 
   // Run GPU-accelerated WAAPI FLIP Morph interpolation on matched morphId elements
   useLayoutEffect(() => {
@@ -375,6 +398,7 @@ export function RenderSlideStage({
     const stageEl = stageNodeRef.current;
     const stageRect = stageEl.getBoundingClientRect();
     if (!stageRect.width || !stageRect.height) return;
+    const activeScale = stageRect.width / canonicalW || 1;
 
     const anims: Animation[] = [];
     const nodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-id]');
@@ -385,12 +409,12 @@ export function RenderSlideStage({
       const toEl = slide.elements.find((e) => e.morphId === mId);
       if (!fromEl || !toEl) return;
 
-      // Exact center-pivot FLIP so concentric rotating wheels, cards, and images spin & scale around their true center
-      const fromCx = ((fromEl.x + fromEl.width / 2) / 100) * stageRect.width;
-      const fromCy = ((fromEl.y + fromEl.height / 2) / 100) * stageRect.height;
-      const toCx = ((toEl.x + toEl.width / 2) / 100) * stageRect.width;
-      const toCy = ((toEl.y + toEl.height / 2) / 100) * stageRect.height;
-      const dxPx = fromCx - toCx;
+      // Exact center-pivot FLIP in canonical stage pixel coordinates
+      const fromCx = ((fromEl.x + fromEl.width / 2) / 100) * canonicalW;
+      const fromCy = ((fromEl.y + fromEl.height / 2) / 100) * canonicalH;
+      const toCx = ((toEl.x + toEl.width / 2) / 100) * canonicalW;
+      const toCy = ((toEl.y + toEl.height / 2) / 100) * canonicalH;
+      const dxPx = (fromCx - toCx) * (activeScale > 0 ? 1 : 1);
       const dyPx = fromCy - toCy;
       const sx = toEl.width > 0 ? Math.max(0.05, fromEl.width / toEl.width) : 1;
       const sy = toEl.height > 0 ? Math.max(0.05, fromEl.height / toEl.height) : 1;
@@ -540,7 +564,12 @@ export function RenderSlideStage({
       className={`relative w-full ${aspectClass} overflow-hidden`}
     >
       <div
-        key={`${slide.id}-t-${morphTick || 0}`}
+        key={transitionKey}
+        onAnimationEnd={(e) => {
+          if (e.target === e.currentTarget && rawTransClass) {
+            setSettledTransKey(transitionKey);
+          }
+        }}
         style={{ background: bg, ['--ppt-trans-dur' as any]: `${transDur}ms` }}
         className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
       >
@@ -567,7 +596,7 @@ export function RenderSlideStage({
           className="pointer-events-none absolute inset-0 z-0"
         />
       )}
-      {isDualPush && prevSlide && (
+      {isDualPush && !isTransSettled && prevSlide && (
         <div data-push-prev="true" className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
           <SlideThumbnailPreview
             doc={doc}
@@ -641,8 +670,12 @@ export function RenderSlideStage({
           const isMorphEnter = Boolean(hasLiveObjectMorph && !isMorphMatched);
           const isGhost = el.opacity === 0;
 
-          // Zero-conflict guarantee: actively morphed elements use WAAPI Morph instead of conflicting CSS entrance keyframes
-          const suppressEntranceCss = isMorphMatched && anim?.category === 'entrance';
+          // Zero-conflict guarantee: actively morphed elements use WAAPI Morph instead of conflicting CSS entrance keyframes.
+          // Also drop settled entrance CSS classes on animationend so no stale `forwards` compositor layer shifts/blurs resting slides.
+          const elAnimKey = `${el.id}-${stepIndex}`;
+          const isEntranceAnim = anim?.category === 'entrance' || !anim?.category;
+          const isAnimSettled = Boolean(isEntranceAnim && settledAnimKeys[elAnimKey]);
+          const suppressEntranceCss = (isMorphMatched && anim?.category === 'entrance') || isAnimSettled;
           const animProps =
             anim && isTriggered && !suppressEntranceCss && !isGhost
               ? getAnimationCssProps(
@@ -698,6 +731,13 @@ export function RenderSlideStage({
                     }
                   : undefined
               }
+              onAnimationEnd={(e) => {
+                if (e.target === e.currentTarget && animProps && isEntranceAnim) {
+                  setSettledAnimKeys((prev) =>
+                    prev[elAnimKey] ? prev : { ...prev, [elAnimKey]: true }
+                  );
+                }
+              }}
               style={{
                 position: 'absolute',
                 left: `${el.x}%`,
@@ -706,7 +746,7 @@ export function RenderSlideStage({
                 height: `${el.height}%`,
                 zIndex: el.zIndex ?? 1,
                 opacity: el.opacity ?? 1,
-                transform: elTransformParts.length ? elTransformParts.join(' ') : undefined,
+                transform: hasLiveObjectMorph || !animProps ? (elTransformParts.length ? elTransformParts.join(' ') : undefined) : undefined,
                 transformOrigin: 'center center',
                 ...(animProps?.style || {}),
               }}
@@ -714,6 +754,16 @@ export function RenderSlideStage({
                 isJumpClickable ? 'cursor-pointer transition-transform hover:scale-105' : ''
               }`}
             >
+              <div
+                style={{
+                  transform:
+                    !hasLiveObjectMorph && animProps && elTransformParts.length
+                      ? elTransformParts.join(' ')
+                      : undefined,
+                  transformOrigin: 'center center',
+                }}
+                className="w-full h-full"
+              >
               {el.type === 'shape' ? (
                 <div className="relative w-full h-full flex items-center justify-center">
                   <SlideShapeSvg
@@ -850,6 +900,7 @@ export function RenderSlideStage({
                   )}
                 </div>
               )}
+              </div>
             </div>
           );
         })}
@@ -889,6 +940,21 @@ export function RenderSlideStage({
   );
 }
 
+function PresenterTimerBadge() {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const m = Math.floor(elapsedSec / 60).toString().padStart(2, '0');
+  const s = (elapsedSec % 60).toString().padStart(2, '0');
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-md bg-white/8 border border-white/10 px-2.5 py-0.5 font-mono text-emerald-300 shrink-0">
+      <Clock className="h-3 w-3" /> {m}:{s}
+    </span>
+  );
+}
+
 export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: PresenterOverlayProps) {
   const visibleSlides = useMemo(() => {
     const filtered = doc.slides.filter((s) => !s.hidden);
@@ -905,7 +971,6 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   const [laserEnabled, setLaserEnabled] = useState(false);
   const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
   const [screenMask, setScreenMask] = useState<'none' | 'black' | 'white'>('none');
-  const [elapsedSec, setElapsedSec] = useState(0);
 
   const baseSlide = visibleSlides[slideIdx];
   const virtualInfo = useMemo(() => countVirtualSceneStates(baseSlide), [baseSlide]);
@@ -976,12 +1041,6 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
     return () => clearTimeout(t);
   }, [curSlide, slideIdx, visibleSlides.length]);
 
-  // Presentation timer
-  useEffect(() => {
-    const id = setInterval(() => setElapsedSec((s) => s + 1), 1000);
-    return () => clearInterval(id);
-  }, []);
-
   const handleNext = () => {
     if (screenMask !== 'none') {
       setScreenMask('none');
@@ -1044,12 +1103,6 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const formatTimer = (sec: number) => {
-    const m = String(Math.floor(sec / 60)).padStart(2, '0');
-    const s = String(sec % 60).padStart(2, '0');
-    return `${m}:${s}`;
-  };
-
   if (mode === 'presenter') {
     return (
       <div className="fixed inset-0 z-50 bg-[#0E1113] text-white flex flex-col select-none">
@@ -1059,9 +1112,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
             <Monitor className="h-4 w-4 text-emerald-400 shrink-0" />
             <span className="font-semibold truncate">{doc.title}</span>
             <span className="hidden sm:inline text-zinc-500">Presenter View</span>
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-white/8 border border-white/10 px-2.5 py-0.5 font-mono text-emerald-300 shrink-0">
-              <Clock className="h-3 w-3" /> {formatTimer(elapsedSec)}
-            </span>
+            <PresenterTimerBadge />
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button onClick={() => setLaserEnabled((v) => !v)} className={`rounded-lg px-2.5 py-1 flex items-center gap-1.5 cursor-pointer transition-colors ${laserEnabled ? 'bg-rose-600 text-white' : 'bg-white/10 hover:bg-white/18 text-zinc-200'}`}>

@@ -6,8 +6,172 @@ import type { PresentationItem } from '@/lib/types';
 import { SlideThumbnailPreview } from '@/components/slides/SlideCanvasStage';
 import { RenderSlideStage } from '@/components/slides/PresenterOverlay';
 import { evaluateWorkbook } from '@/lib/sheets/formulaEngine';
-import { formatCellValue } from '@/lib/sheets/numberFormat';
-import { colIndexToLetter, formatCoord } from '@/lib/sheets/cellUtils';
+import { formatCellValue, extractNumericValue } from '@/lib/sheets/numberFormat';
+import { colIndexToLetter, formatCoord, parseRange } from '@/lib/sheets/cellUtils';
+import type { SheetChart } from '@/lib/types';
+
+const PREVIEW_CHART_PALETTES: Record<string, string[]> = {
+  forest: ['#245C45', '#398568', '#54B68E', '#84CC16', '#0D9488'],
+  corporate: ['#312E81', '#2563EB', '#3B82F6', '#60A5FA', '#6366F1'],
+  vibrant: ['#D97706', '#7C3AED', '#059669', '#E11D48', '#2563EB'],
+};
+
+interface ResolvedPreviewChart {
+  chart: SheetChart;
+  labels: string[];
+  values: number[];
+  secondaryValues?: number[];
+  colors: string[];
+}
+
+function MiniSheetChartSvg({ item, compact }: { item: ResolvedPreviewChart; compact?: boolean }) {
+  const { chart, labels, values, secondaryValues, colors } = item;
+  const maxVal = Math.max(1, ...values, ...(secondaryValues || []));
+
+  if (chart.type === 'pie' || chart.type === 'doughnut') {
+    const total = Math.max(1, values.reduce((a, b) => a + Math.max(0, b), 0));
+    let accAngle = -90;
+    const cx = 44;
+    const cy = 44;
+    const r = 34;
+    const innerR = chart.type === 'doughnut' ? 20 : 0;
+
+    return (
+      <div className="flex flex-col h-full justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 shadow-xs">
+        <div className="text-[8.5px] font-semibold text-[var(--text)] truncate">{chart.title}</div>
+        <div className="flex items-center justify-center gap-2.5 flex-1 min-h-0 py-1">
+          <svg viewBox="0 0 88 88" className={compact ? 'w-16 h-16 shrink-0' : 'w-24 h-24 shrink-0'}>
+            {values.slice(0, 5).map((val, idx) => {
+              const frac = Math.max(0, val) / total;
+              const sweep = Math.max(2, frac * 360);
+              const startRad = (accAngle * Math.PI) / 180;
+              const endRad = ((accAngle + sweep) * Math.PI) / 180;
+              accAngle += sweep;
+              const x1 = cx + r * Math.cos(startRad);
+              const y1 = cy + r * Math.sin(startRad);
+              const x2 = cx + r * Math.cos(endRad);
+              const y2 = cy + r * Math.sin(endRad);
+              const largeArc = sweep > 180 ? 1 : 0;
+              let d = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+              if (innerR > 0) {
+                const ix1 = cx + innerR * Math.cos(endRad);
+                const iy1 = cy + innerR * Math.sin(endRad);
+                const ix2 = cx + innerR * Math.cos(startRad);
+                const iy2 = cy + innerR * Math.sin(startRad);
+                d = `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} L ${ix1} ${iy1} A ${innerR} ${innerR} 0 ${largeArc} 0 ${ix2} ${iy2} Z`;
+              }
+              return <path key={idx} d={d} fill={colors[idx % colors.length]} stroke="var(--surface)" strokeWidth="1" />;
+            })}
+          </svg>
+          <div className="space-y-1 min-w-0 flex-1">
+            {labels.slice(0, 4).map((lbl, idx) => (
+              <div key={idx} className="flex items-center gap-1 text-[7.5px] text-[var(--text-muted)]">
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: colors[idx % colors.length] }} />
+                <span className="truncate">{lbl}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (chart.type === 'line' || chart.type === 'area') {
+    const pts = values.slice(0, 6);
+    const w = 140;
+    const h = 64;
+    const stepX = pts.length > 1 ? w / (pts.length - 1) : w;
+    const coords = pts.map((v, i) => ({
+      x: i * stepX,
+      y: h - 8 - (Math.max(0, v) / maxVal) * (h - 16),
+    }));
+    const polyPts = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const areaPath = coords.length
+      ? `M 0 ${h} L ${coords.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' L ')} L ${coords[coords.length - 1].x.toFixed(1)} ${h} Z`
+      : '';
+    return (
+      <div className="flex flex-col h-full justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 shadow-xs">
+        <div className="text-[8.5px] font-semibold text-[var(--text)] truncate">{chart.title}</div>
+        <svg viewBox={`0 0 ${w} ${h}`} className="w-full flex-1 min-h-0 overflow-visible py-1">
+          {[0.25, 0.55, 0.85].map((f, idx) => (
+            <line key={idx} x1="0" y1={h * f} x2={w} y2={h * f} stroke="var(--border)" strokeWidth="0.6" strokeDasharray="2 2" />
+          ))}
+          {chart.type === 'area' && areaPath && (
+            <path d={areaPath} fill={colors[0]} fillOpacity="0.18" />
+          )}
+          {coords.length > 1 && (
+            <polyline fill="none" stroke={colors[0]} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" points={polyPts} />
+          )}
+          {coords.map((p, idx) => (
+            <circle key={idx} cx={p.x} cy={p.y} r="2.6" fill={colors[0]} stroke="var(--surface)" strokeWidth="1" />
+          ))}
+        </svg>
+        <div className="flex justify-between gap-1 text-[7px] text-[var(--text-muted)]">
+          {labels.slice(0, 4).map((lbl, idx) => (
+            <span key={idx} className="truncate">{lbl}</span>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Column or horizontal Bar chart
+  const barCount = Math.min(5, values.length);
+  return (
+    <div className="flex flex-col h-full justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 shadow-xs">
+      <div className="text-[8.5px] font-semibold text-[var(--text)] truncate">{chart.title}</div>
+      {chart.type === 'bar' ? (
+        <div className="flex flex-col justify-center gap-1.5 flex-1 min-h-0 py-1">
+          {values.slice(0, barCount).map((val, idx) => {
+            const pct = Math.max(8, Math.round((Math.max(0, val) / maxVal) * 100));
+            const pct2 = secondaryValues?.[idx]
+              ? Math.max(8, Math.round((Math.max(0, secondaryValues[idx]) / maxVal) * 100))
+              : null;
+            return (
+              <div key={idx} className="space-y-0.5">
+                <div className="text-[7px] text-[var(--text-muted)] truncate">{labels[idx]}</div>
+                <div className="flex flex-col gap-0.5">
+                  <div className="h-1.5 rounded-full" style={{ width: `${pct}%`, backgroundColor: colors[0] }} />
+                  {pct2 !== null && (
+                    <div className="h-1.5 rounded-full opacity-75" style={{ width: `${pct2}%`, backgroundColor: colors[1] }} />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="flex items-end justify-between gap-1.5 flex-1 min-h-0 pt-2 pb-0.5 px-1">
+          {values.slice(0, barCount).map((val, idx) => {
+            const hPct = Math.max(12, Math.round((Math.max(0, val) / maxVal) * 100));
+            const hPct2 = secondaryValues?.[idx]
+              ? Math.max(12, Math.round((Math.max(0, secondaryValues[idx]) / maxVal) * 100))
+              : null;
+            return (
+              <div key={idx} className="flex-1 h-full flex flex-col items-center justify-end gap-0.5 min-w-0">
+                <div className="w-full flex-1 flex items-end justify-center gap-0.5">
+                  <div
+                    className="w-full max-w-[12px] rounded-t"
+                    style={{ height: `${hPct}%`, backgroundColor: colors[idx % colors.length] }}
+                  />
+                  {hPct2 !== null && (
+                    <div
+                      className="w-full max-w-[12px] rounded-t opacity-70"
+                      style={{ height: `${hPct2}%`, backgroundColor: colors[(idx + 1) % colors.length] }}
+                    />
+                  )}
+                </div>
+                <span className="text-[7px] text-[var(--text-muted)] truncate w-full text-center">
+                  {(labels[idx] || '').slice(0, 6)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Smooth requestAnimationFrame vertical auto-scroll loop that scrolls from top
@@ -279,6 +443,37 @@ export const TemplatePreview = React.memo(function TemplatePreview({
       }
       rows.push(row);
     }
+    const resolvedCharts: ResolvedPreviewChart[] = (sheet.charts || []).slice(0, 2).map((ch) => {
+      const range = parseRange(ch.dataRange || 'A1:D6');
+      const labels: string[] = [];
+      const values: number[] = [];
+      const secondaryValues: number[] = [];
+      if (range) {
+        const numCols = range.end.col - range.start.col + 1;
+        const startR = range.start.row + (range.end.row > range.start.row ? 1 : 0);
+        for (let r = startR; r <= range.end.row; r++) {
+          const lblCoord = formatCoord(range.start.col, r);
+          const lblVal = evaluated.get(`${sheet.id}::${lblCoord}`) ?? sheet.cells[lblCoord]?.value ?? `R${r}`;
+          labels.push(String(lblVal));
+          const v1Coord = formatCoord(Math.min(range.end.col, range.start.col + 1), r);
+          const v1 = extractNumericValue(evaluated.get(`${sheet.id}::${v1Coord}`) ?? sheet.cells[v1Coord]?.value ?? '') ?? 0;
+          values.push(v1);
+          if (numCols >= 3) {
+            const v2Coord = formatCoord(range.start.col + 2, r);
+            const v2 = extractNumericValue(evaluated.get(`${sheet.id}::${v2Coord}`) ?? sheet.cells[v2Coord]?.value ?? '') ?? 0;
+            secondaryValues.push(v2);
+          }
+        }
+      }
+      return {
+        chart: ch,
+        labels,
+        values,
+        secondaryValues: secondaryValues.length > 0 ? secondaryValues : undefined,
+        colors: PREVIEW_CHART_PALETTES[ch.palette || 'forest'] || PREVIEW_CHART_PALETTES.forest,
+      };
+    });
+
     const firstNonEmpty =
       sheet.cells['B3']?.value ||
       sheet.cells['F3']?.value ||
@@ -292,6 +487,7 @@ export const TemplatePreview = React.memo(function TemplatePreview({
       rows,
       colCount: maxCols,
       firstFormula: String(firstNonEmpty),
+      charts: resolvedCharts,
     };
   }, [template, expanded, activeSheetIdx]);
 
@@ -382,52 +578,67 @@ export const TemplatePreview = React.memo(function TemplatePreview({
           <span className="truncate text-[var(--text-muted)] font-mono">{sheetData.firstFormula}</span>
         </div>
 
-        {/* Column Headers */}
-        <div
-          className="grid border-b border-[var(--border)] bg-[var(--surface-2)] text-[8px] font-semibold text-[var(--text-muted)] shrink-0"
-          style={{ gridTemplateColumns: `22px repeat(${sheetData.colCount}, minmax(0, 1fr))` }}
-        >
-          <div className="py-0.5 text-center border-r border-[var(--border)]" />
-          {Array.from({ length: sheetData.colCount }, (_, i) => colIndexToLetter(i)).map((col) => (
-            <div key={col} className="py-0.5 text-center border-r border-[var(--border)] last:border-r-0">
-              {col}
-            </div>
-          ))}
-        </div>
-
-        {/* Scrollable Sheet Cells */}
-        <div
-          ref={sheetScrollRef}
-          className={`flex-1 divide-y divide-[var(--sheet-gridline)] bg-[var(--surface)] ${
-            expanded ? 'overflow-y-auto' : 'overflow-hidden'
-          }`}
-        >
-          {sheetData.rows.map((row, rIdx) => (
+        {/* Grid + Visual Chart Dashboard */}
+        <div className="flex-1 flex min-h-0 overflow-hidden bg-[var(--surface)]">
+          <div className={`${sheetData.charts.length > 0 ? (expanded ? 'w-[56%]' : 'w-[54%]') : 'w-full'} flex flex-col min-w-0 overflow-hidden`}>
+            {/* Column Headers */}
             <div
-              key={rIdx}
-              className="grid text-[8.5px] leading-tight"
+              className="grid border-b border-[var(--border)] bg-[var(--surface-2)] text-[8px] font-semibold text-[var(--text-muted)] shrink-0"
               style={{ gridTemplateColumns: `22px repeat(${sheetData.colCount}, minmax(0, 1fr))` }}
             >
-              <div className="py-1 text-center bg-[var(--surface-2)] text-[var(--text-muted)] border-r border-[var(--border)] font-mono">
-                {rIdx + 1}
-              </div>
-              {row.map((cell, cIdx) => (
-                <div
-                  key={cIdx}
-                  style={{
-                    backgroundColor: cell.bg || undefined,
-                    color: cell.color || undefined,
-                    textAlign: cell.align || 'left',
-                  }}
-                  className={`px-1.5 py-1 truncate border-r border-[var(--sheet-gridline)] last:border-r-0 ${
-                    cell.bold ? 'font-semibold' : ''
-                  } ${cell.italic ? 'italic' : ''}`}
-                >
-                  {cell.value}
+              <div className="py-0.5 text-center border-r border-[var(--border)]" />
+              {Array.from({ length: sheetData.colCount }, (_, i) => colIndexToLetter(i)).map((col) => (
+                <div key={col} className="py-0.5 text-center border-r border-[var(--border)] last:border-r-0">
+                  {col}
                 </div>
               ))}
             </div>
-          ))}
+
+            {/* Scrollable Sheet Cells */}
+            <div
+              ref={sheetScrollRef}
+              className={`flex-1 divide-y divide-[var(--sheet-gridline)] bg-[var(--surface)] ${
+                expanded ? 'overflow-y-auto' : 'overflow-hidden'
+              }`}
+            >
+              {sheetData.rows.map((row, rIdx) => (
+                <div
+                  key={rIdx}
+                  className="grid text-[8.5px] leading-tight"
+                  style={{ gridTemplateColumns: `22px repeat(${sheetData.colCount}, minmax(0, 1fr))` }}
+                >
+                  <div className="py-1 text-center bg-[var(--surface-2)] text-[var(--text-muted)] border-r border-[var(--border)] font-mono">
+                    {rIdx + 1}
+                  </div>
+                  {row.map((cell, cIdx) => (
+                    <div
+                      key={cIdx}
+                      style={{
+                        backgroundColor: cell.bg || undefined,
+                        color: cell.color || undefined,
+                        textAlign: cell.align || 'left',
+                      }}
+                      className={`px-1.5 py-1 truncate border-r border-[var(--sheet-gridline)] last:border-r-0 ${
+                        cell.bold ? 'font-semibold' : ''
+                      } ${cell.italic ? 'italic' : ''}`}
+                    >
+                      {cell.value}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {sheetData.charts.length > 0 && (
+            <div className={`${expanded ? 'w-[44%] p-2.5 gap-2.5' : 'w-[46%] p-1.5 gap-1.5'} border-l border-[var(--border)] bg-[var(--background)]/75 flex flex-col min-w-0 overflow-hidden`}>
+              {(expanded ? sheetData.charts : sheetData.charts.slice(0, 1)).map((chItem) => (
+                <div key={chItem.chart.id} className="flex-1 min-h-0">
+                  <MiniSheetChartSvg item={chItem} compact={!expanded} />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Bottom Sheet Tabs */}

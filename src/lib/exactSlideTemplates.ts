@@ -12,7 +12,6 @@ import exploreWorldPayload from './templatePayloads/slide-explore-world.json';
 import futureAiPayload from './templatePayloads/slide-future-ai.json';
 import motionAtelierPayload from './templatePayloads/slide-motion-atelier.json';
 import intoTheWildPayload from './templatePayloads/slide-into-the-wild.json';
-import strategicRoadmapPayload from './templatePayloads/slide-strategic-roadmap.json';
 import lastLighthousePayload from './templatePayloads/slide-last-lighthouse.json';
 
 function cloneExactDeck(raw: unknown): {
@@ -133,19 +132,6 @@ export const EXACT_SLIDE_TEMPLATES: RichTemplateDefinition[] = [
     previewSnippet: '4-slide keynote mixing Morph, Push & Circular Reveal transitions on Intelligence Infrastructure.',
     content: 'tpl-slide-future-ai',
     buildSlideDeck: () => cloneExactDeck(futureAiPayload),
-  },
-  {
-    id: 'tpl-slide-strategic-roadmap',
-    title: strategicRoadmapPayload.title || '2026 Strategic Roadmap',
-    type: 'slide',
-    category: 'Business',
-    badge: '4 Slides • Amber Horizon',
-    icon: 'TrendingUp',
-    tags: ['Roadmap', 'Amber', 'Strategy'],
-    description: 'Warm Amber Horizon executive strategy deck stepping across milestone phases with directional momentum.',
-    previewSnippet: '4-slide Amber Horizon roadmap across Step 1, Step 2, and Final Delivery milestones.',
-    content: 'tpl-slide-strategic-roadmap',
-    buildSlideDeck: () => cloneExactDeck(strategicRoadmapPayload),
   },
   {
     id: 'tpl-slide-last-lighthouse',
