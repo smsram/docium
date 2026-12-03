@@ -13,10 +13,17 @@ interface InlineGeneratedImageProps {
 export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }: InlineGeneratedImageProps) {
   const [inserted, setInserted] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [imgSrc, setImgSrc] = useState(image.url);
+  const [triedProxy, setTriedProxy] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const isWebSearch = (image.provider || '').toLowerCase().includes('web search');
 
   const handleDownload = () => {
     const a = document.createElement('a');
-    a.href = image.url;
+    a.href = /^https?:\/\//i.test(image.url)
+      ? `/api/assets/proxy?url=${encodeURIComponent(image.url)}`
+      : image.url;
     a.download = `docium-ai-generated-${image.id}.png`;
     document.body.appendChild(a);
     a.click();
@@ -37,9 +44,11 @@ export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }:
   };
 
   const hasValidPreview =
-    image.url.startsWith('data:image/') ||
-    image.url.startsWith('blob:') ||
-    image.url.startsWith('http');
+    !imgFailed &&
+    (imgSrc.startsWith('data:image/') ||
+      imgSrc.startsWith('blob:') ||
+      imgSrc.startsWith('http') ||
+      imgSrc.startsWith('/'));
 
   return (
     <div
@@ -51,7 +60,7 @@ export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }:
           <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[var(--primary-light)] text-[var(--primary)] shrink-0">
             <Sparkles className="h-3 w-3" />
           </span>
-          <span className="truncate font-semibold">Generated Visual</span>
+          <span className="truncate font-semibold">{isWebSearch ? 'Web Search Visual' : 'Generated Visual'}</span>
           <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] shrink-0">
             {image.aspectRatio}
           </span>
@@ -77,7 +86,7 @@ export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }:
             type="button"
             onClick={handleDownload}
             className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-            title="Download PNG"
+            title="Download image"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Save</span>
@@ -90,14 +99,23 @@ export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }:
         {hasValidPreview ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={image.url}
+            src={imgSrc}
             alt={image.prompt}
+            referrerPolicy="no-referrer"
+            onError={() => {
+              if (!triedProxy && /^https?:\/\//i.test(image.url)) {
+                setTriedProxy(true);
+                setImgSrc(`/api/assets/proxy?url=${encodeURIComponent(image.url)}`);
+              } else {
+                setImgFailed(true);
+              }
+            }}
             className="w-full max-h-[480px] rounded-xl object-contain shadow-xs"
           />
         ) : (
           <div className="h-52 flex items-center justify-center text-xs text-[var(--text-muted)]">
             <ImageIcon className="h-6 w-6 mr-2 opacity-50" />
-            <span>Image asset ready</span>
+            <span>{imgFailed ? 'External image blocked or unreachable' : 'Image asset ready'}</span>
           </div>
         )}
       </div>

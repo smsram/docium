@@ -30,12 +30,22 @@ export interface NormalizedToolDefinition {
   };
 }
 
-export type StreamChunkType = 'delta' | 'reasoning' | 'tool_call' | 'done' | 'error';
+export type StreamChunkType = 'delta' | 'reasoning' | 'tool_call' | 'connection_status' | 'done' | 'error';
+
+export interface ConnectionNotice {
+  kind: 'reconnecting' | 'switching_key' | 'recovered';
+  message: string;
+  providerId?: ProviderId;
+  keyIndex?: number;
+  totalKeys?: number;
+  isPair?: boolean;
+}
 
 export interface NormalizedStreamChunk {
   type: StreamChunkType;
   delta?: string;
   toolCall?: ToolCallRequest;
+  connectionNotice?: ConnectionNotice;
   finishReason?: string;
   error?: string;
   usage?: {

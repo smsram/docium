@@ -30,6 +30,8 @@ const LOCAL_PROVIDER_LOGOS: Record<string, { src: string; label: string; badge?:
   replicate: { src: '/logos/providers/replicate.png', label: 'Replicate', badge: true },
   together: { src: '/logos/providers/together.png', label: 'Together AI', badge: true },
   'together-chat': { src: '/logos/providers/together.png', label: 'Together AI', badge: true },
+  'github-models': { src: '/logos/providers/github.png', label: 'GitHub Models', badge: true },
+  'openai-images': { src: '/logos/providers/openai.png', label: 'OpenAI Images', badge: true },
   github: { src: '/logos/providers/github.png', label: 'GitHub', badge: true },
   slack: { src: '/logos/providers/slack.png', label: 'Slack' },
   gdrive: { src: '/logos/providers/gdrive.png', label: 'Google Drive' },
@@ -545,6 +547,39 @@ function ProviderFallbackVector({ providerId, className = '', size = 20 }: Provi
         <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
           <circle cx="12" cy="12" r="9.5" fill="#6D28D9" />
           <path d="M12 5v4M12 15v4M5 12h4M15 12h4M7.2 7.2l2.8 2.8M14 14l2.8 2.8M16.8 7.2L14 10M10 14l-2.8 2.8" stroke="#FDE047" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'nvidia':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#76B900" />
+          <path d="M6.5 14.5C8 10.5 11.5 8.5 15.5 9.5C14 11.5 12 12.5 9.5 12.5C11 13.5 13.5 13.8 17.5 11.5C16.5 15 13 17 8.5 16" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+
+    case 'exa':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#1E40AF" />
+          <path d="M7.5 7.5H16.5M7.5 12H14M7.5 16.5H16.5" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'jina':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#0F766E" />
+          <circle cx="12" cy="8.5" r="2" fill="#5EEAD4" />
+          <path d="M12 12V16.5C12 17.6 11.1 18.5 10 18.5C9.2 18.5 8.5 18 8.2 17.3" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'bfl':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#18181B" />
+          <path d="M6 16.5L11 7.5L15 14L18 9.5" stroke="#F4F4F5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
 

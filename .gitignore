@@ -42,3 +42,8 @@ next-env.d.ts
 
 # local runtime workspace & source storage
 /.docium_storage/
+
+# desktop launcher & installer build artifacts
+/dist/
+/release/
+/launcher/*.exe

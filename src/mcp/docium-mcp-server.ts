@@ -22,6 +22,7 @@ import {
   readDiskWorkspace,
   upsertDiskItem,
 } from '@/lib/storage/workspaceDiskStore';
+import { getSqliteDbPath, getStorageRootDir } from '@/lib/core/storagePaths';
 import { evaluateWorkbook } from '@/lib/sheets/formulaEngine';
 import { formatCoord, parseCoord } from '@/lib/sheets/cellUtils';
 import { exportWorkbookToXlsx } from '@/lib/sheets/xlsxCodec';
@@ -389,7 +390,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           serverUrl: url,
           serverRunning: running,
           projectRoot: getProjectRoot(),
+          storageRoot: getStorageRootDir(),
+          databasePath: getSqliteDbPath(),
           browserExecutable: findBrowserExecutable(),
+          revision: snap.revision,
           counts: {
             documents: snap.documents.filter((d) => !d.trashed).length,
             sheets: snap.sheets.filter((s) => !s.trashed).length,

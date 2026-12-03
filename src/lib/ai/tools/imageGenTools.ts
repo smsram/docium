@@ -514,41 +514,94 @@ export const generateImageTool: ToolDefinition = {
         return { ok: true, url: exec.result };
       }
 
-      if (provider === 'openai') {
+      if (provider === 'openai' || provider === 'openai-images') {
+        const model = (cand.model || 'gpt-image-1').trim();
         const exec = await executeWithKeyRotation({
-          providerId: 'openai',
+          providerId: provider,
           rawKeys: apiKey,
           runner: async (key) => {
+            const payload: Record<string, unknown> = {
+              model,
+              prompt,
+              n: 1,
+              size: dims.openaiSize,
+            };
+            if (model !== 'gpt-image-1') {
+              payload.response_format = 'b64_json';
+            }
             const res = await fetch('https://api.openai.com/v1/images/generations', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${key}`,
               },
-              body: JSON.stringify({
-                model: 'dall-e-3',
-                prompt,
-                n: 1,
-                size: dims.openaiSize,
-                response_format: 'b64_json',
-              }),
+              body: JSON.stringify(payload),
               signal: context.abortSignal,
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok) {
-              throw createHttpError(json?.error?.message || `OpenAI DALL-E HTTP ${res.status}`, res.status);
+              throw createHttpError(json?.error?.message || `OpenAI Images HTTP ${res.status}`, res.status);
             }
             const item = json?.data?.[0];
             revPrompt = item?.revised_prompt || revPrompt;
             if (item?.b64_json) return `data:image/png;base64,${item.b64_json}`;
             if (item?.url) return await toDataUrlIfRemote(item.url, context.abortSignal);
-            throw new Error('OpenAI DALL-E returned no image data.');
+            throw new Error('OpenAI Images returned no image data.');
           },
         });
         if (exec.error || !exec.result) {
           return { ok: false, error: exec.error || 'OpenAI image generation failed.' };
         }
         return { ok: true, url: exec.result, revisedPrompt: revPrompt };
+      }
+
+      if (provider === 'bfl') {
+        const model = (cand.model || 'flux-pro-1.1').trim();
+        const exec = await executeWithKeyRotation({
+          providerId: 'bfl',
+          rawKeys: apiKey,
+          runner: async (key) => {
+            const res = await fetch(`https://api.bfl.ai/v1/${model}`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-key': key,
+              },
+              body: JSON.stringify({ prompt, width: dims.width, height: dims.height }),
+              signal: context.abortSignal,
+            });
+            const initJson = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              throw createHttpError(initJson?.detail || initJson?.message || `BFL HTTP ${res.status}`, res.status);
+            }
+            const pollingUrl = initJson?.polling_url;
+            const reqId = initJson?.id;
+            const pollTarget = pollingUrl || (reqId ? `https://api.bfl.ai/v1/get_result?id=${reqId}` : '');
+            if (!pollTarget) throw new Error('Black Forest Labs returned no polling URL.');
+
+            let tries = 0;
+            while (tries < 25) {
+              await new Promise((r) => setTimeout(r, 1500));
+              const pollRes = await fetch(pollTarget, {
+                headers: { 'x-key': key },
+                signal: context.abortSignal,
+              });
+              const pollJson = await pollRes.json().catch(() => ({}));
+              if (pollJson?.status === 'Ready' && pollJson?.result?.sample) {
+                return await toDataUrlIfRemote(pollJson.result.sample, context.abortSignal);
+              }
+              if (pollJson?.status === 'Error' || pollJson?.status === 'Failed') {
+                throw new Error(pollJson?.error || 'BFL generation failed.');
+              }
+              tries++;
+            }
+            throw new Error('Black Forest Labs generation timed out.');
+          },
+        });
+        if (exec.error || !exec.result) {
+          return { ok: false, error: exec.error || 'Black Forest Labs generation failed.' };
+        }
+        return { ok: true, url: exec.result };
       }
 
       return { ok: false, error: `Unsupported image generation provider: ${provider}` };

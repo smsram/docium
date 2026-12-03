@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
+import { getRuntimeMetaDir, getStorageRootDir } from '@/lib/core/storagePaths';
 
 export function getProjectRoot(): string {
   const custom = process.env.DOCIUM_PROJECT_ROOT;
@@ -9,18 +10,35 @@ export function getProjectRoot(): string {
   return process.cwd();
 }
 
-export function resolveDefaultServerUrl(port = Number(process.env.DOCIUM_PORT || 3000)): string {
+export function readActiveRuntimeInfo(): { url?: string; port?: number; pid?: number; instanceId?: string } | null {
+  try {
+    const rtPath = path.join(getRuntimeMetaDir(), 'runtime.json');
+    if (!fs.existsSync(rtPath)) return null;
+    const raw = fs.readFileSync(rtPath, 'utf8');
+    return JSON.parse(raw) as { url?: string; port?: number; pid?: number; instanceId?: string };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveDefaultServerUrl(port?: number): string {
   if (process.env.DOCIUM_URL) return process.env.DOCIUM_URL.replace(/\/+$/, '');
-  return `http://localhost:${port}`;
+  if (typeof port === 'number' && port > 0) return `http://127.0.0.1:${port}`;
+  const rt = readActiveRuntimeInfo();
+  if (rt?.url) return rt.url.replace(/\/+$/, '');
+  if (process.env.DOCIUM_PORT) return `http://127.0.0.1:${Number(process.env.DOCIUM_PORT)}`;
+  return 'http://127.0.0.1:4747';
 }
 
 export async function isDociumServerHealthy(baseUrl: string): Promise<boolean> {
   try {
-    const res = await fetch(`${baseUrl}/api/mcp/workspace`, {
+    const res = await fetch(`${baseUrl}/api/health`, {
       method: 'GET',
       signal: AbortSignal.timeout(1800),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const json = (await res.json()) as { ok?: boolean; app?: string };
+    return Boolean(json?.ok && json?.app === 'docium');
   } catch {
     return false;
   }
@@ -31,46 +49,68 @@ export async function ensureDociumServer(options?: {
   mode?: 'auto' | 'prod' | 'dev';
   timeoutMs?: number;
 }): Promise<{ started: boolean; alreadyRunning: boolean; url: string; modeUsed: string }> {
-  const port = options?.port || Number(process.env.DOCIUM_PORT || 3000);
-  const url = resolveDefaultServerUrl(port);
-
-  if (await isDociumServerHealthy(url)) {
-    return { started: false, alreadyRunning: true, url, modeUsed: 'existing' };
+  const candidates = [
+    resolveDefaultServerUrl(options?.port),
+    'http://127.0.0.1:4747',
+    'http://localhost:3000',
+  ];
+  for (const cand of candidates) {
+    if (await isDociumServerHealthy(cand)) {
+      return { started: false, alreadyRunning: true, url: cand, modeUsed: 'existing' };
+    }
   }
 
   const root = getProjectRoot();
+  const wrapperPath = path.join(root, 'launcher', 'server-wrapper.mjs');
+  const standaloneServer = path.join(root, '.next', 'standalone', 'server.js');
   const hasProdBuild = fs.existsSync(path.join(root, '.next', 'BUILD_ID'));
-  const mode =
-    options?.mode === 'dev'
-      ? 'dev'
-      : options?.mode === 'prod'
-      ? 'start'
-      : hasProdBuild
-      ? 'start'
-      : 'dev';
 
-  const nextBin = path.join(root, 'node_modules', 'next', 'dist', 'bin', 'next');
-  const args = fs.existsSync(nextBin) ? [nextBin, mode, '-p', String(port)] : ['run', mode, '--', '-p', String(port)];
-  const cmd = fs.existsSync(nextBin) ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const preferredPort = options?.port || Number(process.env.DOCIUM_PORT || 4747);
+  const url = `http://127.0.0.1:${preferredPort}`;
 
-  const logDir = path.join(root, '.docium_storage');
+  const logDir = getStorageRootDir();
   if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
   const outFd = fs.openSync(path.join(logDir, 'mcp-server-next.log'), 'a');
+
+  let cmd = process.execPath;
+  let args: string[] = [];
+  let modeUsed = 'dev';
+
+  if (options?.mode !== 'dev' && fs.existsSync(wrapperPath) && (fs.existsSync(standaloneServer) || hasProdBuild)) {
+    args = [wrapperPath];
+    modeUsed = 'standalone-wrapper';
+  } else {
+    const mode = options?.mode === 'prod' || (options?.mode !== 'dev' && hasProdBuild) ? 'start' : 'dev';
+    modeUsed = mode;
+    const nextBin = path.join(root, 'node_modules', 'next', 'dist', 'bin', 'next');
+    args = fs.existsSync(nextBin)
+      ? [nextBin, mode, '-H', '127.0.0.1', '-p', String(preferredPort)]
+      : ['run', mode, '--', '-H', '127.0.0.1', '-p', String(preferredPort)];
+    cmd = fs.existsSync(nextBin) ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  }
 
   const child = spawn(cmd, args, {
     cwd: root,
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', outFd, outFd],
-    env: { ...process.env, PORT: String(port) },
+    env: {
+      ...process.env,
+      PORT: String(preferredPort),
+      HOSTNAME: '127.0.0.1',
+      DOCIUM_STORAGE_DIR: getStorageRootDir(),
+    },
   });
   child.unref();
 
   const deadline = Date.now() + (options?.timeoutMs ?? 45000);
   while (Date.now() < deadline) {
-    if (await isDociumServerHealthy(url)) {
-      return { started: true, alreadyRunning: false, url, modeUsed: mode };
+    const rt = readActiveRuntimeInfo();
+    const probeUrl = rt?.url || url;
+    if (await isDociumServerHealthy(probeUrl)) {
+      return { started: true, alreadyRunning: false, url: probeUrl, modeUsed };
     }
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 500));
   }
 
   throw new Error(

@@ -145,9 +145,11 @@ export default function McpSettingsPage() {
   };
 
   const configJson = useMemo(() => {
-    const root = status?.projectRoot || 'D:\\Projects\\Programming\\Open Source\\Docium';
-    const script = status?.serverScript || `${root}/src/mcp/docium-mcp-server.ts`;
-    const origin = status?.origin || 'http://localhost:3000';
+    const root = status?.projectRoot || '<detecting-project-root>';
+    const sep = root.includes('\\') ? '\\' : '/';
+    const script =
+      status?.serverScript || `${root}${sep}src${sep}mcp${sep}docium-mcp-server.ts`;
+    const origin = status?.origin || 'http://127.0.0.1:4747';
     const isWin = status?.platform === 'win32' || root.includes(':\\');
 
     const command = isWin ? 'cmd' : 'npx';

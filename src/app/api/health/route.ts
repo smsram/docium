@@ -1,0 +1,47 @@
+import crypto from 'node:crypto';
+import { connection, NextRequest, NextResponse } from 'next/server';
+import { getCurrentRevision } from '@/lib/core/sqliteDb';
+import { getStorageRootDir } from '@/lib/core/storagePaths';
+
+const INSTANCE_KEY = '__dociumServerInstanceId__';
+const STARTED_AT_KEY = '__dociumServerStartedAt__';
+
+function getInstanceIdentity(): { instanceId: string; startedAt: string } {
+  const g = globalThis as unknown as Record<string, string | undefined>;
+  if (!g[INSTANCE_KEY]) {
+    g[INSTANCE_KEY] = process.env.DOCIUM_INSTANCE_ID?.trim() || crypto.randomUUID();
+  }
+  if (!g[STARTED_AT_KEY]) {
+    g[STARTED_AT_KEY] = new Date().toISOString();
+  }
+  return {
+    instanceId: g[INSTANCE_KEY]!,
+    startedAt: g[STARTED_AT_KEY]!,
+  };
+}
+
+export async function GET(req: NextRequest) {
+  await connection();
+  try {
+    const reqHost = req.headers.get('host') || '';
+    const { instanceId, startedAt } = getInstanceIdentity();
+    const revision = getCurrentRevision();
+    return NextResponse.json({
+      ok: true,
+      app: 'docium',
+      instanceId,
+      pid: process.pid,
+      port: Number(process.env.DOCIUM_ACTIVE_PORT || process.env.PORT || 3000),
+      host: reqHost,
+      startedAt,
+      storageRoot: getStorageRootDir(),
+      revision,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { ok: false, app: 'docium', error: err instanceof Error ? err.message : 'Health check failed' },
+      { status: 500 }
+    );
+  }
+}
+

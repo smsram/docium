@@ -120,7 +120,7 @@ export async function safeFetch(
     const res = await fetch(validation.sanitizedUrl, {
       method: 'GET',
       headers: {
-        'User-Agent': 'Docium-AI-Research/1.0 (+https://github.com/docium)',
+        'User-Agent': 'Docium-AI-Research/1.0 (+https://github.com/smsram/docium)',
         Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8',
         ...options.headers,
       },

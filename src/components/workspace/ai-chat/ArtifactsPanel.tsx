@@ -27,6 +27,40 @@ export type WorkspaceArtifactItem =
       chart: ChartSpecification;
     };
 
+function ArtifactImagePreview({ url, alt }: { url: string; alt: string }) {
+  const [src, setSrc] = useState(url);
+  const [triedProxy, setTriedProxy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const isValidPreview =
+    src.startsWith('data:image/') ||
+    src.startsWith('blob:') ||
+    src.startsWith('http') ||
+    src.startsWith('/');
+
+  if (!isValidPreview || failed) {
+    return <ImageIcon className="h-6 w-6 text-[var(--text-muted)] opacity-50" />;
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if (!triedProxy && /^https?:\/\//i.test(url)) {
+          setTriedProxy(true);
+          setSrc(`/api/assets/proxy?url=${encodeURIComponent(url)}`);
+        } else {
+          setFailed(true);
+        }
+      }}
+      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+    />
+  );
+}
+
 interface ArtifactsPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -46,7 +80,9 @@ export function ArtifactsPanel({
 
   const handleDownloadImage = (image: GeneratedImageMetadata) => {
     const a = document.createElement('a');
-    a.href = image.url;
+    a.href = /^https?:\/\//i.test(image.url)
+      ? `/api/assets/proxy?url=${encodeURIComponent(image.url)}`
+      : image.url;
     a.download = `docium-artifact-${image.id}.png`;
     document.body.appendChild(a);
     a.click();
@@ -97,26 +133,13 @@ export function ArtifactsPanel({
           artifacts.map((item) => {
             if (item.kind === 'image') {
               const { image } = item;
-              const isValidPreview =
-                image.url.startsWith('data:image/') ||
-                image.url.startsWith('blob:') ||
-                image.url.startsWith('http');
               return (
                 <div
                   key={item.id}
                   className="group overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] hover:border-[var(--primary)]/40 transition-colors"
                 >
                   <div className="relative h-36 w-full bg-black/5 dark:bg-white/[0.03] flex items-center justify-center overflow-hidden">
-                    {isValidPreview ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={image.url}
-                        alt={image.prompt}
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                      />
-                    ) : (
-                      <ImageIcon className="h-6 w-6 text-[var(--text-muted)] opacity-50" />
-                    )}
+                    <ArtifactImagePreview url={image.url} alt={image.prompt} />
                     <span className="absolute top-2 left-2 rounded-md bg-black/60 backdrop-blur-xs px-1.5 py-0.5 text-[9px] font-mono text-white">
                       {image.aspectRatio}
                     </span>

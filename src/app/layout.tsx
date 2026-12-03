@@ -26,9 +26,9 @@ export const metadata: Metadata = {
   description:
     'A premium, modern AI productivity workspace for documents, spreadsheets, presentations, and research.',
   icons: {
-    icon: '/docium.png',
-    shortcut: '/docium.png',
-    apple: '/docium.png',
+    icon: '/docium.svg',
+    shortcut: '/docium.svg',
+    apple: '/docium.svg',
   },
 };
 

@@ -39,7 +39,13 @@ import { ChatComposer, ComposerAttachmentItem } from './ai-chat/ChatComposer';
 import { SourcesPanel } from './ai-chat/SourcesPanel';
 import { ArtifactsPanel, type WorkspaceArtifactItem } from './ai-chat/ArtifactsPanel';
 import { ingestSource } from '@/lib/ai/ingestion';
-import { streamingSessionManager, useStreamingStatus } from '@/lib/ai/streamingSession';
+import {
+  clearPersistedActiveRun,
+  getPersistedActiveRun,
+  streamingSessionManager,
+  useStreamingStatus,
+  type StreamConsumerCallbacks,
+} from '@/lib/ai/streamingSession';
 import { AiAvatar } from './ai-chat/AiAvatar';
 import { showAppAlert } from '@/components/ui/AppDialog';
 import { Maximize2, X, Send } from 'lucide-react';
@@ -138,10 +144,12 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     specializedModels,
     createDocument,
     updateDocument,
+    backendStatus,
     // Subscribe ONLY to slices this chat panel renders (NEVER documents/sheets/slides)
     // so editing the canvas, undo/redo, or saving never re-renders the AI chat panel.
   } = useWorkspaceStore(
     useShallow((s) => ({
+      backendStatus: s.backendStatus,
       ensureDocumentConversation: s.ensureDocumentConversation,
       getActiveConversation: s.getActiveConversation,
       getConversationsForDocument: s.getConversationsForDocument,
@@ -198,6 +206,8 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const triggeredInitialPromptRef = useRef<string | null>(null);
+  const resumedSessionKeysRef = useRef<Set<string>>(new Set());
+  const isUnmountedRef = useRef(false);
   const inputRef = useRef(input);
   inputRef.current = input;
   const editingMessageIdRef = useRef(editingMessageId);
@@ -422,6 +432,467 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     storeState.updateAiPanelState(workspaceId, { mode: 'docked' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, activeConversation?.id]);
+
+  // ==========================================
+  // SHARED STREAM CALLBACK FACTORY & RECOVERY
+  // ==========================================
+  const createStreamCallbacks = (opts: {
+    targetConversationId: string;
+    assistantMessageId: string;
+    requestId: string;
+    generationStartTime: number;
+    accumulatedEvents: AgentActivityEvent[];
+    accumulatedBlocks: StructuredContentBlock[];
+    accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }>;
+    processedActionIds: Set<string>;
+    preUndoHtml?: string;
+    preUndoLayout?: UndoableDocumentLayout;
+    preUndoSheets?: ReturnType<typeof useWorkspaceStore.getState>['sheets'][number]['sheets'];
+    preUndoSlides?: ReturnType<typeof useWorkspaceStore.getState>['slides'][number]['slides'];
+  }): StreamConsumerCallbacks => {
+    const {
+      targetConversationId,
+      assistantMessageId,
+      requestId,
+      generationStartTime,
+      accumulatedEvents,
+      accumulatedBlocks,
+      accumulatedCitations,
+      processedActionIds,
+      preUndoHtml,
+      preUndoLayout,
+      preUndoSheets,
+      preUndoSlides,
+    } = opts;
+
+    return {
+      onActivity: (evt) => {
+        const existingIdx = accumulatedEvents.findIndex(
+          (e) => (evt.id && e.id === evt.id) || (evt.stepId && e.stepId === evt.stepId)
+        );
+        if (existingIdx !== -1) {
+          const prev = accumulatedEvents[existingIdx];
+          const mergedUpdates = [...(prev.updates || [])];
+          if (evt.updates && evt.updates.length > 0) {
+            for (const u of evt.updates) {
+              const uTrim = (u.content || '').trim();
+              const uIdx = mergedUpdates.findIndex(
+                (x) => x.id === u.id || (uTrim && (x.content || '').trim() === uTrim)
+              );
+              if (uIdx !== -1) {
+                mergedUpdates[uIdx] = { ...mergedUpdates[uIdx], ...u };
+              } else {
+                mergedUpdates.push(u);
+              }
+            }
+            mergedUpdates.sort((a, b) => a.sequence - b.sequence);
+          }
+          accumulatedEvents[existingIdx] = {
+            ...prev,
+            ...evt,
+            updates: mergedUpdates.length > 0 ? mergedUpdates : prev.updates,
+          };
+        } else {
+          accumulatedEvents.push(evt);
+        }
+      },
+      onWorkingProgressUpdate: (stepId, update) => {
+        const existingIdx = accumulatedEvents.findIndex(
+          (e) => (stepId && e.id === stepId) || (stepId && e.stepId === stepId)
+        );
+        if (existingIdx !== -1) {
+          const prev = accumulatedEvents[existingIdx];
+          const mergedUpdates = [...(prev.updates || [])];
+          const uTrim = (update.content || '').trim();
+          const uIdx = mergedUpdates.findIndex(
+            (x) => x.id === update.id || (uTrim && (x.content || '').trim() === uTrim)
+          );
+          if (uIdx !== -1) {
+            mergedUpdates[uIdx] = update;
+          } else {
+            mergedUpdates.push(update);
+          }
+          mergedUpdates.sort((a, b) => a.sequence - b.sequence);
+          accumulatedEvents[existingIdx] = {
+            ...prev,
+            updates: mergedUpdates,
+            safeSummary: update.content || prev.safeSummary,
+          };
+        }
+      },
+      onFinalResponseStarted: () => {
+        for (let i = 0; i < accumulatedEvents.length; i++) {
+          if (accumulatedEvents[i].status === 'running') {
+            accumulatedEvents[i] = {
+              ...accumulatedEvents[i],
+              status: 'completed',
+              safeSummary: accumulatedEvents[i].safeSummary || 'Completed',
+            };
+          }
+        }
+      },
+      onBlock: (block) => {
+        accumulatedBlocks.push(block);
+      },
+      onCitation: (citation) => {
+        const key = citation.url
+          ? `url:${citation.url}`
+          : `src:${(citation.sourceId || citation.sourceTitle || '').toLowerCase()}`;
+        const existingIdx = accumulatedCitations.findIndex((c) => {
+          const cKey = c.url
+            ? `url:${c.url}`
+            : `src:${(c.sourceId || c.sourceTitle || '').toLowerCase()}`;
+          return cKey === key;
+        });
+        if (existingIdx === -1) {
+          accumulatedCitations.push(citation);
+        } else if (citation.page && !accumulatedCitations[existingIdx].page) {
+          accumulatedCitations[existingIdx] = {
+            ...accumulatedCitations[existingIdx],
+            page: citation.page,
+          };
+        }
+      },
+      onStatus: (status) => {
+        setConversationRunStatus(workspaceId, targetConversationId, status);
+      },
+      onScratchpad: (notes) => {
+        setConversationScratchpad(workspaceId, targetConversationId, notes);
+      },
+      onFileOp: (op) => {
+        if (op.operation === 'update') {
+          updateDocument(op.itemId, {
+            title: op.title,
+            content: op.content,
+            updatedAt: new Date().toISOString(),
+          });
+          if (op.itemId === workspaceId && onApplyAction) {
+            onApplyAction('insert_doc', op.content);
+          }
+        } else if (op.operation === 'create') {
+          createDocument('doc', op.title, op.content);
+        }
+      },
+      onEditorAction: async (event) => {
+        const actionKey = event.actionId || `${event.action}-${JSON.stringify(event.payload)}`;
+        if (processedActionIds.has(actionKey)) {
+          return;
+        }
+        processedActionIds.add(actionKey);
+
+        let actionResult: EditorActionResult | undefined;
+        if (onApplyEditorAction) {
+          const res = await onApplyEditorAction(event.action, event.payload);
+          if (res) actionResult = res;
+        }
+
+        if (!actionResult) {
+          const targetDoc = (event.payload?.documentId as string) || workspaceId;
+          const regResult = await editorRegistry.executeAction(
+            event.action,
+            event.payload,
+            targetDoc,
+            (id, updates) => {
+              updateDocument(id, updates);
+            }
+          );
+          if (regResult) {
+            actionResult = regResult;
+          }
+        }
+
+        if (!actionResult && onApplyAction) {
+          onApplyAction(event.action, event.payload as any);
+        }
+
+        if (actionResult) {
+          const actId = `act-edit-${event.actionId || Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const act: AgentActivityEvent = actionResult.success
+            ? {
+                id: actId,
+                eventType: 'editor_action_verified',
+                label: 'Verifying the changes',
+                status: 'completed',
+                safeSummary: actionResult.summary || 'The document changes have been verified and applied to the active page.',
+                timestamp: new Date().toISOString(),
+              }
+            : {
+                id: actId,
+                eventType: 'editor_action_failed',
+                label: 'Verifying the changes',
+                status: 'failed',
+                safeSummary: actionResult.error || 'Failed to apply document changes.',
+                timestamp: new Date().toISOString(),
+              };
+
+          const existingIdx = accumulatedEvents.findIndex(
+            (e) => (event.actionId && e.id === event.actionId) || e.id === actId
+          );
+          if (existingIdx !== -1) {
+            accumulatedEvents[existingIdx] = act;
+          } else {
+            accumulatedEvents.push(act);
+          }
+
+          if (!actionResult.success) {
+            const failNotice = `\n\n> ⚠️ **Document Edit Failed**: ${actionResult.error || 'Failed to modify document'}`;
+            const currentSessionContent = streamingSessionManager.getSnapshot(targetConversationId).content;
+            if (!currentSessionContent.includes(failNotice)) {
+              streamingSessionManager.appendDelta(targetConversationId, requestId, failNotice);
+            }
+          }
+
+          streamingSessionManager.upsertActivityEvent(targetConversationId, requestId, act);
+        }
+      },
+      onDone: async (finalContent) => {
+        const hasCompletedToolsOrActions =
+          accumulatedBlocks.length > 0 ||
+          accumulatedEvents.some(
+            (e) =>
+              e.status === 'completed' &&
+              e.eventType !== 'phase'
+          );
+
+        let contentToCommit = finalContent;
+        if (!contentToCommit.trim() && hasCompletedToolsOrActions) {
+          const isDocEdit = accumulatedEvents.some(
+            (e) =>
+              e.eventType.startsWith('editor_action') ||
+              e.eventType.startsWith('file_op') ||
+              e.label.toLowerCase().includes('document') ||
+              e.label.toLowerCase().includes('file')
+          );
+          contentToCommit = isDocEdit
+            ? 'Applied updates directly to the active document.'
+            : 'Completed the requested operations.';
+        }
+
+        const finalEvents = accumulatedEvents.map((e) =>
+          e.status === 'running' ? { ...e, status: 'completed' as const, safeSummary: e.safeSummary || 'Completed' } : e
+        );
+
+        let documentUndoPayload: AiChatMessage['documentUndo'] | undefined = undefined;
+        if (documentFormat === 'doc' && preUndoHtml !== undefined) {
+          const livePostStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
+          const livePostEditor = editorRegistry.getEditor(workspaceId);
+          const postUndoHtml =
+            livePostEditor && !livePostEditor.isDestroyed
+              ? livePostEditor.getHTML()
+              : livePostStoreDoc?.content || preUndoHtml;
+          const postUndoLayout = livePostStoreDoc ? extractDocLayout(livePostStoreDoc) : undefined;
+          const htmlChanged =
+            normalizeHtmlForUndoComparison(postUndoHtml) !==
+            normalizeHtmlForUndoComparison(preUndoHtml);
+          const layoutChanged =
+            Boolean(preUndoLayout && postUndoLayout) &&
+            JSON.stringify(preUndoLayout) !== JSON.stringify(postUndoLayout);
+          if (htmlChanged || layoutChanged) {
+            documentUndoPayload = {
+              documentId: workspaceId,
+              preHtml: preUndoHtml,
+              postHtml: postUndoHtml,
+              preLayout: preUndoLayout as Record<string, unknown> | undefined,
+              postLayout: postUndoLayout as Record<string, unknown> | undefined,
+            };
+          }
+        }
+
+        let sheetUndoPayload: AiChatMessage['sheetUndo'] | undefined = undefined;
+        if (documentFormat === 'sheet' && preUndoSheets) {
+          const livePostSheet = useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId);
+          if (livePostSheet && livePostSheet.sheets !== preUndoSheets) {
+            sheetUndoPayload = {
+              sheetDocId: workspaceId,
+              preSheets: preUndoSheets,
+              postSheets: livePostSheet.sheets,
+              activeSheetId: livePostSheet.activeSheetId,
+            };
+          }
+        }
+
+        let slideUndoPayload: AiChatMessage['slideUndo'] | undefined = undefined;
+        if (documentFormat === 'slide' && preUndoSlides) {
+          const livePostSlide = useWorkspaceStore.getState().slides.find((sl) => sl.id === workspaceId);
+          if (livePostSlide && livePostSlide.slides !== preUndoSlides) {
+            slideUndoPayload = {
+              slideDocId: workspaceId,
+              preSlides: preUndoSlides,
+              postSlides: livePostSlide.slides,
+            };
+          }
+        }
+
+        setConversationRunStatus(workspaceId, targetConversationId, 'completed');
+        updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
+          content: contentToCommit,
+          status: 'completed',
+          runStatus: 'completed',
+          error: undefined,
+          activityEvents: finalEvents,
+          contentBlocks: accumulatedBlocks,
+          citations: accumulatedCitations,
+          ...(documentUndoPayload ? { documentUndo: documentUndoPayload } : {}),
+          ...(sheetUndoPayload ? { sheetUndo: sheetUndoPayload } : {}),
+          ...(slideUndoPayload ? { slideUndo: slideUndoPayload } : {}),
+          generationStartTime,
+          generationEndTime: Date.now(),
+        });
+      },
+      onError: async (errorMsg) => {
+        const finalEvents = accumulatedEvents.map((e) =>
+          e.status === 'running' ? { ...e, status: 'failed' as const, safeSummary: errorMsg } : e
+        );
+        const sessionContent = streamingSessionManager.getSnapshot(targetConversationId).content;
+        setConversationRunStatus(workspaceId, targetConversationId, 'failed');
+        updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
+          content: sessionContent || '',
+          status: 'failed',
+          runStatus: 'failed',
+          error: errorMsg,
+          activityEvents: finalEvents,
+          contentBlocks: accumulatedBlocks,
+          citations: accumulatedCitations,
+          generationEndTime: Date.now(),
+        });
+      },
+    };
+  };
+
+  // Auto-reconnect/continue active AI response after a page refresh
+  useEffect(() => {
+    if (backendStatus !== 'ready' || !activeConversation) return;
+    const convId = activeConversation.id;
+    if (streamingSessionManager.isGenerating(convId)) return;
+
+    const persisted = getPersistedActiveRun(convId);
+    const pendingAssistant = [...(activeConversation.messages || [])]
+      .reverse()
+      .find(
+        (m) =>
+          m.role === 'assistant' &&
+          (m.runStatus === 'preparing' ||
+            m.runStatus === 'generating' ||
+            m.runStatus === 'executing_tool' ||
+            (persisted && m.id === persisted.assistantMessageId))
+      );
+
+    if (!pendingAssistant && !persisted) return;
+    const assistantMsgId = persisted?.assistantMessageId || pendingAssistant?.id;
+    if (!assistantMsgId) return;
+
+    const resumeKey = `${convId}:${assistantMsgId}:${persisted?.requestId || 'conv'}`;
+    if (resumedSessionKeysRef.current.has(resumeKey)) return;
+    resumedSessionKeysRef.current.add(resumeKey);
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const probeQs = new URLSearchParams({ probe: '1', conversationId: convId });
+        if (persisted?.requestId) probeQs.set('requestId', persisted.requestId);
+        const probeRes = await fetch(`/api/ai/agent?${probeQs.toString()}`, { cache: 'no-store' });
+        if (cancelled) return;
+
+        if (!probeRes.ok) {
+          clearPersistedActiveRun(convId);
+          return;
+        }
+
+        const probeJson = (await probeRes.json()) as {
+          ok?: boolean;
+          found?: boolean;
+          requestId?: string;
+          status?: string;
+        };
+
+        if (!probeJson.found || !probeJson.requestId) {
+          clearPersistedActiveRun(convId);
+          if (
+            pendingAssistant &&
+            (pendingAssistant.runStatus === 'preparing' ||
+              pendingAssistant.runStatus === 'generating' ||
+              pendingAssistant.runStatus === 'executing_tool')
+          ) {
+            setConversationRunStatus(workspaceId, convId, 'failed');
+            updateMessageInConversation(workspaceId, convId, pendingAssistant.id, {
+              runStatus: 'failed',
+              status: 'failed',
+              error: 'Response was interrupted during page reload. Click Continue to proceed from where it stopped.',
+              generationEndTime: Date.now(),
+            });
+          }
+          return;
+        }
+
+        const abortController = new AbortController();
+        abortControllerRef.current = abortController;
+        const genStart = pendingAssistant?.generationStartTime || Date.now();
+        const { requestId } = streamingSessionManager.startSession({
+          workspaceId,
+          conversationId: convId,
+          assistantMessageId: assistantMsgId,
+          abortController,
+          requestId: probeJson.requestId,
+          initialEvents: pendingAssistant?.activityEvents || [],
+        });
+
+        streamingSessionManager.setConnectionNotice(convId, requestId, {
+          kind: 'reconnecting',
+          message: 'Reconnecting to response...',
+        });
+        setStreamingMessageId(assistantMsgId);
+
+        const streamRes = await fetch(
+          `/api/ai/agent?requestId=${encodeURIComponent(requestId)}&afterSeq=0`,
+          { method: 'GET', cache: 'no-store', signal: abortController.signal }
+        );
+        if (!streamRes.ok || !streamRes.body) {
+          throw new Error(`Unable to reconnect to response (HTTP ${streamRes.status})`);
+        }
+
+        const accumulatedEvents: AgentActivityEvent[] = [...(pendingAssistant?.activityEvents || [])];
+        const accumulatedBlocks: StructuredContentBlock[] = [];
+        const accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }> = [];
+        const processedActionIds = new Set<string>();
+
+        await streamingSessionManager.consumeResponseStream({
+          conversationId: convId,
+          requestId,
+          response: streamRes,
+          callbacks: createStreamCallbacks({
+            targetConversationId: convId,
+            assistantMessageId: assistantMsgId,
+            requestId,
+            generationStartTime: genStart,
+            accumulatedEvents,
+            accumulatedBlocks,
+            accumulatedCitations,
+            processedActionIds,
+          }),
+        });
+      } catch (err: unknown) {
+        if (cancelled) return;
+        const errMsg = err instanceof Error ? err.message : 'Unable to reconnect to response';
+        clearPersistedActiveRun(convId);
+        setConversationRunStatus(workspaceId, convId, 'failed');
+        updateMessageInConversation(workspaceId, convId, assistantMsgId, {
+          status: 'failed',
+          runStatus: 'failed',
+          error: errMsg,
+          generationEndTime: Date.now(),
+        });
+      } finally {
+        if (!cancelled) {
+          abortControllerRef.current = null;
+          setStreamingMessageId(null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backendStatus, activeConversation?.id]);
 
   // ==========================================
   // SEND MESSAGE & ORCHESTRATION STREAMING
@@ -804,298 +1275,26 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         conversationId: targetConversationId,
         requestId,
         response,
-        callbacks: {
-          onActivity: (evt) => {
-            const existingIdx = accumulatedEvents.findIndex(
-              (e) => (evt.id && e.id === evt.id) || (evt.stepId && e.stepId === evt.stepId)
-            );
-            if (existingIdx !== -1) {
-              const prev = accumulatedEvents[existingIdx];
-              const mergedUpdates = [...(prev.updates || [])];
-              if (evt.updates && evt.updates.length > 0) {
-                for (const u of evt.updates) {
-                  const uTrim = (u.content || '').trim();
-                  const uIdx = mergedUpdates.findIndex(
-                    (x) => x.id === u.id || (uTrim && (x.content || '').trim() === uTrim)
-                  );
-                  if (uIdx !== -1) {
-                    mergedUpdates[uIdx] = { ...mergedUpdates[uIdx], ...u };
-                  } else {
-                    mergedUpdates.push(u);
-                  }
-                }
-                mergedUpdates.sort((a, b) => a.sequence - b.sequence);
-              }
-              accumulatedEvents[existingIdx] = {
-                ...prev,
-                ...evt,
-                updates: mergedUpdates.length > 0 ? mergedUpdates : prev.updates,
-              };
-            } else {
-              accumulatedEvents.push(evt);
-            }
-          },
-          onWorkingProgressUpdate: (stepId, update) => {
-            const existingIdx = accumulatedEvents.findIndex(
-              (e) => (stepId && e.id === stepId) || (stepId && e.stepId === stepId)
-            );
-            if (existingIdx !== -1) {
-              const prev = accumulatedEvents[existingIdx];
-              const mergedUpdates = [...(prev.updates || [])];
-              const uTrim = (update.content || '').trim();
-              const uIdx = mergedUpdates.findIndex(
-                (x) => x.id === update.id || (uTrim && (x.content || '').trim() === uTrim)
-              );
-              if (uIdx !== -1) {
-                mergedUpdates[uIdx] = update;
-              } else {
-                mergedUpdates.push(update);
-              }
-              mergedUpdates.sort((a, b) => a.sequence - b.sequence);
-              accumulatedEvents[existingIdx] = {
-                ...prev,
-                updates: mergedUpdates,
-                safeSummary: update.content || prev.safeSummary,
-              };
-            }
-          },
-          onFinalResponseStarted: () => {
-            for (let i = 0; i < accumulatedEvents.length; i++) {
-              if (accumulatedEvents[i].status === 'running') {
-                accumulatedEvents[i] = {
-                  ...accumulatedEvents[i],
-                  status: 'completed',
-                  safeSummary: accumulatedEvents[i].safeSummary || 'Completed',
-                };
-              }
-            }
-          },
-          onBlock: (block) => {
-            accumulatedBlocks.push(block);
-          },
-          onCitation: (citation) => {
-            const key = citation.url
-              ? `url:${citation.url}`
-              : `src:${(citation.sourceId || citation.sourceTitle || '').toLowerCase()}`;
-            const existingIdx = accumulatedCitations.findIndex((c) => {
-              const cKey = c.url
-                ? `url:${c.url}`
-                : `src:${(c.sourceId || c.sourceTitle || '').toLowerCase()}`;
-              return cKey === key;
-            });
-            if (existingIdx === -1) {
-              accumulatedCitations.push(citation);
-            } else if (citation.page && !accumulatedCitations[existingIdx].page) {
-              accumulatedCitations[existingIdx] = {
-                ...accumulatedCitations[existingIdx],
-                page: citation.page,
-              };
-            }
-          },
-          onStatus: (status) => {
-            setConversationRunStatus(workspaceId, targetConversationId, status);
-          },
-          onScratchpad: (notes) => {
-            setConversationScratchpad(workspaceId, targetConversationId, notes);
-          },
-          onFileOp: (op) => {
-            if (op.operation === 'update') {
-              updateDocument(op.itemId, {
-                title: op.title,
-                content: op.content,
-                updatedAt: new Date().toISOString(),
-              });
-              if (op.itemId === workspaceId && onApplyAction) {
-                onApplyAction('insert_doc', op.content);
-              }
-            } else if (op.operation === 'create') {
-              createDocument('doc', op.title, op.content);
-            }
-          },
-          onEditorAction: async (event) => {
-            const actionKey = event.actionId || `${event.action}-${JSON.stringify(event.payload)}`;
-            if (processedActionIds.has(actionKey)) {
-              console.log('[DOCIUM Editor Bridge] Ignoring duplicate action dispatch in browser:', actionKey);
-              return;
-            }
-            processedActionIds.add(actionKey);
-
-            let actionResult: EditorActionResult | undefined;
-            if (onApplyEditorAction) {
-              const res = await onApplyEditorAction(event.action, event.payload);
-              if (res) actionResult = res;
-            }
-
-            if (!actionResult) {
-              const targetDoc = (event.payload?.documentId as string) || workspaceId;
-              const regResult = await editorRegistry.executeAction(
-                event.action,
-                event.payload,
-                targetDoc,
-                (id, updates) => {
-                  updateDocument(id, updates);
-                }
-              );
-              if (regResult) {
-                actionResult = regResult;
-              }
-            }
-
-            if (!actionResult && onApplyAction) {
-              onApplyAction(event.action, event.payload as any);
-            }
-
-            if (actionResult) {
-              const actId = `act-edit-${event.actionId || Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-              const act: AgentActivityEvent = actionResult.success
-                ? {
-                    id: actId,
-                    eventType: 'editor_action_verified',
-                    label: 'Verifying the changes',
-                    status: 'completed',
-                    safeSummary: actionResult.summary || 'The document changes have been verified and applied to the active page.',
-                    timestamp: new Date().toISOString(),
-                  }
-                : {
-                    id: actId,
-                    eventType: 'editor_action_failed',
-                    label: 'Verifying the changes',
-                    status: 'failed',
-                    safeSummary: actionResult.error || 'Failed to apply document changes.',
-                    timestamp: new Date().toISOString(),
-                  };
-
-              const existingIdx = accumulatedEvents.findIndex(
-                (e) => (event.actionId && e.id === event.actionId) || e.id === actId
-              );
-              if (existingIdx !== -1) {
-                accumulatedEvents[existingIdx] = act;
-              } else {
-                accumulatedEvents.push(act);
-              }
-
-              if (!actionResult.success) {
-                const failNotice = `\n\n> ⚠️ **Document Edit Failed**: ${actionResult.error || 'Failed to modify document'}`;
-                const currentSessionContent = streamingSessionManager.getSnapshot(targetConversationId).content;
-                if (!currentSessionContent.includes(failNotice)) {
-                  streamingSessionManager.appendDelta(targetConversationId, requestId, failNotice);
-                }
-              }
-
-              streamingSessionManager.upsertActivityEvent(targetConversationId, requestId, act);
-            }
-          },
-          onDone: async (finalContent) => {
-            const hasCompletedToolsOrActions =
-              accumulatedBlocks.length > 0 ||
-              accumulatedEvents.some(
-                (e) =>
-                  e.status === 'completed' &&
-                  e.eventType !== 'phase'
-              );
-
-            let contentToCommit = finalContent;
-            if (!contentToCommit.trim() && hasCompletedToolsOrActions) {
-              const isDocEdit = accumulatedEvents.some(
-                (e) =>
-                  e.eventType.startsWith('editor_action') ||
-                  e.eventType.startsWith('file_op') ||
-                  e.label.toLowerCase().includes('document') ||
-                  e.label.toLowerCase().includes('file')
-              );
-              contentToCommit = isDocEdit
-                ? 'Applied updates directly to the active document.'
-                : 'Completed the requested operations.';
-            }
-
-            const finalEvents = accumulatedEvents.map((e) =>
-              e.status === 'running' ? { ...e, status: 'completed' as const, safeSummary: e.safeSummary || 'Completed' } : e
-            );
-
-            let documentUndoPayload: AiChatMessage['documentUndo'] | undefined = undefined;
-            if (documentFormat === 'doc' && preUndoHtml !== undefined) {
-              const livePostStoreDoc = useWorkspaceStore.getState().documents.find((d) => d.id === workspaceId);
-              const livePostEditor = editorRegistry.getEditor(workspaceId);
-              const postUndoHtml =
-                livePostEditor && !livePostEditor.isDestroyed
-                  ? livePostEditor.getHTML()
-                  : livePostStoreDoc?.content || preUndoHtml;
-              const postUndoLayout = livePostStoreDoc ? extractDocLayout(livePostStoreDoc) : undefined;
-              const htmlChanged =
-                normalizeHtmlForUndoComparison(postUndoHtml) !==
-                normalizeHtmlForUndoComparison(preUndoHtml);
-              const layoutChanged =
-                Boolean(preUndoLayout && postUndoLayout) &&
-                JSON.stringify(preUndoLayout) !== JSON.stringify(postUndoLayout);
-              if (htmlChanged || layoutChanged) {
-                documentUndoPayload = {
-                  documentId: workspaceId,
-                  preHtml: preUndoHtml,
-                  postHtml: postUndoHtml,
-                  preLayout: preUndoLayout as Record<string, unknown> | undefined,
-                  postLayout: postUndoLayout as Record<string, unknown> | undefined,
-                };
-              }
-            }
-
-            let sheetUndoPayload: AiChatMessage['sheetUndo'] | undefined = undefined;
-            if (documentFormat === 'sheet' && preUndoSheets) {
-              const livePostSheet = useWorkspaceStore.getState().sheets.find((s) => s.id === workspaceId);
-              if (livePostSheet && livePostSheet.sheets !== preUndoSheets) {
-                sheetUndoPayload = {
-                  sheetDocId: workspaceId,
-                  preSheets: preUndoSheets,
-                  postSheets: livePostSheet.sheets,
-                  activeSheetId: livePostSheet.activeSheetId,
-                };
-              }
-            }
-
-            let slideUndoPayload: AiChatMessage['slideUndo'] | undefined = undefined;
-            if (documentFormat === 'slide' && preUndoSlides) {
-              const livePostSlide = useWorkspaceStore.getState().slides.find((sl) => sl.id === workspaceId);
-              if (livePostSlide && livePostSlide.slides !== preUndoSlides) {
-                slideUndoPayload = {
-                  slideDocId: workspaceId,
-                  preSlides: preUndoSlides,
-                  postSlides: livePostSlide.slides,
-                };
-              }
-            }
-
-            setConversationRunStatus(workspaceId, targetConversationId, 'completed');
-            updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
-              content: contentToCommit,
-              status: 'completed',
-              runStatus: 'completed',
-              activityEvents: finalEvents,
-              contentBlocks: accumulatedBlocks,
-              citations: accumulatedCitations,
-              ...(documentUndoPayload ? { documentUndo: documentUndoPayload } : {}),
-              ...(sheetUndoPayload ? { sheetUndo: sheetUndoPayload } : {}),
-              ...(slideUndoPayload ? { slideUndo: slideUndoPayload } : {}),
-              generationStartTime,
-              generationEndTime: Date.now(),
-            });
-          },
-          onError: async (errorMsg) => {
-            const finalEvents = accumulatedEvents.map((e) =>
-              e.status === 'running' ? { ...e, status: 'failed' as const, safeSummary: errorMsg } : e
-            );
-            const sessionContent = streamingSessionManager.getSnapshot(targetConversationId).content;
-            setConversationRunStatus(workspaceId, targetConversationId, 'failed');
-            updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
-              content: sessionContent || errorMsg,
-              status: 'failed',
-              runStatus: 'failed',
-              error: errorMsg,
-              activityEvents: finalEvents,
-              generationEndTime: Date.now(),
-            });
-          },
-        },
+        callbacks: createStreamCallbacks({
+          targetConversationId,
+          assistantMessageId,
+          requestId,
+          generationStartTime,
+          accumulatedEvents,
+          accumulatedBlocks,
+          accumulatedCitations,
+          processedActionIds,
+          preUndoHtml,
+          preUndoLayout,
+          preUndoSheets,
+          preUndoSlides,
+        }),
       });
     } catch (err: unknown) {
+      if (isUnmountedRef.current) {
+        return;
+      }
+      clearPersistedActiveRun(targetConversationId);
       const errorMsg = err instanceof Error ? err.message : 'Generation interrupted';
       const isAbort = (err instanceof Error && err.name === 'AbortError') || abortController.signal.aborted;
       const finalStatus = isAbort ? 'cancelled' : 'failed';
@@ -1126,7 +1325,9 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         slideRegistry.endAiBatch(workspaceId);
       }
       abortControllerRef.current = null;
-      setStreamingMessageId(null);
+      if (!isUnmountedRef.current) {
+        setStreamingMessageId(null);
+      }
     }
   };
 
@@ -1195,6 +1396,14 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     }
 
     if (activeConversation) {
+      const activeSessionReqId = streamingSessionManager.getSession(activeConversation.id)?.requestId;
+      if (activeSessionReqId) {
+        void fetch('/api/ai/agent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'cancel', requestId: activeSessionReqId }),
+        }).catch(() => {});
+      }
       const stopResult = streamingSessionManager.stopSession(activeConversation.id);
       setConversationRunStatus(workspaceId, activeConversation.id, 'cancelled');
       const lastMsg = [...(activeConversation.messages || [])].reverse().find((m) => m.role === 'assistant');
@@ -1439,9 +1648,11 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
   );
   const stableRetry = useCallback(() => handleRetryRef.current(), []);
 
-  // Safe cleanup of streams and operations on unmount
+  // Detach active client reader cleanly on unmount without cancelling background server runs
   useEffect(() => {
+    isUnmountedRef.current = false;
     return () => {
+      isUnmountedRef.current = true;
       abortControllerRef.current?.abort();
     };
   }, []);
@@ -1683,26 +1894,53 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     [documentFormat, workspaceId]
   );
 
-  // Artifacts are strictly AI-generated media/charts (never user-uploaded source images)
+  // Artifacts include AI-generated media/charts plus web search image links (never user-uploaded source images)
   const activeMessages = activeConversation?.messages || [];
   const workspaceArtifacts = useMemo<WorkspaceArtifactItem[]>(() => {
     const items: WorkspaceArtifactItem[] = [];
     const seen = new Set<string>();
     for (const msg of activeMessages) {
-      if (msg.role !== 'assistant' || !msg.contentBlocks) continue;
-      msg.contentBlocks.forEach((block, bIdx) => {
-        if (block.type === 'image' && block.image) {
-          const key = `img:${block.image.id || block.image.url}`;
-          if (seen.has(key)) return;
+      if (msg.role !== 'assistant') continue;
+      if (msg.contentBlocks) {
+        msg.contentBlocks.forEach((block, bIdx) => {
+          if (block.type === 'image' && block.image) {
+            const key = `img:${block.image.id || block.image.url}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            items.push({ kind: 'image', id: `${msg.id}-img-${bIdx}`, messageId: msg.id, image: block.image });
+          } else if (block.type === 'chart' && block.chart) {
+            const key = `chart:${block.chart.title}:${block.chart.type}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            items.push({ kind: 'chart', id: `${msg.id}-chart-${bIdx}`, messageId: msg.id, chart: block.chart });
+          }
+        });
+      }
+      if (msg.content) {
+        const mdImageRe = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/api\/assets\/[^\s)]+)\)/gi;
+        let match: RegExpExecArray | null;
+        let mdIdx = 0;
+        while ((match = mdImageRe.exec(msg.content)) !== null) {
+          const altText = (match[1] || 'Web image').trim();
+          const imgUrl = match[2].trim();
+          const key = `url:${imgUrl}`;
+          if (seen.has(key)) continue;
           seen.add(key);
-          items.push({ kind: 'image', id: `${msg.id}-img-${bIdx}`, messageId: msg.id, image: block.image });
-        } else if (block.type === 'chart' && block.chart) {
-          const key = `chart:${block.chart.title}:${block.chart.type}`;
-          if (seen.has(key)) return;
-          seen.add(key);
-          items.push({ kind: 'chart', id: `${msg.id}-chart-${bIdx}`, messageId: msg.id, chart: block.chart });
+          items.push({
+            kind: 'image',
+            id: `${msg.id}-mdimg-${mdIdx++}`,
+            messageId: msg.id,
+            image: {
+              id: `md-${msg.id}-${mdIdx}`,
+              url: imgUrl,
+              prompt: altText || 'Online image',
+              aspectRatio: '16:9',
+              provider: /^https?:\/\//i.test(imgUrl) ? 'Web Search Link' : 'Workspace Asset',
+              createdAt: msg.timestamp || new Date().toISOString(),
+            },
+          });
         }
-      });
+      }
     }
     return items;
   }, [activeMessages]);

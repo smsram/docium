@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyLocalApiRequest } from '@/lib/core/localSecurity';
 import {
   deleteDiskItem,
   findDiskItemById,
@@ -9,6 +10,9 @@ import {
 } from '@/lib/storage/workspaceDiskStore';
 
 export async function GET(req: NextRequest) {
+  const secErr = verifyLocalApiRequest(req);
+  if (secErr) return secErr;
+
   try {
     const id = req.nextUrl.searchParams.get('id');
     if (id) {
@@ -29,6 +33,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const secErr = verifyLocalApiRequest(req);
+  if (secErr) return secErr;
+
   try {
     const body = await req.json();
     const action = body?.action as string | undefined;

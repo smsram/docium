@@ -97,7 +97,11 @@ function writeTitleJournal(state: Record<string, unknown>) {
 }
 
 const DELETED_IDS_KEY = 'docium-workspace-deleted-v1';
-let lastSyncedWorkspaceSignature = '';
+let backendAuthoritativeMode = false;
+
+export function setBackendAuthoritativeActive(active: boolean) {
+  backendAuthoritativeMode = active;
+}
 
 export function recordDeletedWorkspaceItem(id: string) {
   if (typeof window === 'undefined' || !id) return;
@@ -125,47 +129,6 @@ export function getDeletedWorkspaceItems(): Record<string, string> {
   } catch {
     return {};
   }
-}
-
-function buildWorkspaceItemsSignature(state: Record<string, unknown>, deletedIds: Record<string, string>): string {
-  const parts: string[] = [];
-  for (const key of ['documents', 'sheets', 'slides', 'pdfs'] as const) {
-    const list = state[key];
-    if (!Array.isArray(list)) continue;
-    for (const item of list) {
-      const rec = item as Record<string, unknown>;
-      if (rec?.id) {
-        parts.push(`${key}:${rec.id}:${rec.updatedAt || ''}:${rec.trashed ? 1 : 0}`);
-      }
-    }
-  }
-  const delKeys = Object.keys(deletedIds);
-  if (delKeys.length > 0) parts.push(`del:${delKeys.length}:${deletedIds[delKeys[delKeys.length - 1]] || ''}`);
-  return parts.join('|');
-}
-
-function syncWorkspaceToDiskBackground(state: Record<string, unknown>) {
-  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
-  const deletedIds = getDeletedWorkspaceItems();
-  const sig = buildWorkspaceItemsSignature(state, deletedIds);
-  if (sig === lastSyncedWorkspaceSignature) return;
-  lastSyncedWorkspaceSignature = sig;
-
-  void fetch('/api/mcp/workspace', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    keepalive: true,
-    body: JSON.stringify({
-      action: 'sync_from_browser',
-      deletedIds,
-      documents: Array.isArray(state.documents) ? state.documents : [],
-      sheets: Array.isArray(state.sheets) ? state.sheets : [],
-      slides: Array.isArray(state.slides) ? state.slides : [],
-      pdfs: Array.isArray(state.pdfs) ? state.pdfs : [],
-    }),
-  }).catch(() => {
-    // Non-fatal if server is offline or restarting
-  });
 }
 
 /** Reconciles backup titles from the synchronous journal into the freshly loaded state (object mutation, no re-stringify). */
@@ -265,8 +228,6 @@ export function createDeferredWorkspaceStorage<S>(): PersistStorage<S, Promise<v
           sidebarCollapsed: state.sidebarCollapsed,
           userProfile: state.userProfile,
           defaultProvider: state.defaultProvider,
-          apiKeys: state.apiKeys,
-          providers: state.providers,
           lastSelectedChatId: state.lastSelectedChatId,
           tokensUsedTotal: state.tokensUsedTotal,
           appearanceSettings: state.appearanceSettings,
@@ -275,9 +236,6 @@ export function createDeferredWorkspaceStorage<S>(): PersistStorage<S, Promise<v
           `${name}-bootstrap`,
           JSON.stringify({ state: bootstrapState, version: value.version })
         );
-
-        // 3. Fire-and-forget disk workspace mirror (only when item metadata/timestamps changed)
-        syncWorkspaceToDiskBackground(state);
       }
     } catch (err: unknown) {
       const error = err as { name?: string; code?: number };
@@ -396,11 +354,17 @@ export function createDeferredWorkspaceStorage<S>(): PersistStorage<S, Promise<v
 
     setItem: async (name: string, value: StorageValue<S>): Promise<void> => {
       if (typeof window === 'undefined') return;
+      // Once canonical backend SQLite persistence is active, avoid duplicating multi-MB
+      // snapshots into browser IndexedDB on every change; keep only lightweight metadata hints.
+      if (backendAuthoritativeMode) {
+        const st = value?.state as unknown as Record<string, unknown> | undefined;
+        if (st && typeof st.theme === 'string') {
+          recordThemePreference(st.theme as 'light' | 'dark' | 'system');
+        }
+        return;
+      }
       ensureLifecycleHooks();
 
-      // Coalesce: keep only the latest snapshot; the expensive work happens on
-      // the debounced flush (or on pagehide/visibilitychange), never inline with
-      // the store update that triggered it.
       latestPending = { name, value };
       scheduleFlush();
     },

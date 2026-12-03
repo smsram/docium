@@ -58,23 +58,41 @@ export const webSearchTool: ToolDefinition = {
     const tavilyKey = context.apiKeys?.['tavily'];
     const braveKey = context.apiKeys?.['brave'];
     const serperKey = context.apiKeys?.['serper'];
+    const serpapiKey = context.apiKeys?.['serpapi'];
+    const exaKey = context.apiKeys?.['exa'];
+    const jinaKey = context.apiKeys?.['jina'];
 
     const activeProvider =
       searchProvider ||
-      (braveKey ? 'brave' : tavilyKey ? 'tavily' : serperKey ? 'serper' : undefined);
+      (braveKey
+        ? 'brave'
+        : tavilyKey
+          ? 'tavily'
+          : serperKey
+            ? 'serper'
+            : serpapiKey
+              ? 'serpapi'
+              : exaKey
+                ? 'exa'
+                : jinaKey
+                  ? 'jina'
+                  : undefined);
 
     const activeKey =
       (activeProvider ? context.apiKeys?.[activeProvider] : undefined) ||
       braveKey ||
       tavilyKey ||
-      serperKey;
+      serperKey ||
+      serpapiKey ||
+      exaKey ||
+      jinaKey;
 
     // If web search is not configured, do NOT fabricate results or search unauthenticated
     if (!activeKey && activeProvider !== 'searxng') {
       return {
         success: false,
         error:
-          'Web search is not configured. Please add an API key for Brave Search, Tavily, or Serper in Settings > AI Providers to enable live web research.',
+          'Web search is not configured. Please add an API key for Brave Search, Tavily, Serper, SerpApi, Exa, or Jina in Settings > AI Providers to enable live web research.',
         activitySummary: 'Web search is unconfigured',
       };
     }
@@ -83,11 +101,20 @@ export const webSearchTool: ToolDefinition = {
       Object.assign(new Error(msg), { status });
 
     // Order providers so the selected provider is tried first, and other configured providers act as fallbacks on quota/auth failures
-    const candidateProviders: Array<'brave' | 'tavily' | 'serper' | 'searxng'> = [];
-    if (activeProvider === 'brave' || activeProvider === 'tavily' || activeProvider === 'serper' || activeProvider === 'searxng') {
+    type SearchCandidate = 'brave' | 'tavily' | 'serper' | 'serpapi' | 'exa' | 'jina' | 'searxng';
+    const candidateProviders: SearchCandidate[] = [];
+    if (
+      activeProvider === 'brave' ||
+      activeProvider === 'tavily' ||
+      activeProvider === 'serper' ||
+      activeProvider === 'serpapi' ||
+      activeProvider === 'exa' ||
+      activeProvider === 'jina' ||
+      activeProvider === 'searxng'
+    ) {
       candidateProviders.push(activeProvider);
     }
-    for (const p of ['brave', 'tavily', 'serper'] as const) {
+    for (const p of ['brave', 'tavily', 'serper', 'serpapi', 'exa', 'jina'] as const) {
       if (!candidateProviders.includes(p)) candidateProviders.push(p);
     }
 
@@ -264,6 +291,147 @@ export const webSearchTool: ToolDefinition = {
           continue;
         }
 
+        if (providerName === 'serpapi') {
+          const rawSerpApi = (activeProvider === 'serpapi' ? activeKey : '') || serpapiKey || '';
+          if (parseCommaSeparatedKeys(rawSerpApi).length === 0) continue;
+
+          const exec = await executeWithKeyRotation({
+            providerId: 'serpapi',
+            rawKeys: rawSerpApi,
+            runner: async (key) => {
+              const res = await fetch(
+                `https://serpapi.com/search.json?engine=google&q=${encodeURIComponent(query)}&num=${limit}&api_key=${encodeURIComponent(key)}`,
+                { signal: AbortSignal.timeout(9000) }
+              );
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                throw createHttpError(json?.error || `SerpApi returned HTTP ${res.status}`, res.status);
+              }
+              const raw = (json.organic_results || []).slice(0, limit);
+              return raw.map((r: { title?: string; link: string; snippet?: string; date?: string }) => ({
+                title: r.title || extractDomain(r.link),
+                url: r.link,
+                snippet: r.snippet || '',
+                domain: extractDomain(r.link),
+                publishedDate: r.date || undefined,
+              })) as NormalizedSearchResultItem[];
+            },
+          });
+
+          if (!exec.error && exec.result) {
+            const results = exec.result;
+            return {
+              success: true,
+              data: { query, results, count: results.length, provider: 'serpapi' },
+              activitySummary:
+                results.length > 0
+                  ? `Searched web for "${query}" via SerpApi (${results.length} results)`
+                  : `No results found for "${query}" on SerpApi`,
+            };
+          }
+          lastSearchError = exec.error || 'SerpApi Search failed';
+          if (isCredentialError(undefined, lastSearchError)) continue;
+          continue;
+        }
+
+        if (providerName === 'exa') {
+          const rawExa = (activeProvider === 'exa' ? activeKey : '') || exaKey || '';
+          if (parseCommaSeparatedKeys(rawExa).length === 0) continue;
+
+          const exec = await executeWithKeyRotation({
+            providerId: 'exa',
+            rawKeys: rawExa,
+            runner: async (key) => {
+              const res = await fetch('https://api.exa.ai/search', {
+                method: 'POST',
+                headers: {
+                  'x-api-key': key,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  query,
+                  numResults: limit,
+                  contents: { text: { maxCharacters: 400 } },
+                }),
+                signal: AbortSignal.timeout(9000),
+              });
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                throw createHttpError(json?.error || json?.message || `Exa returned HTTP ${res.status}`, res.status);
+              }
+              const raw = (json.results || []).slice(0, limit);
+              return raw.map((r: { title?: string; url: string; text?: string; publishedDate?: string; score?: number }) => ({
+                title: r.title || extractDomain(r.url),
+                url: r.url,
+                snippet: r.text || '',
+                domain: extractDomain(r.url),
+                publishedDate: r.publishedDate || undefined,
+                score: r.score,
+              })) as NormalizedSearchResultItem[];
+            },
+          });
+
+          if (!exec.error && exec.result) {
+            const results = exec.result;
+            return {
+              success: true,
+              data: { query, results, count: results.length, provider: 'exa' },
+              activitySummary:
+                results.length > 0
+                  ? `Searched web for "${query}" via Exa (${results.length} results)`
+                  : `No results found for "${query}" on Exa`,
+            };
+          }
+          lastSearchError = exec.error || 'Exa Search failed';
+          if (isCredentialError(undefined, lastSearchError)) continue;
+          continue;
+        }
+
+        if (providerName === 'jina') {
+          const rawJina = (activeProvider === 'jina' ? activeKey : '') || jinaKey || '';
+          if (parseCommaSeparatedKeys(rawJina).length === 0) continue;
+
+          const exec = await executeWithKeyRotation({
+            providerId: 'jina',
+            rawKeys: rawJina,
+            runner: async (key) => {
+              const res = await fetch(`https://s.jina.ai/?q=${encodeURIComponent(query)}`, {
+                headers: {
+                  Authorization: `Bearer ${key}`,
+                  Accept: 'application/json',
+                },
+                signal: AbortSignal.timeout(10000),
+              });
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                throw createHttpError(json?.message || `Jina Search returned HTTP ${res.status}`, res.status);
+              }
+              const raw = (json.data || []).slice(0, limit);
+              return raw.map((r: { title?: string; url: string; description?: string; content?: string }) => ({
+                title: r.title || extractDomain(r.url),
+                url: r.url,
+                snippet: r.description || (r.content ? r.content.slice(0, 320) : ''),
+                domain: extractDomain(r.url),
+              })) as NormalizedSearchResultItem[];
+            },
+          });
+
+          if (!exec.error && exec.result) {
+            const results = exec.result;
+            return {
+              success: true,
+              data: { query, results, count: results.length, provider: 'jina' },
+              activitySummary:
+                results.length > 0
+                  ? `Searched web for "${query}" via Jina (${results.length} results)`
+                  : `No results found for "${query}" on Jina`,
+            };
+          }
+          lastSearchError = exec.error || 'Jina Search failed';
+          if (isCredentialError(undefined, lastSearchError)) continue;
+          continue;
+        }
+
         if (providerName === 'searxng') {
           const url = (context.apiKeys?.['searxngBaseUrl'] || 'http://localhost:8080').replace(/\/+$/, '');
           try {
@@ -425,6 +593,26 @@ export const searchWebImagesTool: ToolDefinition = {
       height?: number;
     }
 
+    const buildImageSearchBlocks = (hits: ImageSearchHit[], providerLabel: string) =>
+      hits.slice(0, 4).map((hit, idx) => ({
+        type: 'image' as const,
+        image: {
+          id: `webimg-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          url: hit.imageUrl,
+          prompt: hit.title || query,
+          aspectRatio:
+            hit.width && hit.height
+              ? hit.width > hit.height * 1.15
+                ? '16:9'
+                : hit.height > hit.width * 1.15
+                ? '9:16'
+                : '1:1'
+              : '16:9',
+          provider: `Web Search (${providerLabel})`,
+          createdAt: new Date().toISOString(),
+        },
+      }));
+
     let lastErr = '';
     for (const p of candidates) {
       if (p === 'brave' && braveKey) {
@@ -448,10 +636,12 @@ export const searchWebImagesTool: ToolDefinition = {
           },
         });
         if (!exec.error && exec.result && exec.result.length > 0) {
+          const hits = exec.result.slice(0, limit);
           return {
             success: true,
-            data: { query, images: exec.result.slice(0, limit), provider: 'brave' },
-            activitySummary: `Found ${Math.min(limit, exec.result.length)} web images for "${query}"`,
+            data: { query, images: hits, provider: 'brave' },
+            structuredBlocks: buildImageSearchBlocks(hits, 'Brave'),
+            activitySummary: `Found ${hits.length} web images for "${query}"`,
           };
         }
         if (exec.error) lastErr = exec.error;
@@ -480,10 +670,12 @@ export const searchWebImagesTool: ToolDefinition = {
           },
         });
         if (!exec.error && exec.result && exec.result.length > 0) {
+          const hits = exec.result.slice(0, limit);
           return {
             success: true,
-            data: { query, images: exec.result.slice(0, limit), provider: 'serper' },
-            activitySummary: `Found ${Math.min(limit, exec.result.length)} web images for "${query}"`,
+            data: { query, images: hits, provider: 'serper' },
+            structuredBlocks: buildImageSearchBlocks(hits, 'Serper'),
+            activitySummary: `Found ${hits.length} web images for "${query}"`,
           };
         }
         if (exec.error) lastErr = exec.error;
@@ -509,10 +701,12 @@ export const searchWebImagesTool: ToolDefinition = {
           },
         });
         if (!exec.error && exec.result && exec.result.length > 0) {
+          const hits = exec.result.slice(0, limit);
           return {
             success: true,
-            data: { query, images: exec.result.slice(0, limit), provider: 'tavily' },
-            activitySummary: `Found ${Math.min(limit, exec.result.length)} web images for "${query}"`,
+            data: { query, images: hits, provider: 'tavily' },
+            structuredBlocks: buildImageSearchBlocks(hits, 'Tavily'),
+            activitySummary: `Found ${hits.length} web images for "${query}"`,
           };
         }
         if (exec.error) lastErr = exec.error;
@@ -534,10 +728,12 @@ export const searchWebImagesTool: ToolDefinition = {
               }))
               .filter((h: ImageSearchHit) => /^https?:\/\//i.test(h.imageUrl));
             if (hits.length > 0) {
+              const limitedHits = hits.slice(0, limit);
               return {
                 success: true,
-                data: { query, images: hits.slice(0, limit), provider: 'searxng' },
-                activitySummary: `Found ${Math.min(limit, hits.length)} web images for "${query}"`,
+                data: { query, images: limitedHits, provider: 'searxng' },
+                structuredBlocks: buildImageSearchBlocks(limitedHits, 'SearXNG'),
+                activitySummary: `Found ${limitedHits.length} web images for "${query}"`,
               };
             }
           }

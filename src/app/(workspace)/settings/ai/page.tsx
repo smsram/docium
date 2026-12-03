@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useSyncExternalStore } from 'react';
 import { useWorkspaceStore } from '@/lib/store';
-import { PROVIDER_CATALOG } from '@/lib/ai/providers';
-import { ProviderId, IntegrationCategory } from '@/lib/types';
+import {
+  flushWorkspaceSyncNow,
+  getSettingsSyncStatus,
+  markProviderSecretCleared,
+  subscribeSettingsSyncStatus,
+} from '@/lib/storage/backendSync';
+import { PROVIDER_CATALOG, getChatVisionModels, getProviderModels } from '@/lib/ai/providers';
+import { ProviderId, IntegrationCategory, ModelOption } from '@/lib/types';
 import { ProviderLogo } from '@/components/ai/ProviderLogos';
 import { Select, SelectOption } from '@/components/ui/Select';
 import {
@@ -37,19 +43,115 @@ export default function AiSettingsPage() {
     removeProviderFromConfigured,
     cloudflareConfig,
     updateCloudflareConfig,
+    setDiscoveredModels,
     ollamaInstalledModels,
   } = useWorkspaceStore();
 
   const [activeCategory, setActiveCategory] = useState<IntegrationCategory>('ai');
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
+  const [revealingId, setRevealingId] = useState<string | null>(null);
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [syncingModelsId, setSyncingModelsId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Record<string, { success: boolean; message: string }>>({});
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
 
-  const toggleShowKey = (id: string) => {
-    setShowKeys((prev) => ({ ...prev, [id]: !prev[id] }));
+  const handleSyncModels = React.useCallback(
+    async (id: ProviderId) => {
+      const cfg = providers[id];
+      if (!cfg) return;
+      setSyncingModelsId(id);
+      try {
+        const res = await fetch('/api/ai/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId: id,
+            apiKey: cfg.apiKey,
+            baseUrl: cfg.baseUrl,
+            accountId: cfg.accountId || (id === 'cloudflare' ? cloudflareConfig.accountId : undefined),
+          }),
+        });
+        const json = (await res.json().catch(() => null)) as
+          | { success?: boolean; source?: string; models?: ModelOption[] }
+          | null;
+        if (json?.success && Array.isArray(json.models)) {
+          const visionOnly = json.models.filter((m) => m.capabilities?.supportsVision);
+          if (visionOnly.length > 0 || id === 'github-models') {
+            setDiscoveredModels(id, visionOnly);
+            if (visionOnly.length > 0 && (!cfg.selectedModel || id === 'github-models')) {
+              if (!visionOnly.some((m) => m.id === cfg.selectedModel)) {
+                updateProviderConfig(id, { selectedModel: visionOnly[0].id });
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      } finally {
+        setSyncingModelsId((prev) => (prev === id ? null : prev));
+      }
+    },
+    [providers, cloudflareConfig.accountId, setDiscoveredModels, updateProviderConfig]
+  );
+
+  // Auto-sync live vision catalogue once for dynamic catalog providers when added
+  const autoSyncedRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const id of ['openrouter', 'github-models'] as const) {
+      const cfg = providers[id];
+      if (!cfg?.isAdded) continue;
+      if (id === 'github-models' && !cfg.apiKey?.trim()) continue;
+      if ((cfg.discoveredModels?.length || 0) === 0 && !autoSyncedRef.current.has(id)) {
+        autoSyncedRef.current.add(id);
+        void handleSyncModels(id);
+      }
+    }
+  }, [providers, handleSyncModels]);
+
+  const syncStatus = useSyncExternalStore(
+    subscribeSettingsSyncStatus,
+    getSettingsSyncStatus,
+    () => 'idle' as const
+  );
+
+  const toggleShowKey = async (id: ProviderId) => {
+    const nextShow = !showKeys[id];
+    setShowKeys((prev) => ({ ...prev, [id]: nextShow }));
+    if (nextShow) {
+      const curVal =
+        providers[id]?.apiKey || (id === 'cloudflare' ? cloudflareConfig.apiToken : '') || '';
+      if (curVal.includes('•••')) {
+        setRevealingId(id);
+        try {
+          const res = await fetch('/api/secrets/reveal', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'reveal', providerId: id }),
+          });
+          if (res.ok) {
+            const json = (await res.json()) as { ok?: boolean; apiKey?: string; accountId?: string };
+            if (json.ok && json.apiKey) {
+              updateProviderConfig(id, {
+                apiKey: json.apiKey,
+                ...(json.accountId && !providers[id]?.accountId ? { accountId: json.accountId } : {}),
+              });
+              if (id === 'cloudflare') {
+                updateCloudflareConfig({
+                  apiToken: json.apiKey,
+                  ...(json.accountId && !cloudflareConfig.accountId ? { accountId: json.accountId } : {}),
+                });
+              }
+            }
+          }
+        } catch {
+          // Non-fatal if reveal request fails
+        } finally {
+          setRevealingId((prev) => (prev === id ? null : prev));
+        }
+      }
+    }
   };
 
   const toggleAdvanced = (id: string) => {
@@ -86,9 +188,11 @@ export default function AiSettingsPage() {
       }
     }
 
+    await flushWorkspaceSyncNow(false);
     setTestingId(id);
     const result = await testProviderConnection(id);
     setTestingId(null);
+    await flushWorkspaceSyncNow(false);
     if (result.success) {
       setFeedback((prev) => ({
         ...prev,
@@ -232,13 +336,35 @@ export default function AiSettingsPage() {
           })}
         </div>
 
-        <button
-          onClick={() => setIsAddModalOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary)] text-white px-3 py-1.5 text-xs font-semibold hover:bg-[var(--primary-hover)] transition-all shadow-xs self-start sm:self-auto cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Add Provider</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {syncStatus === 'saving' && (
+            <span className="text-[11px] text-[var(--text-muted)] font-medium animate-pulse">
+              Saving encrypted keys...
+            </span>
+          )}
+          {syncStatus === 'saved' && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+              <CheckCircle2 className="h-3 w-3" />
+              <span>Saved</span>
+            </span>
+          )}
+          {syncStatus === 'error' && (
+            <button
+              type="button"
+              onClick={() => void flushWorkspaceSyncNow(false)}
+              className="text-[11px] text-rose-500 font-medium hover:underline cursor-pointer"
+            >
+              Retry Save
+            </button>
+          )}
+          <button
+            onClick={() => setIsAddModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary)] text-white px-3 py-1.5 text-xs font-semibold hover:bg-[var(--primary-hover)] transition-all shadow-xs cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Add Provider</span>
+          </button>
+        </div>
       </div>
 
       {/* Compact Default AI Selector (AI Tab) */}
@@ -337,14 +463,18 @@ export default function AiSettingsPage() {
             const isCloudflareChat = provider.id === 'cloudflare';
             const isCloudflareImage = provider.id === 'cloudflare-flux';
 
+            const visionOllamaModels = ollamaInstalledModels.filter((m) => m.hasVision);
             const modelOptions: SelectOption[] =
-              isOllama && ollamaInstalledModels.length > 0
-                ? ollamaInstalledModels.map((m) => ({
+              isOllama && visionOllamaModels.length > 0
+                ? visionOllamaModels.map((m) => ({
                     value: m.name,
                     label: m.name,
-                    sublabel: `${m.size}${m.hasVision ? ' • Vision' : ''}`,
+                    sublabel: `${m.size} • Vision`,
                   }))
-                : provider.models.map((m) => ({
+                : (provider.category === 'ai'
+                    ? getChatVisionModels(provider.id, config)
+                    : getProviderModels(provider.id, config)
+                  ).map((m) => ({
                     value: m.id,
                     label: m.name,
                   }));
@@ -517,6 +647,7 @@ export default function AiSettingsPage() {
                                 updateCloudflareConfig({ accountId: val });
                               }
                             }}
+                            onBlur={() => void flushWorkspaceSyncNow(false)}
                             placeholder="32-char Account ID (or id1, id2)"
                             className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-mono text-[var(--text)] outline-none focus:border-[var(--primary)]"
                           />
@@ -543,18 +674,22 @@ export default function AiSettingsPage() {
                               value={cfTokenVal}
                               onChange={(e) => {
                                 const val = e.target.value;
+                                if (!val.trim()) markProviderSecretCleared(provider.id);
                                 updateProviderConfig(provider.id, { apiKey: val, status: 'unconfigured' });
                                 if (isCloudflareChat) {
                                   updateCloudflareConfig({ apiToken: val });
                                 }
                               }}
+                              onBlur={() => void flushWorkspaceSyncNow(false)}
                               placeholder="Token (or tok1, tok2 paired 1:1)"
                               className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-3 pr-9 py-1.5 text-xs font-mono text-[var(--text)] outline-none focus:border-[var(--primary)]"
                             />
                             <button
                               type="button"
-                              onClick={() => toggleShowKey(provider.id)}
-                              className="absolute right-2.5 top-2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                              onClick={() => void toggleShowKey(provider.id)}
+                              disabled={revealingId === provider.id}
+                              className="absolute right-2.5 top-2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-50"
+                              title={isShown ? 'Hide key' : 'Show saved key'}
                             >
                               {isShown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                             </button>
@@ -616,7 +751,7 @@ export default function AiSettingsPage() {
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      <div className={modelOptions.length > 0 && provider.requiresApiKey ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : 'space-y-3'}>
+                      <div className={(modelOptions.length > 0 || provider.category === 'ai') && provider.requiresApiKey ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : 'space-y-3'}>
                         {provider.requiresApiKey && (
                           <div className="space-y-1">
                             <div className="flex items-center justify-between">
@@ -637,19 +772,24 @@ export default function AiSettingsPage() {
                               <input
                                 type={isShown ? 'text' : 'password'}
                                 value={config.apiKey || ''}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (!val.trim()) markProviderSecretCleared(provider.id);
                                   updateProviderConfig(provider.id, {
-                                    apiKey: e.target.value,
+                                    apiKey: val,
                                     status: 'unconfigured',
-                                  })
-                                }
+                                  });
+                                }}
+                                onBlur={() => void flushWorkspaceSyncNow(false)}
                                 placeholder="sk-... (comma-separated to rotate)"
                                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-3 pr-9 py-1.5 text-xs font-mono text-[var(--text)] outline-none focus:border-[var(--primary)]"
                               />
                               <button
                                 type="button"
-                                onClick={() => toggleShowKey(provider.id)}
-                                className="absolute right-2.5 top-2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                                onClick={() => void toggleShowKey(provider.id)}
+                                disabled={revealingId === provider.id}
+                                className="absolute right-2.5 top-2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-50"
+                                title={isShown ? 'Hide key' : 'Show saved key'}
                               >
                                 {isShown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                               </button>
@@ -657,17 +797,39 @@ export default function AiSettingsPage() {
                           </div>
                         )}
 
-                        {modelOptions.length > 0 && (
+                        {(modelOptions.length > 0 || provider.category === 'ai') && (
                           <div className="space-y-1">
-                            <label className="font-semibold text-[10px] text-[var(--text-muted)] uppercase tracking-wider">
-                              Model
-                            </label>
-                            <Select
-                              value={config.selectedModel}
-                              onChange={(val) => updateProviderConfig(provider.id, { selectedModel: val })}
-                              options={modelOptions}
-                              placeholder="Select model..."
-                            />
+                            <div className="flex items-center justify-between">
+                              <label className="font-semibold text-[10px] text-[var(--text-muted)] uppercase tracking-wider">
+                                Model {modelOptions.length > 0 ? `(${modelOptions.length})` : ''}
+                              </label>
+                              {provider.category === 'ai' && provider.id !== 'anthropic' && provider.id !== 'custom' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSyncModels(provider.id)}
+                                  disabled={syncingModelsId === provider.id}
+                                  className="inline-flex items-center gap-1 text-[10px] text-[var(--primary)] hover:underline cursor-pointer disabled:opacity-50"
+                                  title="Refresh live vision-capable models"
+                                >
+                                  <RefreshCw className={`h-2.5 w-2.5 ${syncingModelsId === provider.id ? 'animate-spin' : ''}`} />
+                                  <span>{syncingModelsId === provider.id ? 'Syncing...' : 'Sync live'}</span>
+                                </button>
+                              )}
+                            </div>
+                            {modelOptions.length > 0 ? (
+                              <Select
+                                value={config.selectedModel}
+                                onChange={(val) => updateProviderConfig(provider.id, { selectedModel: val })}
+                                options={modelOptions}
+                                placeholder="Select model..."
+                              />
+                            ) : (
+                              <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
+                                {syncingModelsId === provider.id
+                                  ? 'Loading image-capable models from live catalogue...'
+                                  : 'Enter API key and click Test or Sync live to load image-capable models.'}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

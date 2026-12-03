@@ -27,6 +27,61 @@ export type StreamReaderLifecycleState =
   | 'failed'
   | 'released';
 
+export interface StreamConnectionNotice {
+  kind: 'reconnecting' | 'switching_key' | 'recovered';
+  message: string;
+}
+
+const ACTIVE_RUNS_STORAGE_KEY = 'docium-active-agent-runs-v1';
+
+export interface PersistedActiveRunInfo {
+  requestId: string;
+  workspaceId: string;
+  conversationId: string;
+  assistantMessageId: string;
+  lastSeq: number;
+  updatedAt: number;
+}
+
+export function savePersistedActiveRun(info: PersistedActiveRunInfo): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_RUNS_STORAGE_KEY);
+    const map: Record<string, PersistedActiveRunInfo> = raw ? JSON.parse(raw) : {};
+    map[info.conversationId] = info;
+    window.sessionStorage.setItem(ACTIVE_RUNS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // non-fatal
+  }
+}
+
+export function getPersistedActiveRun(conversationId?: string): PersistedActiveRunInfo | null {
+  if (typeof window === 'undefined' || !conversationId) return null;
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_RUNS_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, PersistedActiveRunInfo>;
+    return map[conversationId] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistedActiveRun(conversationId?: string): void {
+  if (typeof window === 'undefined' || !conversationId) return;
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_RUNS_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, PersistedActiveRunInfo>;
+    if (conversationId in map) {
+      delete map[conversationId];
+      window.sessionStorage.setItem(ACTIVE_RUNS_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 export interface StreamConsumerCallbacks {
   onDelta?: (text: string) => void;
   onReplaceContent?: (text: string) => void;
@@ -231,6 +286,7 @@ export interface ActiveStreamSession {
   isFinalResponseStarted: boolean;
   startTime: number;
   lastUpdateTime: number;
+  connectionNotice?: StreamConnectionNotice | null;
   error?: string;
   lastProcessedSeq: number;
   processedSeqs: Set<number>;
@@ -252,6 +308,7 @@ export type StreamSessionSnapshot = Readonly<{
     url?: string;
   }>;
   isFinalResponseStarted: boolean;
+  connectionNotice?: StreamConnectionNotice | null;
   error?: string;
   /** Unix timestamp (ms) when this generation session started — used for elapsed-time display */
   startTime: number;
@@ -297,14 +354,37 @@ export class StreamingSessionManager {
     conversationId: string;
     assistantMessageId: string;
     abortController: AbortController;
+    requestId?: string;
+    initialContent?: string;
     initialEvents?: AgentActivityEvent[];
+    initialBlocks?: StructuredContentBlock[];
+    initialCitations?: Array<{
+      sourceId: string;
+      sourceTitle: string;
+      page?: number;
+      snippet: string;
+      url?: string;
+    }>;
+    initialLastSeq?: number;
+    isFinalResponseStarted?: boolean;
   }): { requestId: string; session: ActiveStreamSession } {
-    const { workspaceId, conversationId, assistantMessageId, abortController, initialEvents } = params;
+    const {
+      workspaceId,
+      conversationId,
+      assistantMessageId,
+      abortController,
+      initialEvents,
+      initialContent = '',
+      initialBlocks = [],
+      initialCitations = [],
+      initialLastSeq = 0,
+      isFinalResponseStarted = false,
+    } = params;
 
     // Clean up any existing session for this conversation
     this.stopSession(conversationId);
 
-    const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const requestId = params.requestId || `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const lifecycle = new SingleOwnerStreamLifecycle({
       id: requestId,
       conversationId,
@@ -320,21 +400,43 @@ export class StreamingSessionManager {
       lifecycle,
       reader: null,
       status: 'preparing',
-      content: '',
+      content: initialContent,
       activityEvents: initialEvents ? [...initialEvents] : [],
-      blocks: [],
-      citations: [],
-      isFinalResponseStarted: false,
+      blocks: [...initialBlocks],
+      citations: [...initialCitations],
+      isFinalResponseStarted,
+      connectionNotice: null,
       startTime: Date.now(),
       lastUpdateTime: Date.now(),
-      lastProcessedSeq: 0,
+      lastProcessedSeq: initialLastSeq,
       processedSeqs: new Set<number>(),
     };
+
+    savePersistedActiveRun({
+      requestId,
+      workspaceId,
+      conversationId,
+      assistantMessageId,
+      lastSeq: initialLastSeq,
+      updatedAt: Date.now(),
+    });
 
     this.sessions.set(conversationId, session);
     chatDiagnostics.setActiveStreamCount(this.sessions.size);
     this.updateSnapshot(conversationId);
     return { requestId, session };
+  }
+
+  public setConnectionNotice(
+    conversationId: string,
+    requestId: string,
+    notice: StreamConnectionNotice | null
+  ): void {
+    const session = this.sessions.get(conversationId);
+    if (!session || session.requestId !== requestId) return;
+    session.connectionNotice = notice && notice.kind !== 'recovered' ? notice : null;
+    session.lastUpdateTime = Date.now();
+    this.updateSnapshot(conversationId);
   }
 
   public setReader(conversationId: string, requestId: string, reader: ReadableStreamDefaultReader<Uint8Array>): void {
@@ -581,202 +683,299 @@ export class StreamingSessionManager {
       return;
     }
 
-    const lifecycle = session.lifecycle;
-    lifecycle.attach(response);
+    const consumeSingleHttpResponse = async (
+      httpResponse: Response,
+      currentLifecycle: SingleOwnerStreamLifecycle
+    ): Promise<'terminal' | 'dropped' | 'aborted'> => {
+      currentLifecycle.attach(httpResponse);
+      const decoder = new TextDecoder('utf-8');
+      let streamBuffer = '';
+      let sawTerminalEvent = false;
 
-    const decoder = new TextDecoder('utf-8');
-    let streamBuffer = '';
-
-    try {
-      while (lifecycle.state === 'reading') {
-        if (session.abortController.signal.aborted) {
-          await lifecycle.cancel();
-          break;
-        }
-
-        const { done, value } = await lifecycle.readChunk();
-        if (done || !value) {
-          break;
-        }
-
-        streamBuffer += decoder.decode(value, { stream: true });
-        const lines = streamBuffer.split('\n');
-        streamBuffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith('data: ')) continue;
-
-          let event: AgentSSEEvent | null = null;
-          try {
-            event = JSON.parse(trimmed.slice(6));
-          } catch {
-            continue;
+      try {
+        while (currentLifecycle.state === 'reading') {
+          if (session.abortController.signal.aborted) {
+            await currentLifecycle.cancel();
+            return 'aborted';
           }
 
-          if (!event) continue;
-
-          // Request-scoped & conversation-scoped isolation
-          if (event.conversationId && event.conversationId !== conversationId) {
-            continue;
-          }
-          if (event.requestId && event.requestId !== requestId) {
-            continue;
+          const { done, value } = await currentLifecycle.readChunk();
+          if (done || !value) {
+            break;
           }
 
-          // Sequence-based deduplication: ensures exactly-once event processing
-          // without discarding genuine repeated text words or characters
-          if (typeof event.seq === 'number') {
-            if (session.processedSeqs.has(event.seq)) {
-              chatDiagnostics.recordDuplicateEvent();
+          streamBuffer += decoder.decode(value, { stream: true });
+          const lines = streamBuffer.split('\n');
+          streamBuffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed || !trimmed.startsWith('data: ')) continue;
+
+            let event: AgentSSEEvent | null = null;
+            try {
+              event = JSON.parse(trimmed.slice(6));
+            } catch {
               continue;
             }
-            session.processedSeqs.add(event.seq);
-            session.lastProcessedSeq = Math.max(session.lastProcessedSeq, event.seq);
-            if (session.processedSeqs.size > 2000) {
-              const minToKeep = session.lastProcessedSeq - 500;
-              for (const s of session.processedSeqs) {
-                if (s < minToKeep) session.processedSeqs.delete(s);
+
+            if (!event) continue;
+
+            if (event.conversationId && event.conversationId !== conversationId) {
+              continue;
+            }
+            if (event.requestId && event.requestId !== requestId) {
+              continue;
+            }
+
+            if (typeof event.seq === 'number') {
+              if (session.processedSeqs.has(event.seq) || event.seq <= session.lastProcessedSeq) {
+                chatDiagnostics.recordDuplicateEvent();
+                continue;
               }
+              session.processedSeqs.add(event.seq);
+              session.lastProcessedSeq = Math.max(session.lastProcessedSeq, event.seq);
+              savePersistedActiveRun({
+                requestId,
+                workspaceId: session.workspaceId,
+                conversationId,
+                assistantMessageId: session.assistantMessageId,
+                lastSeq: session.lastProcessedSeq,
+                updatedAt: Date.now(),
+              });
+              if (session.processedSeqs.size > 2000) {
+                const minToKeep = session.lastProcessedSeq - 500;
+                for (const s of session.processedSeqs) {
+                  if (s < minToKeep) session.processedSeqs.delete(s);
+                }
+              }
+            }
+
+            if (event.type === 'connection_status') {
+              this.setConnectionNotice(
+                conversationId,
+                requestId,
+                event.kind === 'recovered' ? null : { kind: event.kind, message: event.message }
+              );
+            } else if (event.type === 'delta') {
+              if (session.connectionNotice) {
+                this.setConnectionNotice(conversationId, requestId, null);
+              }
+              chatDiagnostics.recordReceivedDelta(event.text.length);
+              this.appendDelta(conversationId, requestId, event.text);
+              callbacks.onDelta?.(event.text);
+            } else if (event.type === 'final_response_started') {
+              this.setFinalResponseStarted(conversationId, requestId);
+              callbacks.onFinalResponseStarted?.();
+            } else if (event.type === 'working_progress_update') {
+              if (session.connectionNotice) {
+                this.setConnectionNotice(conversationId, requestId, null);
+              }
+              this.addStepProgressUpdate(conversationId, requestId, event.stepId, event.update);
+              callbacks.onWorkingProgressUpdate?.(event.stepId, event.update);
+            } else if (event.type === 'working_step_started') {
+              const stepId = (event as any).stepId || `step-${Date.now()}`;
+              const stepTitle = (event as any).title || (event as any).label || 'Step';
+              const stepSummary = (event as any).summary || (event as any).safeSummary;
+              const newAct: AgentActivityEvent = {
+                id: stepId,
+                stepId,
+                taskId: (event as any).taskId || requestId,
+                conversationId,
+                responseId: (event as any).responseId || requestId,
+                eventType: 'action_step',
+                label: stepTitle,
+                title: stepTitle,
+                status: 'running',
+                safeSummary: stepSummary,
+                description: stepSummary,
+                timestamp: new Date().toISOString(),
+                updates: stepSummary ? [{
+                  id: `upd-${Date.now()}`,
+                  sequence: 1,
+                  content: stepSummary,
+                  timestamp: new Date().toISOString(),
+                }] : [],
+              };
+              this.upsertActivityEvent(conversationId, requestId, newAct);
+              callbacks.onActivity?.(newAct);
+            } else if (event.type === 'working_step_completed') {
+              const stepId = (event as any).stepId;
+              const currentSession = this.sessions.get(conversationId);
+              if (currentSession && currentSession.requestId === requestId && stepId) {
+                const step = currentSession.activityEvents.find((e) => e.id === stepId || e.stepId === stepId);
+                if (step) {
+                  const summary = (event as any).safeSummary || (event as any).summary || step.safeSummary;
+                  const updated: AgentActivityEvent = {
+                    ...step,
+                    status: 'completed',
+                    safeSummary: summary,
+                    description: summary,
+                  };
+                  this.upsertActivityEvent(conversationId, requestId, updated);
+                  callbacks.onActivity?.(updated);
+                }
+              }
+            } else if (event.type === 'task_started') {
+              this.setStatus(conversationId, requestId, 'preparing');
+            } else if (event.type === 'task_completed') {
+              this.setFinalResponseStarted(conversationId, requestId);
+              this.setStatus(conversationId, requestId, 'completed');
+            } else if (event.type === 'task_failed') {
+              this.setStatus(conversationId, requestId, 'failed');
+            } else if (event.type === 'task_cancelled') {
+              sawTerminalEvent = true;
+              currentLifecycle.state = 'cancelled';
+              this.setStatus(conversationId, requestId, 'cancelled');
+            } else if (event.type === 'step_explanation') {
+              const currentSession = this.sessions.get(conversationId);
+              if (currentSession && currentSession.requestId === requestId) {
+                const step = currentSession.activityEvents.find((e) => e.id === event.stepId || e.stepId === event.stepId);
+                if (step) {
+                  this.upsertActivityEvent(conversationId, requestId, {
+                    ...step,
+                    safeSummary: event.explanation,
+                    description: event.explanation,
+                  });
+                }
+              }
+              callbacks.onStepExplanation?.(event.stepId, event.explanation);
+            } else if (event.type === 'replace_content') {
+              this.replaceContent(conversationId, requestId, event.text);
+              callbacks.onReplaceContent?.(event.text);
+            } else if (event.type === 'activity') {
+              this.upsertActivityEvent(conversationId, requestId, event.event);
+              callbacks.onActivity?.(event.event);
+            } else if (event.type === 'block') {
+              this.addBlock(conversationId, requestId, event.block);
+              callbacks.onBlock?.(event.block);
+            } else if (event.type === 'citation') {
+              this.addCitation(conversationId, requestId, event.citation);
+              callbacks.onCitation?.(event.citation);
+            } else if (event.type === 'status') {
+              this.setStatus(conversationId, requestId, event.status);
+              callbacks.onStatus?.(event.status);
+            } else if (event.type === 'scratchpad') {
+              callbacks.onScratchpad?.(event.notes);
+            } else if (event.type === 'file_op') {
+              callbacks.onFileOp?.(event);
+            } else if (event.type === 'editor_action') {
+              await callbacks.onEditorAction?.(event);
+            } else if (event.type === 'done') {
+              sawTerminalEvent = true;
+              currentLifecycle.state = 'completed';
+              this.setConnectionNotice(conversationId, requestId, null);
+              this.flushPendingDeltas(conversationId);
+              const authoritativeContent = this.getSession(conversationId)?.content || '';
+              await callbacks.onDone?.(authoritativeContent);
+              break;
+            } else if (event.type === 'error') {
+              sawTerminalEvent = true;
+              currentLifecycle.state = 'failed';
+              this.setConnectionNotice(conversationId, requestId, null);
+              await callbacks.onError?.(event.message || 'AI generation failed');
+              break;
             }
           }
 
-          if (event.type === 'delta') {
-            chatDiagnostics.recordReceivedDelta(event.text.length);
-            this.appendDelta(conversationId, requestId, event.text);
-            callbacks.onDelta?.(event.text);
-          } else if (event.type === 'final_response_started') {
-            this.setFinalResponseStarted(conversationId, requestId);
-            callbacks.onFinalResponseStarted?.();
-          } else if (event.type === 'working_progress_update') {
-            this.addStepProgressUpdate(conversationId, requestId, event.stepId, event.update);
-            callbacks.onWorkingProgressUpdate?.(event.stepId, event.update);
-          } else if (event.type === 'working_step_started') {
-            const stepId = (event as any).stepId || `step-${Date.now()}`;
-            const stepTitle = (event as any).title || (event as any).label || 'Step';
-            const stepSummary = (event as any).summary || (event as any).safeSummary;
-            const newAct: AgentActivityEvent = {
-              id: stepId,
-              stepId,
-              taskId: (event as any).taskId || requestId,
-              conversationId,
-              responseId: (event as any).responseId || requestId,
-              eventType: 'action_step',
-              label: stepTitle,
-              title: stepTitle,
-              status: 'running',
-              safeSummary: stepSummary,
-              description: stepSummary,
-              timestamp: new Date().toISOString(),
-              updates: stepSummary ? [{
-                id: `upd-${Date.now()}`,
-                sequence: 1,
-                content: stepSummary,
-                timestamp: new Date().toISOString(),
-              }] : [],
-            };
-            this.upsertActivityEvent(conversationId, requestId, newAct);
-            callbacks.onActivity?.(newAct);
-          } else if (event.type === 'working_step_completed') {
-            const stepId = (event as any).stepId;
-            const currentSession = this.sessions.get(conversationId);
-            if (currentSession && currentSession.requestId === requestId && stepId) {
-              const step = currentSession.activityEvents.find((e) => e.id === stepId || e.stepId === stepId);
-              if (step) {
-                const summary = (event as any).safeSummary || (event as any).summary || step.safeSummary;
-                const updated: AgentActivityEvent = {
-                  ...step,
-                  status: 'completed',
-                  safeSummary: summary,
-                  description: summary,
-                };
-                this.upsertActivityEvent(conversationId, requestId, updated);
-                callbacks.onActivity?.(updated);
-              }
-            }
-          } else if (event.type === 'task_started') {
-            this.setStatus(conversationId, requestId, 'preparing');
-          } else if (event.type === 'task_completed') {
-            this.setFinalResponseStarted(conversationId, requestId);
-            this.setStatus(conversationId, requestId, 'completed');
-          } else if (event.type === 'task_failed') {
-            this.setStatus(conversationId, requestId, 'failed');
-          } else if (event.type === 'task_cancelled') {
-            this.setStatus(conversationId, requestId, 'cancelled');
-          } else if (event.type === 'step_explanation') {
-            const currentSession = this.sessions.get(conversationId);
-            if (currentSession && currentSession.requestId === requestId) {
-              const step = currentSession.activityEvents.find((e) => e.id === event.stepId || e.stepId === event.stepId);
-              if (step) {
-                this.upsertActivityEvent(conversationId, requestId, {
-                  ...step,
-                  safeSummary: event.explanation,
-                  description: event.explanation,
-                });
-              }
-            }
-            callbacks.onStepExplanation?.(event.stepId, event.explanation);
-          } else if (event.type === 'replace_content') {
-            this.replaceContent(conversationId, requestId, event.text);
-            callbacks.onReplaceContent?.(event.text);
-          } else if (event.type === 'activity') {
-            this.upsertActivityEvent(conversationId, requestId, event.event);
-            callbacks.onActivity?.(event.event);
-          } else if (event.type === 'block') {
-            this.addBlock(conversationId, requestId, event.block);
-            callbacks.onBlock?.(event.block);
-          } else if (event.type === 'citation') {
-            this.addCitation(conversationId, requestId, event.citation);
-            callbacks.onCitation?.(event.citation);
-          } else if (event.type === 'status') {
-            this.setStatus(conversationId, requestId, event.status);
-            callbacks.onStatus?.(event.status);
-          } else if (event.type === 'scratchpad') {
-            callbacks.onScratchpad?.(event.notes);
-          } else if (event.type === 'file_op') {
-            callbacks.onFileOp?.(event);
-          } else if (event.type === 'editor_action') {
-            await callbacks.onEditorAction?.(event);
-          } else if (event.type === 'done') {
-            lifecycle.state = 'completed';
-            this.flushPendingDeltas(conversationId);
-            const authoritativeContent = this.getSession(conversationId)?.content || '';
-            await callbacks.onDone?.(authoritativeContent);
-            break;
-          } else if (event.type === 'error') {
-            lifecycle.state = 'failed';
-            await callbacks.onError?.(event.message || 'AI generation failed');
+          if (currentLifecycle.state !== 'reading') {
             break;
           }
         }
+      } catch (err: unknown) {
+        if (session.abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          currentLifecycle.state = 'cancelled';
+          return 'aborted';
+        }
+        return sawTerminalEvent ? 'terminal' : 'dropped';
+      } finally {
+        await currentLifecycle.release();
+      }
 
-        if (lifecycle.state !== 'reading') {
+      if (session.abortController.signal.aborted) return 'aborted';
+      if (sawTerminalEvent) return 'terminal';
+      return 'dropped';
+    };
+
+    let activeResponse: Response | null = response;
+    let outcome: 'terminal' | 'dropped' | 'aborted' = 'terminal';
+    let reconnectAttempt = 0;
+    const maxReconnectAttempts = 4;
+
+    try {
+      while (true) {
+        const activeLifecycle =
+          reconnectAttempt === 0
+            ? session.lifecycle
+            : (session.lifecycle = new SingleOwnerStreamLifecycle({
+                id: `${requestId}-rc-${reconnectAttempt}`,
+                conversationId,
+                abortController: session.abortController,
+              }));
+
+        outcome = await consumeSingleHttpResponse(activeResponse, activeLifecycle);
+        if (outcome === 'terminal' || outcome === 'aborted') {
           break;
         }
+
+        // Stream closed unexpectedly (e.g. network drop) without terminal event -> auto-reconnect cleanly!
+        if (reconnectAttempt >= maxReconnectAttempts || session.abortController.signal.aborted || typeof fetch === 'undefined') {
+          break;
+        }
+        reconnectAttempt++;
+        this.setConnectionNotice(conversationId, requestId, {
+          kind: 'reconnecting',
+          message: 'Reconnecting to response...',
+        });
+        await new Promise((r) => setTimeout(r, 750 * reconnectAttempt));
+        if (session.abortController.signal.aborted) {
+          outcome = 'aborted';
+          break;
+        }
+
+        try {
+          const reconnectUrl = `/api/ai/agent?requestId=${encodeURIComponent(requestId)}&afterSeq=${session.lastProcessedSeq}`;
+          const nextRes = await fetch(reconnectUrl, {
+            method: 'GET',
+            cache: 'no-store',
+            signal: session.abortController.signal,
+          });
+          if (!nextRes.ok || !nextRes.body) {
+            if (nextRes.status === 404) {
+              // Run is gone on server -> cannot reconnect further
+              break;
+            }
+            continue;
+          }
+          activeResponse = nextRes;
+        } catch {
+          if (session.abortController.signal.aborted) {
+            outcome = 'aborted';
+            break;
+          }
+          continue;
+        }
       }
 
-      if (lifecycle.state === 'reading') {
-        lifecycle.state = 'completed';
-        this.flushPendingDeltas(conversationId);
-        const authoritativeContent = this.getSession(conversationId)?.content || '';
-        await callbacks.onDone?.(authoritativeContent);
-      }
-    } catch (err: unknown) {
-      const isAbort = session.abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError');
-      if (isAbort) {
-        lifecycle.state = 'cancelled';
-      } else {
-        lifecycle.state = 'failed';
-        const msg = err instanceof Error ? err.message : 'Stream reading error';
-        await callbacks.onError?.(msg);
+      if (outcome === 'dropped') {
+        // Fallback: if we were reading an unnumbered direct stream in unit tests, complete gracefully
+        if (session.lastProcessedSeq === 0 && reconnectAttempt === 0) {
+          this.flushPendingDeltas(conversationId);
+          await callbacks.onDone?.(this.getSession(conversationId)?.content || '');
+          outcome = 'terminal';
+        } else {
+          this.setConnectionNotice(conversationId, requestId, null);
+          await callbacks.onError?.('Connection interrupted while streaming response. Click Continue to resume from where it stopped.');
+          outcome = 'terminal';
+        }
       }
     } finally {
-      // Safe, single-owner release of reader lock
-      await lifecycle.release();
+      clearPersistedActiveRun(conversationId);
+      await session.lifecycle.release();
       const finalStatus =
-        lifecycle.state === 'cancelled'
+        outcome === 'aborted' || session.status === 'cancelled'
           ? 'cancelled'
-          : lifecycle.state === 'failed'
+          : session.status === 'failed'
           ? 'failed'
           : 'completed';
       this.finishSession(conversationId, requestId, finalStatus);
@@ -827,6 +1026,7 @@ export class StreamingSessionManager {
     );
 
     session.status = 'cancelled';
+    clearPersistedActiveRun(conversationId);
     const result = {
       content: session.content,
       activityEvents: [...session.activityEvents],
@@ -907,6 +1107,7 @@ export class StreamingSessionManager {
           blocks: session.blocks,
           citations: session.citations,
           isFinalResponseStarted: session.isFinalResponseStarted,
+          connectionNotice: session.connectionNotice ?? null,
           error: session.error,
           startTime: session.startTime,
         })

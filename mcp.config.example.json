@@ -3,9 +3,10 @@
     "docium": {
       "command": "npx",
       "args": ["tsx", "src/mcp/docium-mcp-server.ts"],
-      "cwd": "d:/Projects/Programming/Open Source/Docium",
+      "cwd": ".",
       "env": {
-        "DOCIUM_PORT": "3000"
+        "DOCIUM_PORT": "4747",
+        "DOCIUM_PROJECT_ROOT": "."
       }
     }
   }

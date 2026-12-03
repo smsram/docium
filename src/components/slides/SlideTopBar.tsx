@@ -339,7 +339,7 @@ export function SlideTopBar({
           }`}
           title="Toggle Docium AI Panel"
         >
-          <Image src="/docium-ai.png" alt="Docium AI" width={14} height={14} className="h-3.5 w-3.5 object-contain shrink-0" unoptimized />
+          <Image src="/docium-ai.svg" alt="Docium AI" width={14} height={14} className="h-3.5 w-3.5 object-contain shrink-0" unoptimized />
           <span className="hidden sm:inline">Docium AI</span>
         </button>
       </div>

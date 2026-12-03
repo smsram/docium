@@ -102,19 +102,30 @@ export class OpenAICompatibleAdapter implements BaseProviderAdapter {
     }
 
     if (this.providerId === 'openrouter') {
-      headers['HTTP-Referer'] = 'https://docium.dev';
+      headers['HTTP-Referer'] = 'https://github.com/smsram/docium';
       headers['X-Title'] = 'Docium AI Workspace';
     }
 
     // Transform messages
     const formattedMessages = this.formatMessages(messages);
+    const modelLower = (options.model || '').toLowerCase();
+    const usesMaxCompletionTokens =
+      (this.providerId === 'openai' || this.providerId === 'github-models') &&
+      /^(?:openai\/)?(gpt-5|gpt-6|o1|o3|o4)/.test(modelLower);
+    const isFixedTempReasoning =
+      (this.providerId === 'openai' || this.providerId === 'github-models') &&
+      /^(?:openai\/)?(o1|o3|o4)/.test(modelLower);
 
     const bodyPayload: Record<string, unknown> = {
       model: options.model,
       messages: formattedMessages,
       stream: true,
-      temperature: options.temperature ?? 0.4,
-      ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+      ...(!isFixedTempReasoning ? { temperature: options.temperature ?? 0.4 } : {}),
+      ...(options.maxTokens
+        ? usesMaxCompletionTokens
+          ? { max_completion_tokens: options.maxTokens }
+          : { max_tokens: options.maxTokens }
+        : {}),
     };
 
     if (tools.length > 0) {

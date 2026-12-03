@@ -79,6 +79,14 @@ export class AnthropicAdapter implements BaseProviderAdapter {
                   data: match[2].replace(/\s+/g, ''),
                 },
               });
+            } else if (/^https?:\/\//i.test(img.trim())) {
+              contentBlocks.push({
+                type: 'image',
+                source: {
+                  type: 'url',
+                  url: img.trim(),
+                },
+              });
             }
           }
           contentBlocks.push({ type: 'text', text: m.content });
@@ -89,7 +97,7 @@ export class AnthropicAdapter implements BaseProviderAdapter {
       }
     }
 
-    let targetModel = options.model || 'claude-3-5-sonnet-20241022';
+    let targetModel = options.model || 'claude-sonnet-5-5';
     if (targetModel === 'claude-3-5-sonnet') {
       targetModel = 'claude-3-5-sonnet-20241022';
     } else if (targetModel === 'claude-3-opus') {

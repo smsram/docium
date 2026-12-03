@@ -5,12 +5,16 @@ export const SEARCH_PROVIDER_IDS: readonly ProviderId[] = [
   'brave',
   'serper',
   'serpapi',
+  'exa',
+  'jina',
   'searxng',
 ];
 
 export const IMAGE_PROVIDER_IDS: readonly ProviderId[] = [
   'cloudflare-flux',
   'google-imagen',
+  'openai-images',
+  'bfl',
   'stability',
   'fal',
   'replicate',

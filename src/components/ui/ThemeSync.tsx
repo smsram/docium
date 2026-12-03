@@ -1,8 +1,12 @@
 'use client';
 
 import { useEffect } from 'react';
-import { pullWorkspaceUpdatesFromServer, useWorkspaceStore } from '@/lib/store';
+import { useWorkspaceStore } from '@/lib/store';
 import { recordThemePreference } from '@/lib/storage/safeStorage';
+import {
+  initializeAuthoritativeWorkspace,
+  syncIfServerRevisionAhead,
+} from '@/lib/storage/backendSync';
 
 export function ThemeSync() {
   const theme = useWorkspaceStore((s) => s.theme);
@@ -56,9 +60,10 @@ export function ThemeSync() {
   }, [compactMode]);
 
   useEffect(() => {
+    void initializeAuthoritativeWorkspace();
     const syncOnReturn = () => {
       if (document.visibilityState === 'visible') {
-        void pullWorkspaceUpdatesFromServer();
+        void syncIfServerRevisionAhead();
       }
     };
     window.addEventListener('focus', syncOnReturn);

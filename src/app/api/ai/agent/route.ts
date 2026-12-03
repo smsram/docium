@@ -1,9 +1,28 @@
-import { NextRequest } from 'next/server';
-import { runAgentOrchestrator, AgentRunParams, AgentSSEEvent } from '@/lib/ai/agent/orchestrator';
+import { NextRequest, NextResponse } from 'next/server';
+import { AgentRunParams, AgentSSEEvent } from '@/lib/ai/agent/orchestrator';
+import {
+  cancelActiveRun,
+  createSSEReplayAndLiveStream,
+  getActiveRun,
+  getLatestRunForConversation,
+  startTrackedAgentRun,
+} from '@/lib/ai/agent/activeRunStore';
 import { parseCloudflarePairs } from '@/lib/ai/credentials';
+import { verifyLocalApiRequest } from '@/lib/core/localSecurity';
+import {
+  getCloudflareSecret,
+  getProviderSecret,
+  isMaskedSecret,
+} from '@/lib/core/secretsStore';
 
 function resolveProviderApiKey(providerId: string, clientKey?: string): string {
-  if (clientKey && clientKey.trim()) return clientKey.trim();
+  if (clientKey && clientKey.trim() && !isMaskedSecret(clientKey)) return clientKey.trim();
+  const storedKey = getProviderSecret(providerId);
+  if (storedKey) return storedKey;
+  if (providerId === 'cloudflare' || providerId === 'cloudflare-flux') {
+    const cf = getCloudflareSecret();
+    if (cf.apiToken) return cf.apiToken;
+  }
   switch (providerId) {
     case 'openai':
       return process.env.OPENAI_API_KEY || '';
@@ -39,6 +58,8 @@ function resolveProviderApiKey(providerId: string, clientKey?: string): string {
 function resolveProviderAccountId(providerId: string, clientAccountId?: string): string {
   if (clientAccountId && clientAccountId.trim()) return clientAccountId.trim();
   if (providerId === 'cloudflare' || providerId === 'cloudflare-flux') {
+    const cf = getCloudflareSecret();
+    if (cf.accountId) return cf.accountId;
     return process.env.CLOUDFLARE_ACCOUNT_ID || '';
   }
   return '';
@@ -62,39 +83,94 @@ function resolveProviderDefaultModel(providerId: string, requestedModel?: string
 
   switch (providerId) {
     case 'anthropic':
-      return 'claude-3-5-sonnet-20241022';
+      return 'claude-sonnet-5-5';
     case 'openai':
-      return 'gpt-4o';
+      return 'gpt-4.1';
     case 'gemini':
-      return 'gemini-2.0-flash';
+      return 'gemini-2.5-flash';
     case 'groq':
-      return 'llama-3.2-11b-vision-preview';
+      return 'meta-llama/llama-4-scout-17b-16e-instruct';
     case 'openrouter':
-      return 'meta-llama/llama-3.2-11b-vision-instruct';
+      return 'openai/gpt-4.1';
     case 'mistral':
-      return 'pixtral-large-latest';
+      return 'mistral-medium-2508';
     case 'xai':
-      return 'grok-2-vision-1212';
+      return 'grok-4';
     case 'fireworks':
-      return 'accounts/fireworks/models/llama4-maverick-instruct-basic';
+      return 'accounts/fireworks/models/qwen3-vl-235b-a22b-instruct';
     case 'together-chat':
-      return 'meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8';
+      return 'Qwen/Qwen3.8-27B';
+    case 'github-models':
+      return 'openai/gpt-4o';
+    case 'nvidia':
+      return 'nvidia/nemotron-nano-12b-v2-vl';
     case 'ollama':
-      return 'llama3.2-vision';
+      return 'qwen3-vl:8b';
     case 'cloudflare':
-      return '@cf/meta/llama-3.2-11b-vision-instruct';
+      return '@cf/qwen/qwen3.8-27b';
     case 'huggingface':
-      return 'Qwen/Qwen2-VL-7B-Instruct';
+      return 'Qwen/Qwen3.8-27B';
     case 'custom':
       return 'custom-model';
     default:
-      return 'gpt-4o';
+      return 'gpt-4.1';
   }
 }
 
+export async function GET(req: NextRequest) {
+  const secErr = verifyLocalApiRequest(req);
+  if (secErr) return secErr;
+
+  const requestId = req.nextUrl.searchParams.get('requestId');
+  const conversationId = req.nextUrl.searchParams.get('conversationId');
+  const afterSeq = Number(req.nextUrl.searchParams.get('afterSeq') || '0') || 0;
+  const probe = req.nextUrl.searchParams.get('probe') === '1';
+
+  const rec = getActiveRun(requestId) || getLatestRunForConversation(conversationId);
+
+  if (probe) {
+    if (!rec) {
+      return NextResponse.json({ ok: true, found: false });
+    }
+    return NextResponse.json({
+      ok: true,
+      found: true,
+      requestId: rec.requestId,
+      workspaceId: rec.workspaceId,
+      conversationId: rec.conversationId,
+      status: rec.status,
+      latestSeq: rec.latestSeq,
+      partialContent: rec.partialContent,
+      error: rec.error,
+    });
+  }
+
+  if (!rec) {
+    return NextResponse.json({ ok: false, error: 'Active agent run not found' }, { status: 404 });
+  }
+
+  const stream = createSSEReplayAndLiveStream(rec, afterSeq);
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    },
+  });
+}
+
 export async function POST(req: NextRequest) {
+  const secErr = verifyLocalApiRequest(req);
+  if (secErr) return secErr;
+
   try {
     const body = await req.json();
+
+    if (body?.action === 'cancel') {
+      const cancelled = cancelActiveRun(typeof body.requestId === 'string' ? body.requestId : null);
+      return NextResponse.json({ ok: true, cancelled });
+    }
 
     const {
       requestId,
@@ -202,26 +278,40 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const abortController = new AbortController();
-    req.signal.addEventListener('abort', () => abortController.abort());
-
     let searchProvider = body.searchConfig?.provider;
-    let searchApiKey = body.searchConfig?.apiKey;
+    let searchApiKey =
+      body.searchConfig?.apiKey && !isMaskedSecret(body.searchConfig.apiKey)
+        ? body.searchConfig.apiKey
+        : '';
+
+    if (!searchApiKey && searchProvider) {
+      searchApiKey = getProviderSecret(searchProvider);
+    }
 
     if (!searchApiKey) {
       if (searchProvider === 'brave') searchApiKey = process.env.BRAVE_API_KEY || '';
       else if (searchProvider === 'tavily') searchApiKey = process.env.TAVILY_API_KEY || '';
       else if (searchProvider === 'serper') searchApiKey = process.env.SERPER_API_KEY || '';
       else {
-        if (process.env.BRAVE_API_KEY) {
-          searchProvider = 'brave';
-          searchApiKey = process.env.BRAVE_API_KEY;
-        } else if (process.env.TAVILY_API_KEY) {
-          searchProvider = 'tavily';
-          searchApiKey = process.env.TAVILY_API_KEY;
-        } else if (process.env.SERPER_API_KEY) {
-          searchProvider = 'serper';
-          searchApiKey = process.env.SERPER_API_KEY;
+        for (const pCandidate of ['tavily', 'brave', 'serper']) {
+          const sec = getProviderSecret(pCandidate);
+          if (sec) {
+            searchProvider = pCandidate;
+            searchApiKey = sec;
+            break;
+          }
+        }
+        if (!searchApiKey) {
+          if (process.env.BRAVE_API_KEY) {
+            searchProvider = 'brave';
+            searchApiKey = process.env.BRAVE_API_KEY;
+          } else if (process.env.TAVILY_API_KEY) {
+            searchProvider = 'tavily';
+            searchApiKey = process.env.TAVILY_API_KEY;
+          } else if (process.env.SERPER_API_KEY) {
+            searchProvider = 'serper';
+            searchApiKey = process.env.SERPER_API_KEY;
+          }
         }
       }
     }
@@ -234,22 +324,31 @@ export async function POST(req: NextRequest) {
     };
 
     const imageGenProvider = body.imageGenConfig?.provider;
-    let imageGenApiKey = body.imageGenConfig?.apiKey || '';
+    let imageGenApiKey =
+      body.imageGenConfig?.apiKey && !isMaskedSecret(body.imageGenConfig.apiKey)
+        ? body.imageGenConfig.apiKey
+        : '';
     if (!imageGenApiKey && imageGenProvider) {
-      if (imageGenProvider === 'cloudflare-flux') {
-        imageGenApiKey = process.env.CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || '';
-      } else if (imageGenProvider === 'google-imagen') {
-        imageGenApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
-      } else if (imageGenProvider === 'openai') {
-        imageGenApiKey = process.env.OPENAI_API_KEY || '';
-      } else if (imageGenProvider === 'stability') {
-        imageGenApiKey = process.env.STABILITY_API_KEY || '';
-      } else if (imageGenProvider === 'fal') {
-        imageGenApiKey = process.env.FAL_KEY || process.env.FAL_API_KEY || '';
-      } else if (imageGenProvider === 'replicate') {
-        imageGenApiKey = process.env.REPLICATE_API_TOKEN || '';
-      } else if (imageGenProvider === 'together') {
-        imageGenApiKey = process.env.TOGETHER_API_KEY || '';
+      imageGenApiKey = getProviderSecret(imageGenProvider);
+      if (!imageGenApiKey && imageGenProvider === 'cloudflare-flux') {
+        imageGenApiKey = getCloudflareSecret().apiToken || getProviderSecret('cloudflare');
+      }
+      if (!imageGenApiKey) {
+        if (imageGenProvider === 'cloudflare-flux') {
+          imageGenApiKey = process.env.CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || '';
+        } else if (imageGenProvider === 'google-imagen') {
+          imageGenApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+        } else if (imageGenProvider === 'openai') {
+          imageGenApiKey = process.env.OPENAI_API_KEY || '';
+        } else if (imageGenProvider === 'stability') {
+          imageGenApiKey = process.env.STABILITY_API_KEY || '';
+        } else if (imageGenProvider === 'fal') {
+          imageGenApiKey = process.env.FAL_KEY || process.env.FAL_API_KEY || '';
+        } else if (imageGenProvider === 'replicate') {
+          imageGenApiKey = process.env.REPLICATE_API_TOKEN || '';
+        } else if (imageGenProvider === 'together') {
+          imageGenApiKey = process.env.TOGETHER_API_KEY || '';
+        }
       }
     }
     const imageGenAccountId =
@@ -282,7 +381,7 @@ export async function POST(req: NextRequest) {
         (attachments && (attachments as any[]).some((a) => a.id === sid))
     );
 
-    const params: AgentRunParams = {
+    const params: Omit<AgentRunParams, 'signal'> = {
       requestId,
       workspaceId,
       workspaceType,
@@ -304,27 +403,10 @@ export async function POST(req: NextRequest) {
       workspaceFiles: safeWorkspaceFiles,
       activeDocument,
       timeZone,
-      signal: abortController.signal,
     };
 
-    const stream = new ReadableStream({
-      async start(controller) {
-        const encoder = new TextEncoder();
-
-        try {
-          for await (const event of runAgentOrchestrator(params)) {
-            const dataStr = `data: ${JSON.stringify(event)}\n\n`;
-            controller.enqueue(encoder.encode(dataStr));
-          }
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : 'Orchestration error';
-          const errEvent = `data: ${JSON.stringify({ type: 'error', message })}\n\n`;
-          controller.enqueue(encoder.encode(errEvent));
-        } finally {
-          controller.close();
-        }
-      },
-    });
+    const runRec = startTrackedAgentRun(params);
+    const stream = createSSEReplayAndLiveStream(runRec, 0);
 
     return new Response(stream, {
       headers: {

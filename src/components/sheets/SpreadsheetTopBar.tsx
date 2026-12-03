@@ -310,7 +310,7 @@ export function SpreadsheetTopBar({
           title="Toggle Docium AI Panel"
         >
           <Image
-            src="/docium-ai.png"
+            src="/docium-ai.svg"
             alt="Docium AI"
             width={14}
             height={14}

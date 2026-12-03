@@ -373,7 +373,9 @@ async function resolveLocalImageToDataUri(
   cache: Map<string, string>
 ): Promise<string | undefined> {
   if (!src || src.startsWith('data:image/')) return src;
-  if (!src.startsWith('/templates-media/')) return src;
+  const isTemplateMedia = src.startsWith('/templates-media/');
+  const isStoredAsset = src.startsWith('/api/assets/asset-');
+  if (!isTemplateMedia && !isStoredAsset) return src;
   const cached = cache.get(src);
   if (cached) return cached;
 
@@ -393,24 +395,70 @@ async function resolveLocalImageToDataUri(
     if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
       const res = await fetch(src);
       if (!res.ok) return src;
+      const actualMime = res.headers.get('content-type') || mime;
       const ab = await res.arrayBuffer();
       const bytes = new Uint8Array(ab);
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       }
-      const dataUri = `data:${mime};base64,${btoa(bin)}`;
+      const dataUri = `data:${actualMime};base64,${btoa(bin)}`;
       cache.set(src, dataUri);
       return dataUri;
-    } else {
-      const fsMod = await import(/*turbopackIgnore: true*/ 'node:fs');
-      const pathMod = await import(/*turbopackIgnore: true*/ 'node:path');
-      const diskPath = pathMod.join(process.cwd(), 'public', src.slice(1));
-      if (fsMod.existsSync(/*turbopackIgnore: true*/ diskPath)) {
-        const b64 = fsMod.readFileSync(/*turbopackIgnore: true*/ diskPath).toString('base64');
-        const dataUri = `data:${mime};base64,${b64}`;
-        cache.set(src, dataUri);
-        return dataUri;
+    }
+
+    // Node/MCP server runtime only: use process.getBuiltinModule so Turbopack never
+    // pulls node:fs into browser client bundles.
+    const proc = globalThis.process as unknown as {
+      cwd: () => string;
+      env: Record<string, string | undefined>;
+      getBuiltinModule?: (id: string) => unknown;
+    };
+    const fsMod = proc?.getBuiltinModule?.('node:fs') as
+      | {
+          existsSync: (p: string) => boolean;
+          readFileSync: (p: string) => Buffer;
+          readdirSync: (p: string) => string[];
+        }
+      | undefined;
+    const pathMod = proc?.getBuiltinModule?.('node:path') as
+      | { join: (...parts: string[]) => string; resolve: (...parts: string[]) => string }
+      | undefined;
+
+    if (fsMod && pathMod) {
+      if (isStoredAsset) {
+        const assetId = src.replace(/^\/api\/assets\//, '').split('?')[0];
+        const storageRoot =
+          proc.env.DOCIUM_STORAGE_DIR?.trim() || pathMod.resolve(proc.cwd(), '.docium_storage');
+        const assetsDir = pathMod.join(storageRoot, 'assets');
+        if (fsMod.existsSync(assetsDir)) {
+          const match = fsMod.readdirSync(assetsDir).find((f) => f.startsWith(`${assetId}.`));
+          if (match) {
+            const matchedExt = match.split('.').pop()?.toLowerCase() || 'bin';
+            const inferredMime =
+              matchedExt === 'jpg'
+                ? 'image/jpeg'
+                : matchedExt === 'webp'
+                ? 'image/webp'
+                : matchedExt === 'avif'
+                ? 'image/avif'
+                : matchedExt === 'svg'
+                ? 'image/svg+xml'
+                : 'image/png';
+            const b64 = fsMod.readFileSync(pathMod.join(assetsDir, match)).toString('base64');
+            const dataUri = `data:${inferredMime};base64,${b64}`;
+            cache.set(src, dataUri);
+            return dataUri;
+          }
+        }
+      } else {
+        const diskPath = pathMod.join(proc.cwd(), 'public', src.slice(1));
+        if (fsMod.existsSync(diskPath)) {
+          const b64 = fsMod.readFileSync(diskPath).toString('base64');
+          const dataUri = `data:${mime};base64,${b64}`;
+          cache.set(src, dataUri);
+          return dataUri;
+        }
       }
     }
   } catch {

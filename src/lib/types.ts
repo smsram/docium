@@ -19,6 +19,8 @@ export type ProviderId =
   | 'together-chat'
   | 'cloudflare'
   | 'huggingface'
+  | 'github-models'
+  | 'nvidia'
   | 'ollama'
   | 'custom'
   // Internet Search Providers
@@ -26,9 +28,13 @@ export type ProviderId =
   | 'tavily'
   | 'serper'
   | 'serpapi'
+  | 'exa'
+  | 'jina'
   | 'searxng'
   // Image Generation Providers
   | 'google-imagen'
+  | 'openai-images'
+  | 'bfl'
   | 'cloudflare-flux'
   | 'stability'
   | 'fal'

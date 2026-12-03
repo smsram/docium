@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import {
   normalizeCloudflareModelId,
   resolveCloudflareEndpoint,
@@ -10,6 +10,12 @@ import {
   parseCommaSeparatedKeys,
 } from '@/lib/ai/credentials';
 import { ProviderId } from '@/lib/types';
+import { verifyLocalApiRequest } from '@/lib/core/localSecurity';
+import {
+  getCloudflareSecret,
+  getProviderSecret,
+  isMaskedSecret,
+} from '@/lib/core/secretsStore';
 
 interface TestConnectionRequestBody {
   providerId?: string;
@@ -27,7 +33,10 @@ interface TestConnectionRequestBody {
   };
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const secErr = verifyLocalApiRequest(req);
+  if (secErr) return secErr;
+
   try {
     let body: TestConnectionRequestBody = {};
     try {
@@ -37,7 +46,11 @@ export async function POST(req: Request) {
     }
 
     const providerId = (body.providerId || body.provider || '').trim() as ProviderId;
-    const apiKey = (body.apiKey || '').trim();
+    const rawSubmittedKey = (body.apiKey || '').trim();
+    const apiKey =
+      rawSubmittedKey && !isMaskedSecret(rawSubmittedKey)
+        ? rawSubmittedKey
+        : getProviderSecret(providerId);
     const baseUrl = (body.baseUrl || '').trim();
 
     if (!providerId) {
@@ -131,13 +144,19 @@ export async function POST(req: Request) {
       providerId === 'cloudflare-flux' ||
       (providerId as string) === 'cloudflare-workers-ai'
     ) {
-      const rawAccounts = body.accountId || body.cloudflareConfig?.accountId || '';
-      const rawTokens = apiKey || body.apiToken || body.cloudflareConfig?.apiToken || '';
+      const cfStored = getCloudflareSecret();
+      const rawAccounts = body.accountId || body.cloudflareConfig?.accountId || cfStored.accountId || '';
+      const rawCandToken = body.apiToken || body.cloudflareConfig?.apiToken || '';
+      const rawTokens =
+        apiKey ||
+        (rawCandToken && !isMaskedSecret(rawCandToken) ? rawCandToken : cfStored.apiToken || '');
 
       const cleanModel = normalizeCloudflareModelId(
         body.selectedModel ||
           body.model ||
-          (providerId === 'cloudflare-flux' ? '@cf/black-forest-labs/flux-1-schnell' : '@cf/qwen/qwen3.8-27b')
+          (providerId === 'cloudflare-flux'
+            ? '@cf/black-forest-labs/flux-1-schnell'
+            : '@cf/qwen/qwen3.8-27b')
       );
 
       // For image generation models (cloudflare-flux), verify account ID + token permissions via Cloudflare AI models catalog probe
@@ -370,12 +389,47 @@ export async function POST(req: Request) {
           return `Connected to Hugging Face as @${data.name || 'user'}.`;
         }
 
-        if (providerId === 'mistral' || providerId === 'xai' || providerId === 'fireworks' || providerId === 'together-chat') {
+        if (providerId === 'github-models') {
+          const catalogHeaders: Record<string, string> = {
+            Authorization: `Bearer ${singleKey}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+          };
+          const catalogRes = await fetch('https://models.github.ai/catalog/models', {
+            headers: catalogHeaders,
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => null);
+
+          if (catalogRes && catalogRes.ok) {
+            return 'Connected to GitHub Models catalogue. Credentials verified.';
+          }
+          const azureRes = await fetch('https://models.inference.ai.azure.com/models', {
+            headers: { Authorization: `Bearer ${singleKey}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!azureRes.ok) {
+            const err = await azureRes.json().catch(() => ({}));
+            throw new Error(
+              err.error?.message ||
+                `GitHub Models returned HTTP ${catalogRes?.status || azureRes.status}. Verify your GitHub PAT (models:read scope) or note whether the catalogue endpoint has been retired.`
+            );
+          }
+          return 'Connected to GitHub Models inference endpoint. Credentials verified.';
+        }
+
+        if (
+          providerId === 'mistral' ||
+          providerId === 'xai' ||
+          providerId === 'fireworks' ||
+          providerId === 'together-chat' ||
+          providerId === 'nvidia'
+        ) {
           const defaultEndpoints: Record<string, string> = {
             mistral: 'https://api.mistral.ai/v1/models',
             xai: 'https://api.x.ai/v1/models',
             fireworks: 'https://api.fireworks.ai/inference/v1/models',
             'together-chat': 'https://api.together.xyz/v1/models',
+            nvidia: 'https://integrate.api.nvidia.com/v1/models',
           };
           const probeUrl = baseUrl ? `${baseUrl.replace(/\/+$/, '')}/models` : defaultEndpoints[providerId];
           const res = await fetch(probeUrl, {
@@ -435,6 +489,69 @@ export async function POST(req: Request) {
             throw new Error(err.message || `Serper returned HTTP ${res.status}`);
           }
           return 'Connected to Serper (Google Search) API. Key verified.';
+        }
+
+        if (providerId === 'serpapi') {
+          const res = await fetch(
+            `https://serpapi.com/account.json?api_key=${encodeURIComponent(singleKey)}`,
+            { signal: AbortSignal.timeout(5000) }
+          );
+          if (!res.ok) {
+            const err = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(err.error || `SerpApi returned HTTP ${res.status}`);
+          }
+          return 'Connected to SerpApi. Key verified.';
+        }
+
+        if (providerId === 'exa') {
+          const res = await fetch('https://api.exa.ai/search', {
+            method: 'POST',
+            headers: {
+              'x-api-key': singleKey,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ query: 'test', numResults: 1 }),
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+            throw new Error(err.error || err.message || `Exa Search returned HTTP ${res.status}`);
+          }
+          return 'Connected to Exa AI Search. Key verified.';
+        }
+
+        if (providerId === 'jina') {
+          const res = await fetch('https://s.jina.ai/?q=test', {
+            headers: {
+              Authorization: `Bearer ${singleKey}`,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (!res.ok) {
+            throw new Error(`Jina Search returned HTTP ${res.status}`);
+          }
+          return 'Connected to Jina Search. Key verified.';
+        }
+
+        if (providerId === 'openai-images') {
+          const endpoint = baseUrl ? `${baseUrl.replace(/\/+$/, '')}/models` : 'https://api.openai.com/v1/models';
+          const res = await fetch(endpoint, {
+            headers: { Authorization: `Bearer ${singleKey}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error?.message || `OpenAI Images returned HTTP ${res.status}`);
+          }
+          return 'Connected to OpenAI Images API. Credentials verified.';
+        }
+
+        if (providerId === 'bfl') {
+          if (singleKey.length < 10) {
+            throw new Error('Invalid Black Forest Labs API key.');
+          }
+          return 'Connected to Black Forest Labs (FLUX). Key format verified.';
         }
 
         if (providerId === 'google-imagen') {

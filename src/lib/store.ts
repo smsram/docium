@@ -91,8 +91,11 @@ function sanitizeDocSourcesMapMemo(docSources?: Record<string, ResearchSource[]>
 }
 
 interface WorkspaceState {
-  // Hydration state (true once async IndexedDB rehydration finishes)
+  // Backend Canonical Storage Lifecycle
   _hasHydrated: boolean;
+  backendStatus: 'initializing' | 'migrating' | 'ready' | 'error';
+  backendError: string | null;
+  backendRevision: number;
 
   // Data
   documents: DocumentItem[];
@@ -364,6 +367,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
   persist(
     (set, get) => ({
       _hasHydrated: false,
+      backendStatus: 'initializing',
+      backendError: null,
+      backendRevision: 1,
 
       // Initial Data (clean library without mock files)
       documents: [],
@@ -430,7 +436,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       },
 
       specializedModels: {
-        mainAi: { providerId: 'anthropic', modelId: 'claude-3-5-sonnet-20241022' },
+        mainAi: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
         vision: { providerId: 'ollama', modelId: 'qwen3-vl:2b' },
         embeddings: { providerId: 'local', modelId: 'multilingual-e5-small-quantized' },
       },
@@ -438,11 +444,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       cloudflareConfig: {
         accountId: '',
         apiToken: '',
-        selectedModel: '@cf/qwen/qwen3.8-27b',
+        selectedModel: '@cf/meta/llama-4-scout-17b-16e-instruct',
       },
 
       ollamaInstalledModels: [
-        { name: 'llama3.2:latest', size: '2.0 GB', hasVision: true, hasTools: true },
+        { name: 'qwen3-vl:8b', size: '5.2 GB', hasVision: true, hasTools: true },
         { name: 'qwen3-vl:2b', size: '1.8 GB', hasVision: true, hasTools: true },
         { name: 'nomic-embed-text:latest', size: '274 MB', hasVision: false, hasTools: false },
       ],
@@ -455,7 +461,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       outlinePanelOpen: true,
       aiPanelOpen: false,
       zoomLevel: 100,
-      activeModel: 'claude-3-5-sonnet-20241022',
+      activeModel: 'claude-sonnet-4-6',
       activePageSize: 'A4',
       activeOrientation: 'portrait',
       activeMargins: 'normal',
@@ -692,13 +698,48 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const data = await res.json();
           if (data.success) {
             if (id === 'ollama' && Array.isArray(data.models) && data.models.length > 0) {
-              const mapped = data.models.map((name: string) => ({
-                name,
-                size: name.includes('vl') ? '2.1 GB' : '3.8 GB',
-                hasVision: name.includes('vl') || name.includes('vision') || name.includes('llava'),
-                hasTools: true,
-              }));
+              const { inferModelCapabilities } = await import('@/lib/ai/providers');
+              const mapped = data.models.map((name: string) => {
+                const caps = inferModelCapabilities(name, name);
+                return {
+                  name,
+                  size: name.includes('vl') ? '2.1 GB' : '3.8 GB',
+                  hasVision: caps.supportsVision,
+                  hasTools: caps.supportsTools,
+                };
+              });
               get().setOllamaInstalledModels(mapped);
+            } else if (config.category === 'ai' && id !== 'anthropic' && id !== 'ollama') {
+              try {
+                const modelsRes = await fetch('/api/ai/models', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    providerId: id,
+                    apiKey: config.apiKey,
+                    baseUrl: config.baseUrl,
+                    accountId:
+                      config.accountId ||
+                      (id === 'cloudflare' ? get().cloudflareConfig?.accountId : undefined),
+                  }),
+                });
+                const modelsJson = (await modelsRes.json().catch(() => null)) as
+                  | { success?: boolean; source?: string; models?: ModelOption[] }
+                  | null;
+                if (modelsJson?.success && modelsJson.source === 'live' && Array.isArray(modelsJson.models)) {
+                  const visionOnly = modelsJson.models.filter((m) => m.capabilities?.supportsVision);
+                  get().setDiscoveredModels(id, visionOnly);
+                  if (
+                    (id === 'github-models' || id === 'openrouter') &&
+                    visionOnly.length > 0 &&
+                    !visionOnly.some((m) => m.id === config.selectedModel)
+                  ) {
+                    get().updateProviderConfig(id, { selectedModel: visionOnly[0].id });
+                  }
+                }
+              } catch {
+                // Keep static catalog models when live refresh fails
+              }
             }
             get().updateProviderConfig(id, {
               status: 'connected',
@@ -2656,49 +2697,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           state.pdfs = normalizeWorkspaceItems(state.pdfs, 'pdf');
         }
 
-        // 2. Clear any stuck zombie generation status across conversations after crashes or reloads
-        if (state.documentConversations) {
-          for (const docId of Object.keys(state.documentConversations)) {
-            const convs = state.documentConversations[docId];
-            if (Array.isArray(convs)) {
-              for (const c of convs) {
-                if (c.runStatus === 'preparing' || c.runStatus === 'generating' || c.runStatus === 'executing_tool') {
-                  c.runStatus = 'completed';
-                }
-                if (Array.isArray(c.messages)) {
-                  for (const m of c.messages) {
-                    if (m.runStatus === 'preparing' || m.runStatus === 'generating' || m.runStatus === 'executing_tool') {
-                      m.runStatus = 'completed';
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        if (Array.isArray(state.generalConversations)) {
-          for (const c of state.generalConversations) {
-            if (c.runStatus === 'preparing' || c.runStatus === 'generating' || c.runStatus === 'executing_tool') {
-              c.runStatus = 'completed';
-            }
-            if (Array.isArray(c.messages)) {
-              for (const m of c.messages) {
-                if (m.runStatus === 'preparing' || m.runStatus === 'generating' || m.runStatus === 'executing_tool') {
-                  m.runStatus = 'completed';
-                }
-              }
-            }
-          }
-        }
-
-        // Notify subscribers AFTER all rehydration mutations. Direct field
+        // 2. Preserve interrupted/active generation status across reloads so WorkspaceAI
+        //    can reconnect to live /api/ai/agent streams or surface a resume action safely.
+        // Notify subscribers AFTER rehydration normalization. Direct field
         // mutations above bypass zustand's listener notification, so without
         // this setState the hydration flag never reaches subscribed UI and the
         // workspace loading skeleton stays visible after every refresh until
         // some unrelated store update happens to fire.
         useWorkspaceStore.setState({ _hasHydrated: true });
-        void pullWorkspaceUpdatesFromServer();
       },
     }
   )

@@ -31,6 +31,27 @@ import {
   maskSecret,
 } from '../credentials';
 
+function isTransientConnectionError(msg: string): boolean {
+  const lower = (msg || '').toLowerCase();
+  return (
+    lower.includes('fetch failed') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('etimedout') ||
+    lower.includes('enotfound') ||
+    lower.includes('network error') ||
+    lower.includes('networkerror') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('socket') ||
+    lower.includes('terminated') ||
+    lower.includes('502 bad gateway') ||
+    lower.includes('503 service unavailable') ||
+    lower.includes('504 gateway timeout') ||
+    lower.includes('failed to connect to')
+  );
+}
+
 export class RotatingProviderAdapter implements BaseProviderAdapter {
   constructor(public readonly innerAdapter: BaseProviderAdapter) {}
 
@@ -72,47 +93,96 @@ export class RotatingProviderAdapter implements BaseProviderAdapter {
 
       let lastError = '';
       let hasYieldedVisibleContent = false;
+      let hasNoticeActive = false;
 
       for (let i = 0; i < orderedPairs.length; i++) {
         const pair = orderedPairs[i];
         let streamError: string | null = null;
         let yieldedInThisAttempt = false;
+        let netRetries = 0;
+        const maxNetRetries = 2;
 
-        try {
-          const stream = this.innerAdapter.generateStream(messages, tools, {
-            ...options,
-            accountId: pair.accountId,
-            apiKey: pair.apiToken,
-            fastFailOn429: i < orderedPairs.length - 1,
-          });
+        while (true) {
+          streamError = null;
+          yieldedInThisAttempt = false;
 
-          for await (const chunk of stream) {
-            if (options.signal?.aborted) {
-              return;
+          try {
+            const stream = this.innerAdapter.generateStream(messages, tools, {
+              ...options,
+              accountId: pair.accountId,
+              apiKey: pair.apiToken,
+              fastFailOn429: i < orderedPairs.length - 1,
+            });
+
+            for await (const chunk of stream) {
+              if (options.signal?.aborted) {
+                return;
+              }
+
+              if (chunk.type === 'delta' || chunk.type === 'tool_call') {
+                if (hasNoticeActive) {
+                  hasNoticeActive = false;
+                  yield {
+                    type: 'connection_status',
+                    connectionNotice: { kind: 'recovered', message: '' },
+                  };
+                }
+                hasYieldedVisibleContent = true;
+                yieldedInThisAttempt = true;
+                options.onCredentialActive?.({
+                  providerId: 'cloudflare',
+                  index: pairs.findIndex((p) => p.accountId === pair.accountId && p.apiToken === pair.apiToken),
+                  accountId: pair.accountId,
+                });
+                yield chunk;
+              } else if (chunk.type === 'error' && chunk.error) {
+                streamError = chunk.error;
+                break;
+              } else {
+                if (chunk.type === 'reasoning' && hasNoticeActive) {
+                  hasNoticeActive = false;
+                  yield {
+                    type: 'connection_status',
+                    connectionNotice: { kind: 'recovered', message: '' },
+                  };
+                }
+                yield chunk;
+              }
             }
-
-            if (chunk.type === 'delta' || chunk.type === 'tool_call') {
-              hasYieldedVisibleContent = true;
-              yieldedInThisAttempt = true;
-              options.onCredentialActive?.({
-                providerId: 'cloudflare',
-                index: pairs.findIndex((p) => p.accountId === pair.accountId && p.apiToken === pair.apiToken),
-                accountId: pair.accountId,
-              });
-              yield chunk;
-            } else if (chunk.type === 'error' && chunk.error) {
-              streamError = chunk.error;
-              break;
-            } else {
-              yield chunk;
-            }
+          } catch (err: unknown) {
+            streamError = err instanceof Error ? err.message : String(err);
           }
-        } catch (err: unknown) {
-          streamError = err instanceof Error ? err.message : String(err);
+
+          if (
+            streamError &&
+            !hasYieldedVisibleContent &&
+            !yieldedInThisAttempt &&
+            isTransientConnectionError(streamError) &&
+            netRetries < maxNetRetries &&
+            !options.signal?.aborted
+          ) {
+            netRetries++;
+            hasNoticeActive = true;
+            yield {
+              type: 'connection_status',
+              connectionNotice: {
+                kind: 'reconnecting',
+                message: 'Reconnecting to response...',
+                providerId: 'cloudflare',
+              },
+            };
+            await new Promise((r) => setTimeout(r, 900 * netRetries));
+            continue;
+          }
+          break;
         }
 
         if (!streamError) {
           // Stream completed successfully with this credential
+          if (hasNoticeActive) {
+            hasNoticeActive = false;
+            yield { type: 'connection_status', connectionNotice: { kind: 'recovered', message: '' } };
+          }
           options.onCredentialActive?.({
             providerId: 'cloudflare',
             index: pairs.findIndex((p) => p.accountId === pair.accountId && p.apiToken === pair.apiToken),
@@ -144,6 +214,24 @@ export class RotatingProviderAdapter implements BaseProviderAdapter {
             lowerErr.includes('billing') ||
             lowerErr.includes('credit');
           setCloudflarePairCooldown(pair, isAccountQuota ? 3600 : 120, isAccountQuota);
+
+          const nextPair = orderedPairs[i + 1];
+          const nextOrigIdx = pairs.findIndex(
+            (p) => p.accountId === nextPair.accountId && p.apiToken === nextPair.apiToken
+          );
+          const displayNum = nextOrigIdx >= 0 ? nextOrigIdx + 1 : i + 2;
+          hasNoticeActive = true;
+          yield {
+            type: 'connection_status',
+            connectionNotice: {
+              kind: 'switching_key',
+              message: `Switching API key (Pair ${displayNum}/${pairs.length})...`,
+              providerId: 'cloudflare',
+              keyIndex: displayNum,
+              totalKeys: pairs.length,
+              isPair: true,
+            },
+          };
 
           if (process.env.NODE_ENV !== 'production') {
             console.warn(
@@ -179,46 +267,120 @@ export class RotatingProviderAdapter implements BaseProviderAdapter {
     const rawKeys = parseCommaSeparatedKeys(options.apiKey);
     if (rawKeys.length === 0) {
       // Fallback for providers that may not require a key (e.g. local Ollama)
-      yield* this.innerAdapter.generateStream(messages, tools, options);
-      return;
+      let netRetries = 0;
+      const maxNetRetries = 2;
+      while (true) {
+        let streamError: string | null = null;
+        let yieldedVisible = false;
+        try {
+          for await (const chunk of this.innerAdapter.generateStream(messages, tools, options)) {
+            if (options.signal?.aborted) return;
+            if (chunk.type === 'delta' || chunk.type === 'tool_call') {
+              yieldedVisible = true;
+              yield chunk;
+            } else if (chunk.type === 'error' && chunk.error) {
+              streamError = chunk.error;
+              break;
+            } else {
+              yield chunk;
+            }
+          }
+        } catch (err: unknown) {
+          streamError = err instanceof Error ? err.message : String(err);
+        }
+        if (!streamError) return;
+        if (!yieldedVisible && isTransientConnectionError(streamError) && netRetries < maxNetRetries && !options.signal?.aborted) {
+          netRetries++;
+          yield {
+            type: 'connection_status',
+            connectionNotice: { kind: 'reconnecting', message: 'Reconnecting to response...', providerId },
+          };
+          await new Promise((r) => setTimeout(r, 900 * netRetries));
+          continue;
+        }
+        yield { type: 'error', error: streamError };
+        return;
+      }
     }
 
     const orderedKeys = orderKeysByAvailability(providerId, rawKeys);
     let lastError = '';
     let hasYieldedVisibleContent = false;
+    let hasNoticeActive = false;
 
     for (let i = 0; i < orderedKeys.length; i++) {
       const activeKey = orderedKeys[i];
       let streamError: string | null = null;
       let yieldedInThisAttempt = false;
+      let netRetries = 0;
+      const maxNetRetries = 2;
 
-      try {
-        const stream = this.innerAdapter.generateStream(messages, tools, {
-          ...options,
-          apiKey: activeKey,
-        });
+      while (true) {
+        streamError = null;
+        yieldedInThisAttempt = false;
+        try {
+          const stream = this.innerAdapter.generateStream(messages, tools, {
+            ...options,
+            apiKey: activeKey,
+          });
 
-        for await (const chunk of stream) {
-          if (options.signal?.aborted) {
-            return;
+          for await (const chunk of stream) {
+            if (options.signal?.aborted) {
+              return;
+            }
+
+            if (chunk.type === 'delta' || chunk.type === 'tool_call') {
+              if (hasNoticeActive) {
+                hasNoticeActive = false;
+                yield { type: 'connection_status', connectionNotice: { kind: 'recovered', message: '' } };
+              }
+              hasYieldedVisibleContent = true;
+              yieldedInThisAttempt = true;
+              yield chunk;
+            } else if (chunk.type === 'error' && chunk.error) {
+              streamError = chunk.error;
+              break;
+            } else {
+              if (chunk.type === 'reasoning' && hasNoticeActive) {
+                hasNoticeActive = false;
+                yield { type: 'connection_status', connectionNotice: { kind: 'recovered', message: '' } };
+              }
+              yield chunk;
+            }
           }
-
-          if (chunk.type === 'delta' || chunk.type === 'tool_call') {
-            hasYieldedVisibleContent = true;
-            yieldedInThisAttempt = true;
-            yield chunk;
-          } else if (chunk.type === 'error' && chunk.error) {
-            streamError = chunk.error;
-            break;
-          } else {
-            yield chunk;
-          }
+        } catch (err: unknown) {
+          streamError = err instanceof Error ? err.message : String(err);
         }
-      } catch (err: unknown) {
-        streamError = err instanceof Error ? err.message : String(err);
+
+        if (
+          streamError &&
+          !hasYieldedVisibleContent &&
+          !yieldedInThisAttempt &&
+          isTransientConnectionError(streamError) &&
+          netRetries < maxNetRetries &&
+          !options.signal?.aborted
+        ) {
+          netRetries++;
+          hasNoticeActive = true;
+          yield {
+            type: 'connection_status',
+            connectionNotice: {
+              kind: 'reconnecting',
+              message: 'Reconnecting to response...',
+              providerId,
+            },
+          };
+          await new Promise((r) => setTimeout(r, 900 * netRetries));
+          continue;
+        }
+        break;
       }
 
       if (!streamError) {
+        if (hasNoticeActive) {
+          hasNoticeActive = false;
+          yield { type: 'connection_status', connectionNotice: { kind: 'recovered', message: '' } };
+        }
         // Stream completed successfully with this key
         options.onCredentialActive?.({
           providerId,
@@ -247,6 +409,22 @@ export class RotatingProviderAdapter implements BaseProviderAdapter {
           lowerErr.includes('insufficient') ||
           lowerErr.includes('exhaust');
         setKeyCooldown(providerId, activeKey, isHardQuota ? 1800 : 60);
+
+        const nextKey = orderedKeys[i + 1];
+        const nextOrigIdx = rawKeys.indexOf(nextKey);
+        const displayNum = nextOrigIdx >= 0 ? nextOrigIdx + 1 : i + 2;
+        hasNoticeActive = true;
+        yield {
+          type: 'connection_status',
+          connectionNotice: {
+            kind: 'switching_key',
+            message: `Switching API key (Key ${displayNum}/${rawKeys.length})...`,
+            providerId,
+            keyIndex: displayNum,
+            totalKeys: rawKeys.length,
+            isPair: false,
+          },
+        };
         if (process.env.NODE_ENV !== 'production') {
           console.warn(
             `[${providerId}] Key ${i + 1}/${orderedKeys.length} (${maskSecret(activeKey)}) failed with auth/quota error. Rotating silently to key ${i + 2}...`

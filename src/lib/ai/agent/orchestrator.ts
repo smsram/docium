@@ -108,6 +108,15 @@ export type AgentSSEPayload =
   | { type: 'task_completed'; taskId?: string }
   | { type: 'task_failed'; taskId?: string; error?: string }
   | { type: 'task_cancelled'; taskId?: string }
+  | {
+      type: 'connection_status';
+      kind: 'reconnecting' | 'switching_key' | 'recovered';
+      message: string;
+      providerId?: ProviderId;
+      keyIndex?: number;
+      totalKeys?: number;
+      isPair?: boolean;
+    }
   | { type: 'final_response_started' }
   | { type: 'delta'; text: string }
   | { type: 'replace_content'; text: string }
@@ -2623,6 +2632,11 @@ Report this exact API error to the user so they can verify their API key or prov
             executionStage = 'model_response_received';
           }
           pendingCalls.push(chunk.toolCall);
+        } else if (chunk.type === 'connection_status' && chunk.connectionNotice) {
+          yield createSSEEvent({
+            type: 'connection_status',
+            ...chunk.connectionNotice,
+          });
         } else if (chunk.type === 'error' && chunk.error) {
           if (!repetitionLoopAborted) {
             errorInStream = chunk.error;
@@ -3344,6 +3358,12 @@ Execute the slide tool calls now for: "${userPrompt.slice(0, 600)}" /no_think`,
       if (result.structuredBlock) {
         structuredBlocks.push(result.structuredBlock);
         yield createSSEEvent({ type: 'block', block: result.structuredBlock });
+      }
+      if (Array.isArray(result.structuredBlocks)) {
+        for (const blk of result.structuredBlocks) {
+          structuredBlocks.push(blk);
+          yield createSSEEvent({ type: 'block', block: blk });
+        }
       }
 
       // If scratchpad was updated, emit update

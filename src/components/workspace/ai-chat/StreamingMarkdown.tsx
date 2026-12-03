@@ -36,7 +36,34 @@ export interface MarkdownBlockItem {
 function isValidExternalUrl(url: string): boolean {
   if (!url) return false;
   const trimmed = url.trim().toLowerCase();
-  return trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('mailto:');
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('mailto:') ||
+    trimmed.startsWith('/api/assets/') ||
+    trimmed.startsWith('data:image/')
+  );
+}
+
+function MarkdownInlineImage({ url, alt }: { url: string; alt: string }) {
+  const [src, setSrc] = React.useState(url);
+  const [triedProxy, setTriedProxy] = React.useState(false);
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt || 'Image'}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if (!triedProxy && /^https?:\/\//i.test(url)) {
+          setTriedProxy(true);
+          setSrc(`/api/assets/proxy?url=${encodeURIComponent(url)}`);
+        }
+      }}
+      className="my-2 max-h-80 max-w-full rounded-xl border border-[var(--border)] object-contain shadow-xs"
+    />
+  );
 }
 
 /**
@@ -159,13 +186,13 @@ function formatMathFormula(latex: string): string {
 function parseInlineFormatting(text: string, keyPrefix: string): React.ReactNode {
   if (!text) return null;
   // Fast-path: if text contains no markdown formatting characters, return as plain string
-  if (!/[*_~`$\[]/.test(text)) {
+  if (!/[*_~`$!\[]/.test(text)) {
     return text;
   }
 
   const parts: React.ReactNode[] = [];
   const inlineRegex =
-    /(\*\*\*.*?\*\*\*|\*\*.*?\*\*|\*.*?\*|_.*?_|~~.*?~~|`.*?`|\[Source:[^\]]+\]|\[.*?\]\(.*?\)|\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g;
+    /(\*\*\*.*?\*\*\*|\*\*.*?\*\*|\*.*?\*|_.*?_|~~.*?~~|`.*?`|!\[[^\]]*\]\([^)]+\)|\[Source:[^\]]+\]|\[.*?\]\(.*?\)|\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -230,6 +257,17 @@ function parseInlineFormatting(text: string, keyPrefix: string): React.ReactNode
           {formatMathFormula(token.slice(1, -1))}
         </span>
       );
+    } else if (token.startsWith('![') && token.includes('](')) {
+      const imgMatch = token.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+      if (imgMatch) {
+        const imgAlt = imgMatch[1];
+        const imgUrl = imgMatch[2].trim();
+        if (isValidExternalUrl(imgUrl)) {
+          parts.push(<MarkdownInlineImage key={key} url={imgUrl} alt={imgAlt} />);
+        } else {
+          parts.push(<span key={key}>{token}</span>);
+        }
+      }
     } else if (token.startsWith('[Source:')) {
       parts.push(
         <span

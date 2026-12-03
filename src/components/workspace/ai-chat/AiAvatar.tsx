@@ -12,7 +12,7 @@ export interface AiAvatarProps {
 
 /**
  * DOCIUM AI Avatar Component
- * Consistently renders the official AI identity image (/docium-ai.png)
+ * Consistently renders the official AI identity image (/docium-ai.svg)
  * across all AI chat interfaces, preserving aspect ratio and preventing 404s.
  */
 export function AiAvatar({
@@ -51,7 +51,7 @@ export function AiAvatar({
         />
       )}
       <Image
-        src="/docium-ai.png"
+        src="/docium-ai.svg"
         alt="Docium AI"
         width={dimension}
         height={dimension}
@@ -59,6 +59,7 @@ export function AiAvatar({
           isGenerating ? 'scale-[0.82]' : ''
         }`}
         priority={priority}
+        unoptimized
       />
     </div>
   );

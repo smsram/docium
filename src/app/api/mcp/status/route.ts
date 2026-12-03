@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyLocalApiRequest } from '@/lib/core/localSecurity';
 import { readDiskWorkspace } from '@/lib/storage/workspaceDiskStore';
+import { getSqliteDbPath, getStorageRootDir } from '@/lib/core/storagePaths';
 
 function detectLocalBrowser(): string | null {
   const custom = process.env.DOCIUM_BROWSER_PATH;
@@ -35,16 +37,35 @@ function detectLocalBrowser(): string | null {
   return null;
 }
 
+function resolveActualProjectRoot(): string {
+  const customRoot = process.env.DOCIUM_PROJECT_ROOT?.trim();
+  if (customRoot && fs.existsSync(/*turbopackIgnore: true*/ customRoot)) {
+    return path.resolve(/*turbopackIgnore: true*/ customRoot);
+  }
+  const cwd = process.cwd();
+  const candidates = [
+    cwd,
+    path.resolve(/*turbopackIgnore: true*/ cwd, '..', '..'), // e.g. when launched inside .next/standalone
+    path.resolve(/*turbopackIgnore: true*/ cwd, '..'),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ cand, 'src', 'mcp', 'docium-mcp-server.ts'))) {
+      return cand;
+    }
+  }
+  return path.resolve(/*turbopackIgnore: true*/ cwd);
+}
+
 export async function GET(req: NextRequest) {
+  const secErr = verifyLocalApiRequest(req);
+  if (secErr) return secErr;
+
   try {
-    const customRoot = process.env.DOCIUM_PROJECT_ROOT;
-    const projectRoot =
-      customRoot && fs.existsSync(/*turbopackIgnore: true*/ customRoot)
-        ? path.resolve(customRoot)
-        : process.cwd();
+    const projectRoot = resolveActualProjectRoot();
     const serverScript = path.join(projectRoot, 'src', 'mcp', 'docium-mcp-server.ts');
     const helpersScript = path.join(projectRoot, 'src', 'mcp', 'docium-mcp-helpers.ts');
-    const storageFile = path.join(projectRoot, '.docium_storage', 'workspace', 'items.json');
+    const storageRoot = getStorageRootDir();
+    const storageFile = getSqliteDbPath();
     const tsxBinWin = path.join(projectRoot, 'node_modules', '.bin', 'tsx.cmd');
     const tsxBinUnix = path.join(projectRoot, 'node_modules', '.bin', 'tsx');
 
@@ -75,6 +96,7 @@ export async function GET(req: NextRequest) {
       tsxAvailable:
         fs.existsSync(/*turbopackIgnore: true*/ tsxBinWin) ||
         fs.existsSync(/*turbopackIgnore: true*/ tsxBinUnix),
+      storageRoot,
       storageFile,
       storageExists: fs.existsSync(/*turbopackIgnore: true*/ storageFile),
       browserExecutable: detectLocalBrowser(),

@@ -2,12 +2,21 @@
   "name": "docium",
   "version": "0.1.0",
   "private": true,
+  "homepage": "https://github.com/smsram/docium",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/smsram/docium.git"
+  },
+  "bin": {
+    "docium": "src/cli/docium-cli.ts"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "mcp": "tsx src/mcp/docium-mcp-server.ts"
+    "mcp": "tsx src/mcp/docium-mcp-server.ts",
+    "cli": "tsx src/cli/docium-cli.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

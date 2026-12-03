@@ -93,12 +93,13 @@ export function Sidebar() {
             {/* Logo */}
             <div className="relative h-6 w-6 transition-opacity duration-150 group-hover:opacity-20">
               <Image
-                src="/docium.png"
+                src="/docium.svg"
                 alt="Docium"
                 fill
                 sizes="24px"
                 className="object-contain"
                 priority
+                unoptimized
               />
             </div>
             {/* Hover overlay icon */}
@@ -113,12 +114,13 @@ export function Sidebar() {
           <Link href="/" className="flex items-center gap-2.5 overflow-hidden group">
             <div className="relative h-7 w-7 shrink-0 overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5">
               <Image
-                src="/docium.png"
+                src="/docium.svg"
                 alt="Docium Logo"
                 fill
                 sizes="28px"
                 className="object-contain"
                 priority
+                unoptimized
               />
             </div>
             <div className="flex flex-col min-w-0">

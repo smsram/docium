@@ -27,7 +27,7 @@ export class GeminiAdapter implements BaseProviderAdapter {
     tools: NormalizedToolDefinition[],
     options: AdapterOptions
   ): AsyncIterable<NormalizedStreamChunk> {
-    const model = options.model || 'gemini-1.5-pro';
+    const model = options.model || 'gemini-2.5-flash';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?key=${options.apiKey}&alt=sse`;
 
     let systemInstruction = '';

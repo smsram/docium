@@ -20,6 +20,8 @@ const adapters: Partial<Record<ProviderId, BaseProviderAdapter>> = {
   xai: new OpenAICompatibleAdapter('xai', 'https://api.x.ai/v1'),
   fireworks: new OpenAICompatibleAdapter('fireworks', 'https://api.fireworks.ai/inference/v1'),
   'together-chat': new OpenAICompatibleAdapter('together-chat', 'https://api.together.xyz/v1'),
+  'github-models': new OpenAICompatibleAdapter('github-models', 'https://models.github.ai/inference'),
+  nvidia: new OpenAICompatibleAdapter('nvidia', 'https://integrate.api.nvidia.com/v1'),
   ollama: new OpenAICompatibleAdapter('ollama', 'http://localhost:11434/v1'),
   custom: new OpenAICompatibleAdapter('custom', 'http://localhost:8000/v1'),
   anthropic: new AnthropicAdapter(),

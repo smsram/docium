@@ -14,7 +14,7 @@ import { OpenAICompatibleAdapter } from './openai';
 
 export class HuggingFaceAdapter implements BaseProviderAdapter {
   readonly providerId = 'huggingface' as const;
-  private readonly defaultRouterUrl = 'https://router.huggingface.co/hf-inference/v1';
+  private readonly defaultRouterUrl = 'https://router.huggingface.co/v1';
 
   supportsNativeTools(): boolean {
     return true;
@@ -29,12 +29,15 @@ export class HuggingFaceAdapter implements BaseProviderAdapter {
     tools: NormalizedToolDefinition[],
     options: AdapterOptions
   ): AsyncIterable<NormalizedStreamChunk> {
-    // Resolve endpoint: Hugging Face has an OpenAI-compatible router at router.huggingface.co/hf-inference/v1
+    // Resolve endpoint: Hugging Face unified OpenAI-compatible router at router.huggingface.co/v1
     let resolvedBaseUrl = options.baseUrl?.trim() || this.defaultRouterUrl;
 
-    // Normalize legacy api-inference endpoints to the v1 standard endpoint
-    if (resolvedBaseUrl.includes('api-inference.huggingface.co/models')) {
-      resolvedBaseUrl = 'https://router.huggingface.co/hf-inference/v1';
+    // Normalize legacy endpoints to the unified v1 router endpoint
+    if (
+      resolvedBaseUrl.includes('api-inference.huggingface.co/models') ||
+      resolvedBaseUrl.includes('router.huggingface.co/hf-inference/v1')
+    ) {
+      resolvedBaseUrl = this.defaultRouterUrl;
     } else if (resolvedBaseUrl.endsWith('/')) {
       resolvedBaseUrl = resolvedBaseUrl.slice(0, -1);
     }

@@ -381,7 +381,7 @@ export function DocumentTopBar({
           title="Toggle Docium AI Workspace"
         >
           <Image
-            src="/docium-ai.png"
+            src="/docium-ai.svg"
             alt="Docium AI"
             width={14}
             height={14}

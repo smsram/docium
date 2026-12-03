@@ -1,12 +1,10 @@
 'use client';
 
-import React, { useSyncExternalStore } from 'react';
+import React from 'react';
+import { usePathname } from 'next/navigation';
 
-const emptySubscribe = () => () => {};
-
-function inferSectionFromPathname(): 'chat' | 'library' | 'settings' | 'home' {
-  if (typeof window === 'undefined') return 'home';
-  const p = window.location.pathname;
+function inferSectionFromPath(pathname: string | null): 'chat' | 'library' | 'settings' | 'home' {
+  const p = pathname || '/';
   if (p.startsWith('/chat')) return 'chat';
   if (p.startsWith('/settings')) return 'settings';
   if (p.startsWith('/docs') || p.startsWith('/sheets') || p.startsWith('/slides') || p.startsWith('/files') || p.startsWith('/templates') || p.startsWith('/trash')) {
@@ -16,8 +14,8 @@ function inferSectionFromPathname(): 'chat' | 'library' | 'settings' | 'home' {
 }
 
 export function AppRouteSkeleton({ section }: { section?: 'chat' | 'library' | 'settings' | 'home' }) {
-  const clientSection = useSyncExternalStore(emptySubscribe, inferSectionFromPathname, () => 'home');
-  const active = section ?? clientSection;
+  const pathname = usePathname();
+  const active = section ?? inferSectionFromPath(pathname);
 
   if (active === 'chat') {
     return (

@@ -5,6 +5,7 @@ import { Sidebar } from '@/components/layout/Sidebar';
 import { TopNav } from '@/components/layout/TopNav';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { AppRouteSkeleton } from '@/components/workspace/AppRouteSkeleton';
+import { BackendStorageGate } from '@/components/workspace/BackendStorageGate';
 
 export default function WorkspaceLayout({
   children,
@@ -26,7 +27,7 @@ export default function WorkspaceLayout({
 
         <main className="flex-1 overflow-y-auto min-w-0">
           <Suspense fallback={<AppRouteSkeleton />}>
-            {children}
+            <BackendStorageGate>{children}</BackendStorageGate>
           </Suspense>
         </main>
       </div>

@@ -31,6 +31,8 @@ import {
   ChevronUp,
   ListChecks,
   Undo2,
+  RefreshCw,
+  KeyRound,
 } from 'lucide-react';
 import { AiChatMessage, AgentActivityEvent, StructuredContentBlock, GeneratedImageMetadata } from '@/lib/types';
 import { ActivityTimeline } from './ActivityTimeline';
@@ -448,18 +450,23 @@ const ChatMessageItem = memo(
             );
           })()}
 
-          {/* Error Indicator & Retry */}
+          {/* Error Indicator & Retry / Continue */}
           {msg.error && (
-            <div className="flex items-center gap-2 mt-2 p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-600 text-xs w-full">
+            <div className="flex flex-wrap items-center gap-2 mt-2 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs w-full">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{msg.error}</span>
+              <span className="flex-1 min-w-[180px]">{msg.error}</span>
               {onRetry && (
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="ml-auto underline font-medium hover:text-rose-700 cursor-pointer"
+                  className="ml-auto inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer"
                 >
-                  Retry
+                  <RotateCcw className="h-3 w-3" />
+                  <span>
+                    {(msg.content && msg.content.trim().length > 0) || (msg.activityEvents && msg.activityEvents.length > 0)
+                      ? 'Continue from where stopped'
+                      : 'Retry'}
+                  </span>
                 </button>
               )}
             </div>
@@ -763,6 +770,18 @@ const ActiveStreamingMessageItem = memo(function ActiveStreamingMessageItem({
           />
         ) : null}
 
+        {/* Reconnecting / API Key Switching Status Banner */}
+        {session.connectionNotice?.message && (
+          <div className="mb-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 animate-in fade-in duration-150">
+            {session.connectionNotice.kind === 'switching_key' ? (
+              <KeyRound className="h-3 w-3 shrink-0 animate-pulse" />
+            ) : (
+              <RefreshCw className="h-3 w-3 shrink-0 animate-spin" />
+            )}
+            <span>{session.connectionNotice.message}</span>
+          </div>
+        )}
+
         {/* Structured Content Blocks (Charts, Images, Tables) */}
         {blocks && blocks.length > 0 && (
           <div className="w-full space-y-2 mb-2">
@@ -771,7 +790,13 @@ const ActiveStreamingMessageItem = memo(function ActiveStreamingMessageItem({
                 return <InlineChart key={bIdx} specification={block.chart} />;
               }
               if (block.type === 'image') {
-                return <InlineGeneratedImage key={bIdx} image={block.image} />;
+                return (
+                  <InlineGeneratedImage
+                    key={bIdx}
+                    image={block.image}
+                    onInsertIntoDoc={onInsertImageIntoDoc}
+                  />
+                );
               }
               return null;
             })}

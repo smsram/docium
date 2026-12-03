@@ -73,6 +73,11 @@ export interface ToolResult {
     | { type: 'chart'; chart: ChartSpecification }
     | { type: 'image'; image: GeneratedImageMetadata }
     | { type: 'table'; title?: string; headers: string[]; rows: string[][] };
+  structuredBlocks?: Array<
+    | { type: 'chart'; chart: ChartSpecification }
+    | { type: 'image'; image: GeneratedImageMetadata }
+    | { type: 'table'; title?: string; headers: string[]; rows: string[][] }
+  >;
 }
 
 export interface ToolDefinition {

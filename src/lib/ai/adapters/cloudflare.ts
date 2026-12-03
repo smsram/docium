@@ -53,13 +53,13 @@ export function normalizeCloudflareAccountId(rawAccountId: string): string {
  * Preserves model path segments (e.g. '@cf/meta/llama-3.1-70b-instruct').
  */
 export function normalizeCloudflareModelId(rawModel: string): string {
-  if (!rawModel) return '@cf/meta/llama-3.1-70b-instruct';
+  if (!rawModel) return '@cf/qwen/qwen3.8-27b';
   let m = rawModel.trim();
   m = m.replace(/^["']|["']$/g, '');
   m = m.replace(/^\/+/, '');
   m = m.replace(/\/chat\/completions\/?$/i, '');
   m = m.replace(/\/+$/, '');
-  return m || '@cf/meta/llama-3.1-70b-instruct';
+  return m || '@cf/qwen/qwen3.8-27b';
 }
 
 /**
@@ -75,6 +75,11 @@ export function isChatCompletionsSupportedModel(modelId: string): boolean {
     m.includes('qwen') ||
     m.includes('deepseek') ||
     m.includes('gemma') ||
+    m.includes('kimi') ||
+    m.includes('inkling') ||
+    m.includes('glm') ||
+    m.includes('moondream') ||
+    m.includes('gpt-oss') ||
     m.includes('phi') ||
     m.includes('hermes') ||
     m.includes('zephyr')

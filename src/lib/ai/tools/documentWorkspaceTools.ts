@@ -459,7 +459,7 @@ export const insertTableTool: ToolCatalogEntry = {
   },
 };
 
-import { resolveGeneratedImageAsset } from './imageGenTools';
+import { fetchAndVerifyRemoteImageAsDataUrl, resolveGeneratedImageAsset } from './imageGenTools';
 import { getOriginalFile } from '@/lib/storage/sourceStorage';
 
 function resolveImageForDocumentInsertion(
@@ -580,13 +580,20 @@ export const insertImageTool: ToolCatalogEntry = {
     if (!val.ok) return { success: false, error: val.error };
     const rawUrl = String(args.url || '').trim();
     const rawSourceId = String(args.sourceId || '').trim();
-    const url = resolveImageForDocumentInsertion(rawUrl, rawSourceId, context);
+    let url = resolveImageForDocumentInsertion(rawUrl, rawSourceId, context);
     if (!url) {
       return {
         success: false,
         error:
           'Could not resolve a valid image URL or attached image binary. Pass a valid data URL, HTTP URL, generated assetRef, or attached image source ID/filename.',
       };
+    }
+
+    if (/^https?:\/\//i.test(url)) {
+      const verified = await fetchAndVerifyRemoteImageAsDataUrl(url, context.abortSignal);
+      if (verified.ok) {
+        url = verified.dataUrl;
+      }
     }
 
     const res = await editorRegistry.executeAction(
