@@ -42,6 +42,17 @@ next-env.d.ts
 
 # local runtime workspace & source storage
 /.docium_storage/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# scratch, test fixtures & logs
+/scratch/
+/tmp/
+Vector Test PDF.pdf
+*.log
+mcp.config.json
 
 # desktop launcher & installer build artifacts
 /dist/

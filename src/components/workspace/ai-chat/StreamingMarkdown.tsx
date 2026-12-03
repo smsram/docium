@@ -46,8 +46,17 @@ function isValidExternalUrl(url: string): boolean {
 }
 
 function MarkdownInlineImage({ url, alt }: { url: string; alt: string }) {
-  const [src, setSrc] = React.useState(url);
-  const [triedProxy, setTriedProxy] = React.useState(false);
+  const isRemote = /^https?:\/\//i.test(url);
+  const [src, setSrc] = React.useState(() =>
+    isRemote ? `/api/assets/proxy?url=${encodeURIComponent(url)}` : url
+  );
+  const [triedDirect, setTriedDirect] = React.useState(!isRemote);
+
+  React.useEffect(() => {
+    const remote = /^https?:\/\//i.test(url);
+    setSrc(remote ? `/api/assets/proxy?url=${encodeURIComponent(url)}` : url);
+    setTriedDirect(!remote);
+  }, [url]);
 
   return (
     // eslint-disable-next-line @next/next/no-img-element
@@ -56,9 +65,9 @@ function MarkdownInlineImage({ url, alt }: { url: string; alt: string }) {
       alt={alt || 'Image'}
       referrerPolicy="no-referrer"
       onError={() => {
-        if (!triedProxy && /^https?:\/\//i.test(url)) {
-          setTriedProxy(true);
-          setSrc(`/api/assets/proxy?url=${encodeURIComponent(url)}`);
+        if (!triedDirect && isRemote) {
+          setTriedDirect(true);
+          setSrc(url);
         }
       }}
       className="my-2 max-h-80 max-w-full rounded-xl border border-[var(--border)] object-contain shadow-xs"

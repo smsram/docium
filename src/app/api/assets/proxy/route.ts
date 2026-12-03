@@ -13,16 +13,33 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const res = await fetch(validation.sanitizedUrl, {
+    const targetOrigin = new URL(validation.sanitizedUrl).origin;
+    const baseHeaders: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8',
+      'Sec-Fetch-Dest': 'image',
+      'Sec-Fetch-Mode': 'no-cors',
+    };
+
+    let res = await fetch(validation.sanitizedUrl, {
       method: 'GET',
       redirect: 'follow',
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8',
+        ...baseHeaders,
+        Referer: `${targetOrigin}/`,
       },
       signal: AbortSignal.timeout(12_000),
     });
+
+    if (res.status === 401 || res.status === 403) {
+      res = await fetch(validation.sanitizedUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: baseHeaders,
+        signal: AbortSignal.timeout(12_000),
+      });
+    }
 
     if (!res.ok) {
       return NextResponse.json({ error: `Upstream returned HTTP ${res.status}` }, { status: 502 });

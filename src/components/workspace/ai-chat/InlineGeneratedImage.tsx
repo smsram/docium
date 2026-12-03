@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { GeneratedImageMetadata } from '@/lib/types';
 import { ImageIcon, Download, Sparkles, FilePlus2, Check, Copy } from 'lucide-react';
 
@@ -13,9 +13,19 @@ interface InlineGeneratedImageProps {
 export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }: InlineGeneratedImageProps) {
   const [inserted, setInserted] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
-  const [imgSrc, setImgSrc] = useState(image.url);
-  const [triedProxy, setTriedProxy] = useState(false);
+  const isRemote = /^https?:\/\//i.test(image.url);
+  const [imgSrc, setImgSrc] = useState(() =>
+    isRemote ? `/api/assets/proxy?url=${encodeURIComponent(image.url)}` : image.url
+  );
+  const [triedDirect, setTriedDirect] = useState(!isRemote);
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    const remote = /^https?:\/\//i.test(image.url);
+    setImgSrc(remote ? `/api/assets/proxy?url=${encodeURIComponent(image.url)}` : image.url);
+    setTriedDirect(!remote);
+    setImgFailed(false);
+  }, [image.url]);
 
   const isWebSearch = (image.provider || '').toLowerCase().includes('web search');
 
@@ -103,9 +113,9 @@ export function InlineGeneratedImage({ image, className = '', onInsertIntoDoc }:
             alt={image.prompt}
             referrerPolicy="no-referrer"
             onError={() => {
-              if (!triedProxy && /^https?:\/\//i.test(image.url)) {
-                setTriedProxy(true);
-                setImgSrc(`/api/assets/proxy?url=${encodeURIComponent(image.url)}`);
+              if (!triedDirect && isRemote) {
+                setTriedDirect(true);
+                setImgSrc(image.url);
               } else {
                 setImgFailed(true);
               }

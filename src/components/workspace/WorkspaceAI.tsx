@@ -1917,14 +1917,12 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         });
       }
       if (msg.content) {
-        const mdImageRe = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/api\/assets\/[^\s)]+)\)/gi;
-        let match: RegExpExecArray | null;
         let mdIdx = 0;
-        while ((match = mdImageRe.exec(msg.content)) !== null) {
-          const altText = (match[1] || 'Web image').trim();
-          const imgUrl = match[2].trim();
+        const pushImageArtifact = (rawUrl: string, rawAlt: string) => {
+          const imgUrl = rawUrl.replace(/^<|>$/g, '').trim();
+          if (!/^https?:\/\/|^\/api\/assets\//i.test(imgUrl)) return;
           const key = `url:${imgUrl}`;
-          if (seen.has(key)) continue;
+          if (seen.has(key)) return;
           seen.add(key);
           items.push({
             kind: 'image',
@@ -1933,12 +1931,32 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
             image: {
               id: `md-${msg.id}-${mdIdx}`,
               url: imgUrl,
-              prompt: altText || 'Online image',
+              prompt: rawAlt.trim() || 'Online image',
               aspectRatio: '16:9',
               provider: /^https?:\/\//i.test(imgUrl) ? 'Web Search Link' : 'Workspace Asset',
               createdAt: msg.timestamp || new Date().toISOString(),
             },
           });
+        };
+
+        // 1. Markdown images: ![alt](url) or ![alt](<url> "title")
+        const mdImageRe = /!\[([^\]]*)\]\((<?(?:https?:\/\/[^\s)>]+|\/api\/assets\/[^\s)>]+)>?)(?:\s+["'][^"']*["'])?\)/gi;
+        let match: RegExpExecArray | null;
+        while ((match = mdImageRe.exec(msg.content)) !== null) {
+          pushImageArtifact(match[2], match[1]);
+        }
+
+        // 2. HTML <img> tags
+        const htmlImageRe = /<img\b[^>]*?\bsrc=["'](https?:\/\/[^"']+|\/api\/assets\/[^"']+)["'][^>]*>/gi;
+        while ((match = htmlImageRe.exec(msg.content)) !== null) {
+          const altMatch = match[0].match(/\balt=["']([^"']*)["']/i);
+          pushImageArtifact(match[1], altMatch?.[1] || 'Web image');
+        }
+
+        // 3. Direct image-file links: [label](https://.../file.png)
+        const directImgLinkRe = /(?<!!)\[([^\]]+)\]\((https?:\/\/[^\s)>]+\.(?:png|jpe?g|webp|gif|svg|avif)(?:\?[^\s)>]*)?)\)/gi;
+        while ((match = directImgLinkRe.exec(msg.content)) !== null) {
+          pushImageArtifact(match[2], match[1]);
         }
       }
     }

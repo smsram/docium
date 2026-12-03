@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { GeneratedImageMetadata, ChartSpecification } from '@/lib/types';
 import {
   Layers,
@@ -27,10 +27,24 @@ export type WorkspaceArtifactItem =
       chart: ChartSpecification;
     };
 
+function toProxiedImageUrl(rawUrl: string): string {
+  return /^https?:\/\//i.test(rawUrl)
+    ? `/api/assets/proxy?url=${encodeURIComponent(rawUrl)}`
+    : rawUrl;
+}
+
 function ArtifactImagePreview({ url, alt }: { url: string; alt: string }) {
-  const [src, setSrc] = useState(url);
-  const [triedProxy, setTriedProxy] = useState(false);
+  const isRemote = /^https?:\/\//i.test(url);
+  const [src, setSrc] = useState(() => (isRemote ? toProxiedImageUrl(url) : url));
+  const [triedDirect, setTriedDirect] = useState(!isRemote);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const remote = /^https?:\/\//i.test(url);
+    setSrc(remote ? toProxiedImageUrl(url) : url);
+    setTriedDirect(!remote);
+    setFailed(false);
+  }, [url]);
 
   const isValidPreview =
     src.startsWith('data:image/') ||
@@ -39,7 +53,22 @@ function ArtifactImagePreview({ url, alt }: { url: string; alt: string }) {
     src.startsWith('/');
 
   if (!isValidPreview || failed) {
-    return <ImageIcon className="h-6 w-6 text-[var(--text-muted)] opacity-50" />;
+    return (
+      <div className="flex flex-col items-center gap-1 text-[var(--text-muted)] px-2 text-center">
+        <ImageIcon className="h-6 w-6 opacity-50" />
+        {isRemote && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[10px] text-[var(--primary)] hover:underline truncate max-w-[200px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            Open image URL
+          </a>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -49,9 +78,9 @@ function ArtifactImagePreview({ url, alt }: { url: string; alt: string }) {
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => {
-        if (!triedProxy && /^https?:\/\//i.test(url)) {
-          setTriedProxy(true);
-          setSrc(`/api/assets/proxy?url=${encodeURIComponent(url)}`);
+        if (!triedDirect && isRemote) {
+          setTriedDirect(true);
+          setSrc(url);
         } else {
           setFailed(true);
         }
