@@ -178,6 +178,7 @@ async function main() {
 
   process.env.PORT = String(boundPort);
   process.env.DOCIUM_ACTIVE_PORT = String(boundPort);
+  process.env.__NEXT_PRIVATE_ORIGIN = `http://${hostname}:${boundPort}`;
 
   try {
     fs.writeFileSync(path.join(runtimeDir, 'last-port'), String(boundPort), 'utf8');
@@ -186,19 +187,27 @@ async function main() {
   }
 
   const req = createRequire(path.join(appDir, 'package.json'));
-  const nextFactory = req('next');
-  const nextApp = nextFactory({
-    dev: false,
-    dir: appDir,
-    hostname,
-    port: boundPort,
-    conf: standaloneConf,
-    customServer: false,
-  });
+  req('next');
+  const { getRequestHandlers } = req('next/dist/server/lib/start-server');
 
   try {
-    await nextApp.prepare();
-    activeHandler = nextApp.getRequestHandler();
+    const initResult = await getRequestHandlers({
+      dir: appDir,
+      port: boundPort,
+      isDev: false,
+      server,
+      hostname,
+    });
+    activeHandler = initResult.requestHandler;
+    if (initResult.upgradeHandler) {
+      server.on('upgrade', async (upgradeReq, socket, head) => {
+        try {
+          await initResult.upgradeHandler(upgradeReq, socket, head);
+        } catch {
+          socket.destroy();
+        }
+      });
+    }
     resolveReady();
   } catch (err) {
     readyError = err;

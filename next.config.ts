@@ -2,6 +2,15 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  outputFileTracingExcludes: {
+    '*': [
+      './.git/**',
+      './.docium_storage/**',
+      './dist/**',
+      './release/**',
+      './installer/**',
+    ],
+  },
   experimental: {
     agentUpgrade: "security",
     optimizePackageImports: ["lucide-react"],

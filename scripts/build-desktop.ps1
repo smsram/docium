@@ -31,11 +31,22 @@ $DestPublic = Join-Path $OutDir "public"
 New-Item -ItemType Directory -Force -Path $DestPublic | Out-Null
 Copy-Item -Path (Join-Path $Root "public\*") -Destination $DestPublic -Recurse -Force
 
-# Copy launcher wrapper + MCP + CLI sources
+# Copy launcher wrapper + icon + license
 $DestLauncher = Join-Path $OutDir "launcher"
 New-Item -ItemType Directory -Force -Path $DestLauncher | Out-Null
 Copy-Item -Path (Join-Path $Root "launcher\server-wrapper.mjs") -Destination $DestLauncher -Force
 Copy-Item -Path (Join-Path $Root "LICENSE") -Destination $OutDir -Force
+
+$IconPath = Join-Path $Root "installer\docium.ico"
+if (Test-Path $IconPath) {
+  Copy-Item -Path $IconPath -Destination (Join-Path $OutDir "docium.ico") -Force
+}
+
+# Remove any extraneous VCS/storage folders if traced into standalone output
+foreach ($ExtraDir in @(".git", ".docium_storage", "dist", "release")) {
+  $ExtraPath = Join-Path $OutDir $ExtraDir
+  if (Test-Path $ExtraPath) { Remove-Item -Recurse -Force $ExtraPath }
+}
 
 # 3. Bundle portable node.exe if requested
 if ($BundleNode) {
@@ -55,7 +66,11 @@ if (-not (Test-Path $CscPath)) {
 $LauncherCs = Join-Path $Root "launcher\DociumLauncher.cs"
 $LauncherExe = Join-Path $OutDir "DociumLauncher.exe"
 Write-Host "4. Compiling native DociumLauncher.exe..."
-& $CscPath /nologo /optimize /target:winexe /out:$LauncherExe /reference:System.Windows.Forms.dll $LauncherCs
+if (Test-Path $IconPath) {
+  & $CscPath /nologo /optimize /target:winexe /win32icon:$IconPath /out:$LauncherExe /reference:System.Windows.Forms.dll $LauncherCs
+} else {
+  & $CscPath /nologo /optimize /target:winexe /out:$LauncherExe /reference:System.Windows.Forms.dll $LauncherCs
+}
 if ($LASTEXITCODE -ne 0) { throw "DociumLauncher compilation failed" }
 
 # 5. Compile Inno Setup Installer if ISCC is installed

@@ -86,17 +86,25 @@ jobs:
             local APP_RES="${APP_DIR}/Contents/Resources/app"
 
             rm -rf "${STAGE}"
-            mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_RES}/launcher" "${APP_RES}/.next/static" "${APP_RES}/public"
+            mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/Docium.iconset" "${APP_RES}/launcher" "${APP_RES}/.next/static" "${APP_RES}/public"
 
             curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-${ARCH}.tar.gz" -o "/tmp/node-${ARCH}.tgz"
             mkdir -p "${APP_RES}/runtime"
             tar -xzf "/tmp/node-${ARCH}.tgz" -C "${APP_RES}/runtime" --strip-components=1
 
-            cp -R .next/standalone/* "${APP_RES}/"
-            cp -R .next/static/* "${APP_RES}/.next/static/"
-            cp -R public/* "${APP_RES}/public/"
-            cp -R launcher/* "${APP_RES}/launcher/"
+            cp -R .next/standalone/. "${APP_RES}/"
+            cp -R .next/static/. "${APP_RES}/.next/static/"
+            cp -R public/. "${APP_RES}/public/"
+            cp -R launcher/. "${APP_RES}/launcher/"
             cp package.json "${APP_RES}/"
+
+            if [ -f installer/docium-icon.png ]; then
+              for SZ in 16 32 128 256 512; do
+                sips -z $SZ $SZ installer/docium-icon.png --out "${APP_DIR}/Contents/Resources/Docium.iconset/icon_${SZ}x${SZ}.png" >/dev/null
+              done
+              iconutil -c icns "${APP_DIR}/Contents/Resources/Docium.iconset" -o "${APP_DIR}/Contents/Resources/Docium.icns"
+              rm -rf "${APP_DIR}/Contents/Resources/Docium.iconset"
+            fi
 
             cat > "${APP_DIR}/Contents/Info.plist" << 'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -104,6 +112,8 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleExecutable</key>
+            <string>Docium</string>
+            <key>CFBundleIconFile</key>
             <string>Docium</string>
             <key>CFBundleIdentifier</key>
             <string>com.docium.desktop</string>
@@ -168,11 +178,12 @@ jobs:
           curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz" -o "/tmp/node-linux-x64.tar.xz"
           tar -xJf "/tmp/node-linux-x64.tar.xz" -C "${STAGE}/runtime" --strip-components=1
 
-          cp -R .next/standalone/* "${STAGE}/"
-          cp -R .next/static/* "${STAGE}/.next/static/"
-          cp -R public/* "${STAGE}/public/"
-          cp -R launcher/* "${STAGE}/launcher/"
+          cp -R .next/standalone/. "${STAGE}/"
+          cp -R .next/static/. "${STAGE}/.next/static/"
+          cp -R public/. "${STAGE}/public/"
+          cp -R launcher/. "${STAGE}/launcher/"
           cp package.json "${STAGE}/"
+          if [ -f installer/docium-icon.png ]; then cp installer/docium-icon.png "${STAGE}/docium-icon.png"; fi
 
           cat > "${STAGE}/docium.sh" << 'SH'
           #!/bin/bash
