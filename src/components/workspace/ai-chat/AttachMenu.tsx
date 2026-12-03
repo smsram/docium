@@ -2,7 +2,15 @@
 
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { UploadCloud, Link2, X, Plus } from 'lucide-react';
+import Link from 'next/link';
+import { UploadCloud, Link2, X, Plus, ExternalLink } from 'lucide-react';
+import { Toggle } from '@/components/ui/Toggle';
+import { ProviderLogo } from '@/components/ai/ProviderLogos';
+
+export interface AttachIntegrationInfo {
+  connected: boolean;
+  accountLabel?: string;
+}
 
 interface AttachMenuProps {
   isOpen: boolean;
@@ -10,6 +18,15 @@ interface AttachMenuProps {
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   onTriggerFilePicker: () => void;
   onAddUrlSource: (url: string) => Promise<void> | void;
+  enabledIntegrations?: {
+    github?: boolean;
+    gdrive?: boolean;
+  };
+  integrationStatus?: {
+    github?: AttachIntegrationInfo;
+    gdrive?: AttachIntegrationInfo;
+  };
+  onToggleIntegration?: (integrationId: 'github' | 'gdrive', value: boolean) => void;
 }
 
 interface PopoverCoords {
@@ -20,11 +37,16 @@ interface PopoverCoords {
   placement: 'top' | 'bottom';
 }
 
-const MENU_WIDTH = 256; // w-64 (16rem)
+const MENU_WIDTH = 280;
 const VIEWPORT_PADDING = 8;
 const GAP = 6;
 
 const emptySubscribe = () => () => {};
+
+const INTEGRATION_ITEMS: Array<{ id: 'github' | 'gdrive'; name: string }> = [
+  { id: 'github', name: 'GitHub' },
+  { id: 'gdrive', name: 'Google Drive' },
+];
 
 export function AttachMenu({
   isOpen,
@@ -32,6 +54,9 @@ export function AttachMenu({
   anchorRef,
   onTriggerFilePicker,
   onAddUrlSource,
+  enabledIntegrations,
+  integrationStatus,
+  onToggleIntegration,
 }: AttachMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
@@ -55,7 +80,7 @@ export function AttachMenu({
     const roomAbove = rect.top;
     const roomBelow = window.innerHeight - rect.bottom;
 
-    const placeAbove = roomBelow < 180 && roomAbove > roomBelow;
+    const placeAbove = roomBelow < 260 && roomAbove > roomBelow;
 
     let left = rect.left;
     if (left + MENU_WIDTH > window.innerWidth - VIEWPORT_PADDING) {
@@ -66,7 +91,7 @@ export function AttachMenu({
     }
 
     if (placeAbove) {
-      const maxHeight = Math.max(120, Math.min(280, roomAbove - VIEWPORT_PADDING - GAP));
+      const maxHeight = Math.max(140, Math.min(360, roomAbove - VIEWPORT_PADDING - GAP));
       const bottom = window.innerHeight - rect.top + GAP;
       setCoords({
         bottom,
@@ -75,7 +100,7 @@ export function AttachMenu({
         placement: 'top',
       });
     } else {
-      const maxHeight = Math.max(120, Math.min(280, roomBelow - VIEWPORT_PADDING - GAP));
+      const maxHeight = Math.max(140, Math.min(360, roomBelow - VIEWPORT_PADDING - GAP));
       const top = rect.bottom + GAP;
       setCoords({
         top,
@@ -154,45 +179,117 @@ export function AttachMenu({
     <div
       ref={menuRef}
       role="dialog"
-      aria-label="Attach Sources"
+      aria-label="Attach Sources & Integrations"
       style={{
         position: 'fixed',
         left: coords?.left ?? VIEWPORT_PADDING,
         top: coords?.top !== undefined ? coords.top : undefined,
         bottom: coords?.bottom !== undefined ? coords.bottom : undefined,
-        maxHeight: coords?.maxHeight ?? 280,
+        maxHeight: coords?.maxHeight ?? 360,
         width: MENU_WIDTH,
       }}
-      className="z-[9999] flex flex-col rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl select-none text-xs animate-in fade-in duration-100"
+      className="z-[9999] flex flex-col overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl select-none text-xs animate-in fade-in duration-100"
     >
       {!showUrlInput ? (
-        <div className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              onTriggerFilePicker();
-              handleClose();
-            }}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[var(--text)] hover:bg-[var(--accent)] font-medium transition-colors cursor-pointer"
-          >
-            <UploadCloud className="h-4 w-4 text-[var(--primary)]" />
-            <div className="text-left">
-              <span className="block font-medium">Upload files</span>
-              <span className="block text-[10px] text-[var(--text-muted)]">PDF, Word, Excel, PPT, CSV, TXT, Images &amp; more</span>
-            </div>
-          </button>
+        <div className="space-y-1">
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                onTriggerFilePicker();
+                handleClose();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[var(--text)] hover:bg-[var(--accent)] font-medium transition-colors cursor-pointer"
+            >
+              <UploadCloud className="h-4 w-4 text-[var(--primary)] shrink-0" />
+              <div className="text-left min-w-0">
+                <span className="block font-medium">Upload files</span>
+                <span className="block text-[10px] text-[var(--text-muted)]">
+                  PDF, Word, Excel, PPT, CSV, TXT, Images &amp; more
+                </span>
+              </div>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setShowUrlInput(true)}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[var(--text)] hover:bg-[var(--accent)] font-medium transition-colors cursor-pointer"
-          >
-            <Link2 className="h-4 w-4 text-[var(--primary)]" />
-            <div className="text-left">
-              <span className="block font-medium">Add link</span>
-              <span className="block text-[10px] text-[var(--text-muted)]">Attach public web page or doc</span>
+            <button
+              type="button"
+              onClick={() => setShowUrlInput(true)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[var(--text)] hover:bg-[var(--accent)] font-medium transition-colors cursor-pointer"
+            >
+              <Link2 className="h-4 w-4 text-[var(--primary)] shrink-0" />
+              <div className="text-left min-w-0">
+                <span className="block font-medium">Add link</span>
+                <span className="block text-[10px] text-[var(--text-muted)]">
+                  Attach public web page or doc
+                </span>
+              </div>
+            </button>
+          </div>
+
+          <div className="pt-1 mt-1 border-t border-[var(--border-subtle)] space-y-0.5">
+            <div className="px-2.5 py-1 flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Integrations
+              </span>
+              <Link
+                href="/settings/integrations"
+                onClick={handleClose}
+                className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--primary)] hover:underline"
+              >
+                <span>Settings</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </Link>
             </div>
-          </button>
+
+            {INTEGRATION_ITEMS.map((item) => {
+              const info = integrationStatus?.[item.id];
+              const isConnected = Boolean(info?.connected);
+              const isEnabled = isConnected && Boolean(enabledIntegrations?.[item.id]);
+
+              return (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--accent)] transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-2)] shrink-0">
+                      <ProviderLogo providerId={item.id} size={14} />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="block font-medium text-[var(--text)] truncate">{item.name}</span>
+                      <span className="block text-[10px] text-[var(--text-muted)] truncate">
+                        {isConnected ? info?.accountLabel || 'Connected (read-only)' : 'Not connected'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isConnected && (
+                      <Link
+                        href="/settings/integrations"
+                        onClick={handleClose}
+                        className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--primary)] hover:bg-[var(--surface)]"
+                        title={`Connect ${item.name} in Settings`}
+                      >
+                        <span>Connect</span>
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </Link>
+                    )}
+                    <Toggle
+                      size="sm"
+                      checked={isEnabled}
+                      disabled={!isConnected}
+                      onChange={(val) => onToggleIntegration?.(item.id, val)}
+                      aria-label={
+                        isConnected
+                          ? `Toggle ${item.name} access for AI`
+                          : `${item.name} is disconnected`
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : (
         <form onSubmit={handleUrlSubmit} className="p-2 space-y-2">

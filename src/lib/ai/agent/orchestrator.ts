@@ -88,6 +88,8 @@ export interface AgentRunParams {
     internetSearch?: boolean;
     imageGeneration?: boolean;
     chartsAndData?: boolean;
+    github?: boolean;
+    gdrive?: boolean;
   };
   workspaceFiles?: WorkspaceFileRecord[];
   activeDocument?: ActiveDocumentContext;
@@ -937,10 +939,10 @@ export function generateSubstantiveDocumentContent(userPrompt: string, docTitle?
 export function shouldEnableToolsForPrompt(
   userPrompt: string,
   hasAttachments: boolean,
-  enabledTools?: { internetSearch?: boolean; imageGeneration?: boolean; chartsAndData?: boolean },
+  enabledTools?: { internetSearch?: boolean; imageGeneration?: boolean; chartsAndData?: boolean; github?: boolean; gdrive?: boolean },
   workspaceType?: string
 ): boolean {
-  if (hasAttachments) {
+  if (hasAttachments || enabledTools?.github || enabledTools?.gdrive) {
     return true;
   }
 
@@ -1514,6 +1516,10 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     apiKey,
     baseUrl,
     accountId,
+    enabledIntegrations: {
+      github: Boolean(enabledTools?.github),
+      gdrive: Boolean(enabledTools?.gdrive),
+    },
     requestId,
     onUpdateScratchpad: async (newScratchpad: string) => {
       currentScratchpad = newScratchpad;
@@ -1961,12 +1967,24 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
   if (enabledTools?.imageGeneration) {
     activeLoadedToolIds.add('generate_image');
   }
+  if (enabledTools?.github) {
+    activeLoadedToolIds.add('github_list_repos');
+    activeLoadedToolIds.add('github_list_files');
+    activeLoadedToolIds.add('github_read_file');
+    activeLoadedToolIds.add('github_search_code');
+  }
+  if (enabledTools?.gdrive) {
+    activeLoadedToolIds.add('gdrive_list_files');
+    activeLoadedToolIds.add('gdrive_read_file');
+  }
 
   // Hook up context.onLoadTools so load_tool_definitions activates tools for subsequent rounds
   toolExecutionContext.onLoadTools = (toolIds: string[]) => {
     for (const id of toolIds) {
       if (id === 'generate_image' && !enabledTools?.imageGeneration) continue;
       if ((id === 'web_search' || id === 'search_web_images') && !enabledTools?.internetSearch) continue;
+      if (id.startsWith('github_') && !enabledTools?.github) continue;
+      if (id.startsWith('gdrive_') && !enabledTools?.gdrive) continue;
       activeLoadedToolIds.add(id);
     }
   };
@@ -2207,6 +2225,10 @@ Report this exact API error to the user so they can verify their API key or prov
     collectedCitations,
     preSearchedEvidence,
     hasLoadedTools: activeLoadedToolIds.size > 0,
+    enabledIntegrations: {
+      github: Boolean(enabledTools?.github),
+      gdrive: Boolean(enabledTools?.gdrive),
+    },
   });
 
   // 8. Build Normalized Message Array

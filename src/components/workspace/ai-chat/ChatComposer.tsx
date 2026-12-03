@@ -21,7 +21,7 @@ import {
   MicOff,
 } from 'lucide-react';
 import { ToolsPopover } from './ToolsPopover';
-import { AttachMenu } from './AttachMenu';
+import { AttachMenu, AttachIntegrationInfo } from './AttachMenu';
 import { ModelSelectorPopover } from './ModelSelectorPopover';
 import { ProviderLogo } from '@/components/ai/ProviderLogos';
 import { ProviderId } from '@/lib/types';
@@ -58,6 +58,15 @@ interface ChatComposerProps {
     chartsAndData?: boolean;
   };
   onToggleTool: (toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData', val: boolean) => void;
+  enabledIntegrations?: {
+    github?: boolean;
+    gdrive?: boolean;
+  };
+  integrationStatus?: {
+    github?: AttachIntegrationInfo;
+    gdrive?: AttachIntegrationInfo;
+  };
+  onToggleIntegration?: (integrationId: 'github' | 'gdrive', val: boolean) => void;
   currentProviderId?: ProviderId;
   currentModelId?: string;
   onSelectModel?: (providerId: ProviderId, modelId: string) => void;
@@ -85,6 +94,9 @@ export function ChatComposer({
   enabledTools,
   toolAvailability,
   onToggleTool,
+  enabledIntegrations,
+  integrationStatus,
+  onToggleIntegration,
   currentProviderId,
   currentModelId,
   onSelectModel,
@@ -701,14 +713,19 @@ export function ChatComposer({
                     setModelSelectorOpen(false);
                   }}
                   className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                    attachOpen
+                    attachOpen || enabledIntegrations?.github || enabledIntegrations?.gdrive
                       ? 'bg-[var(--accent)] text-[var(--primary)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)]'
                   }`}
-                  title="Attach files or links"
+                  title="Attach files, links, or integrations"
                 >
                   <Paperclip className="h-3.5 w-3.5" />
                   <span className="text-[11px]">Attach</span>
+                  {(enabledIntegrations?.github || enabledIntegrations?.gdrive) && (
+                    <span className="rounded-full bg-[var(--primary)] text-white text-[9px] px-1 font-mono font-bold">
+                      {(enabledIntegrations?.github ? 1 : 0) + (enabledIntegrations?.gdrive ? 1 : 0)}
+                    </span>
+                  )}
                 </button>
 
                 <AttachMenu
@@ -717,6 +734,9 @@ export function ChatComposer({
                   anchorRef={attachButtonRef}
                   onTriggerFilePicker={onTriggerFileUpload}
                   onAddUrlSource={onAddUrlSource}
+                  enabledIntegrations={enabledIntegrations}
+                  integrationStatus={integrationStatus}
+                  onToggleIntegration={onToggleIntegration}
                 />
               </div>
 

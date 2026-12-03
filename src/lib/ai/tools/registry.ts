@@ -31,6 +31,7 @@ import { PRESENTATION_WORKSPACE_TOOLS } from './presentationWorkspaceTools';
 import { pdfTools } from './pdfTools';
 import { researchTools } from './researchTools';
 import { workspaceTools } from './workspaceTools';
+import { integrationTools } from './integrationTools';
 import { NormalizedToolDefinition } from '../adapters/base';
 import { assertWorkspaceBoundary, WorkspaceSecurityViolationError } from '../security/workspaceBoundary';
 
@@ -51,6 +52,7 @@ export const ALL_TOOLS: ToolDefinition[] = [
   ...pdfTools,
   ...researchTools,
   ...workspaceTools,
+  ...integrationTools,
 ];
 
 const toolMap = new Map<string, ToolDefinition>();
@@ -76,11 +78,19 @@ export function getAvailableTools(options: {
     internetSearch?: boolean;
     imageGeneration?: boolean;
     chartsAndData?: boolean;
+    github?: boolean;
+    gdrive?: boolean;
   };
 }): ToolDefinition[] {
   const { workspaceType = 'doc', hasAttachments = false, enabledTools = {} } = options;
 
   return ALL_TOOLS.filter((t) => {
+    if (t.name.startsWith('github_')) {
+      return Boolean(enabledTools.github);
+    }
+    if (t.name.startsWith('gdrive_')) {
+      return Boolean(enabledTools.gdrive);
+    }
     // 1. Web tools require internetSearch toggle
     if (webTools.some((wt) => wt.name === t.name)) {
       return Boolean(enabledTools.internetSearch);

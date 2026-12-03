@@ -29,6 +29,10 @@ export interface BuildSystemPromptOptions {
   collectedCitations?: Array<{ sourceTitle: string; page?: number; snippet: string }>;
   preSearchedEvidence?: string;
   hasLoadedTools?: boolean;
+  enabledIntegrations?: {
+    github?: boolean;
+    gdrive?: boolean;
+  };
 }
 
 export function buildSharedAgentSystemPrompt(options: BuildSystemPromptOptions): string {
@@ -43,6 +47,7 @@ export function buildSharedAgentSystemPrompt(options: BuildSystemPromptOptions):
     currentScratchpad,
     collectedCitations = [],
     preSearchedEvidence,
+    enabledIntegrations,
   } = options;
 
   const now = new Date();
@@ -446,6 +451,23 @@ CAPABILITIES & RULES:
 
   if (preSearchedEvidence) {
     prompt += preSearchedEvidence;
+  }
+
+  if (enabledIntegrations?.github || enabledIntegrations?.gdrive) {
+    const lines: string[] = [
+      '\n\nCONNECTED INTEGRATIONS (READ-ONLY ACCESS):',
+    ];
+    if (enabledIntegrations.github) {
+      lines.push(
+        '- GitHub (Contents: Read-only, Metadata: Read-only): Active & enabled for this chat. Use `github_list_repos`, `github_list_files`, `github_search_code`, and `github_read_file` whenever the user asks about repositories, code, READMEs, PR specs, or files on GitHub.'
+      );
+    }
+    if (enabledIntegrations.gdrive) {
+      lines.push(
+        '- Google Drive (drive.readonly): Active & enabled for this chat. Use `gdrive_list_files` and `gdrive_read_file` whenever the user asks about files, folders, Google Docs, Google Sheets, Slides, PDFs, or documents stored in their Google Drive.'
+      );
+    }
+    prompt += lines.join('\n');
   }
 
   return prompt;

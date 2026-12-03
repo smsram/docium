@@ -20,7 +20,7 @@ import {
 } from './SlideElementView';
 import { SlideThumbnailPreview } from './SlideCanvasStage';
 import { slidesShareBackground } from '@/lib/slides/slideTransitionAnalyzer';
-import { ChevronLeft, ChevronRight, X, Clock, Highlighter, Monitor, Square } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X, Clock, Highlighter, Monitor, Square, Play, Pause } from 'lucide-react';
 
 interface PresenterOverlayProps {
   doc: PresentationItem;
@@ -326,33 +326,12 @@ export function RenderSlideStage({
 
   const hasLiveObjectMorph = !isDualPush && morphPairs.size > 0;
   const transitionKey = `${slide.id}-t-${morphTick || 0}`;
-  const [settledTransKey, setSettledTransKey] = useState<string | null>(null);
-  const [settledAnimKeys, setSettledAnimKeys] = useState<Record<string, true>>({});
-
-  const isTransSettled = settledTransKey === transitionKey;
-
-  useEffect(() => {
-    setSettledAnimKeys({});
-  }, [transitionKey]);
-
-  const rawTransClass =
+  const transClass =
     isDualPush || hasLiveObjectMorph
       ? ''
       : transType && transType !== 'none'
       ? `ppt-trans-${transType}`
       : '';
-  const transClass = isTransSettled ? '' : rawTransClass;
-
-  useEffect(() => {
-    if (!rawTransClass && !isDualPush) {
-      setSettledTransKey(transitionKey);
-      return;
-    }
-    const timer = setTimeout(() => {
-      setSettledTransKey(transitionKey);
-    }, Math.max(460, transDur) + 80);
-    return () => clearTimeout(timer);
-  }, [rawTransClass, isDualPush, transDur, transitionKey]);
 
   // Run true 4-way dual-slide WAAPI Push (outgoing prevSlide + incoming curSlide move together as one connected canvas)
   useLayoutEffect(() => {
@@ -383,14 +362,16 @@ export function RenderSlideStage({
     );
     const a2 = currLayer.animate(
       [{ transform: currFrom }, { transform: 'translate3d(0, 0, 0)' }],
-      { duration: dur, easing, fill: 'backwards' }
+      { duration: dur, easing, fill: 'both' }
     );
-    a2.onfinish = () => setSettledTransKey(transitionKey);
+    a1.onfinish = () => {
+      prevLayer.style.visibility = 'hidden';
+    };
     return () => {
       a1.cancel();
       a2.cancel();
     };
-  }, [isDualPush, pushDir, transDur, morphTick, slide.id, transitionKey]);
+  }, [isDualPush, pushDir, transDur, morphTick, slide.id]);
 
   // Run GPU-accelerated WAAPI FLIP Morph interpolation on matched morphId elements
   useLayoutEffect(() => {
@@ -398,7 +379,6 @@ export function RenderSlideStage({
     const stageEl = stageNodeRef.current;
     const stageRect = stageEl.getBoundingClientRect();
     if (!stageRect.width || !stageRect.height) return;
-    const activeScale = stageRect.width / canonicalW || 1;
 
     const anims: Animation[] = [];
     const nodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-id]');
@@ -409,48 +389,123 @@ export function RenderSlideStage({
       const toEl = slide.elements.find((e) => e.morphId === mId);
       if (!fromEl || !toEl) return;
 
-      // Exact center-pivot FLIP in canonical stage pixel coordinates
+      // Exact center-pivot delta & layout vs pure-transform Morph interpolation
       const fromCx = ((fromEl.x + fromEl.width / 2) / 100) * canonicalW;
       const fromCy = ((fromEl.y + fromEl.height / 2) / 100) * canonicalH;
       const toCx = ((toEl.x + toEl.width / 2) / 100) * canonicalW;
       const toCy = ((toEl.y + toEl.height / 2) / 100) * canonicalH;
-      const dxPx = (fromCx - toCx) * (activeScale > 0 ? 1 : 1);
+      const dxPx = fromCx - toCx;
       const dyPx = fromCy - toCy;
-      const sx = toEl.width > 0 ? Math.max(0.05, fromEl.width / toEl.width) : 1;
-      const sy = toEl.height > 0 ? Math.max(0.05, fromEl.height / toEl.height) : 1;
+      const sizeChanged =
+        Math.abs(fromEl.width - toEl.width) > 0.05 ||
+        Math.abs(fromEl.height - toEl.height) > 0.05;
+      const posChanged =
+        Math.abs(fromEl.x - toEl.x) > 0.05 ||
+        Math.abs(fromEl.y - toEl.y) > 0.05;
       const fromRot = fromEl.rotation || 0;
       const toRot = toEl.rotation || 0;
       const fromRx = fromEl.rotateX || 0;
       const toRx = toEl.rotateX || 0;
       const fromRy = fromEl.rotateY || 0;
       const toRy = toEl.rotateY || 0;
+      const rotChanged = fromRot !== toRot || fromRx !== toRx || fromRy !== toRy;
       const has3d = fromRx !== 0 || toRx !== 0 || fromRy !== 0 || toRy !== 0;
       const persp = has3d ? `perspective(${toEl.perspective || fromEl.perspective || 900}px) ` : '';
       const rot3dFrom = has3d ? ` rotateX(${fromRx}deg) rotateY(${fromRy}deg)` : '';
       const rot3dTo = has3d ? ` rotateX(${toRx}deg) rotateY(${toRy}deg)` : '';
       const fromOp = fromEl.opacity ?? 1;
       const toOp = toEl.opacity ?? 1;
+      const opChanged = Math.abs(fromOp - toOp) > 0.01;
+      const morphDur = Math.max(460, transDur);
+      const morphEasing = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
-      const anim = node.animate(
-        [
-          {
-            transform: `${persp}translate3d(${dxPx}px, ${dyPx}px, 0) scale(${sx}, ${sy}) rotate(${fromRot}deg)${rot3dFrom}`,
-            transformOrigin: 'center center',
-            opacity: fromOp,
-          },
-          {
-            transform: `${persp}translate3d(0px, 0px, 0) scale(1, 1) rotate(${toRot}deg)${rot3dTo}`,
-            transformOrigin: 'center center',
-            opacity: toOp,
-          },
-        ],
-        {
-          duration: Math.max(460, transDur),
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          fill: 'backwards',
+      if (sizeChanged) {
+        // Animate actual layout geometry (left/top/width/height) instead of FLIP scale(sx, sy)
+        // so card borders, corner radii, images, and typography never distort or snap on finish.
+        const fromFrame: Keyframe = {
+          left: `${fromEl.x}%`,
+          top: `${fromEl.y}%`,
+          width: `${fromEl.width}%`,
+          height: `${fromEl.height}%`,
+          opacity: fromOp,
+        };
+        const toFrame: Keyframe = {
+          left: `${toEl.x}%`,
+          top: `${toEl.y}%`,
+          width: `${toEl.width}%`,
+          height: `${toEl.height}%`,
+          opacity: toOp,
+        };
+        if (rotChanged || has3d || fromRot !== 0 || toRot !== 0) {
+          fromFrame.transform = `${persp}translate3d(0, 0, 0) rotate(${fromRot}deg)${rot3dFrom}`;
+          fromFrame.transformOrigin = 'center center';
+          toFrame.transform = `${persp}translate3d(0, 0, 0) rotate(${toRot}deg)${rot3dTo}`;
+          toFrame.transformOrigin = 'center center';
         }
-      );
-      anims.push(anim);
+        anims.push(
+          node.animate([fromFrame, toFrame], {
+            duration: morphDur,
+            easing: morphEasing,
+            fill: 'backwards',
+          })
+        );
+      } else if (posChanged || rotChanged || opChanged) {
+        anims.push(
+          node.animate(
+            [
+              {
+                transform: `${persp}translate3d(${dxPx}px, ${dyPx}px, 0) rotate(${fromRot}deg)${rot3dFrom}`,
+                transformOrigin: 'center center',
+                opacity: fromOp,
+              },
+              {
+                transform: `${persp}translate3d(0px, 0px, 0) rotate(${toRot}deg)${rot3dTo}`,
+                transformOrigin: 'center center',
+                opacity: toOp,
+              },
+            ],
+            {
+              duration: morphDur,
+              easing: morphEasing,
+              fill: 'backwards',
+            }
+          )
+        );
+      }
+
+      // Smoothly interpolate card border color/width/radius during Morph
+      const cardNode = node.querySelector<HTMLElement>('[data-morph-card="true"]');
+      if (cardNode && fromEl.type === 'card' && toEl.type === 'card') {
+        const fromBorderClr = fromEl.borderColor || theme.surfaceBorder;
+        const toBorderClr = toEl.borderColor || theme.surfaceBorder;
+        const fromBw = fromEl.borderWidth ?? 1;
+        const toBw = toEl.borderWidth ?? 1;
+        const fromRad = fromEl.borderRadius ?? 14;
+        const toRad = toEl.borderRadius ?? 14;
+        if (fromBorderClr !== toBorderClr || fromBw !== toBw || fromRad !== toRad) {
+          anims.push(
+            cardNode.animate(
+              [
+                {
+                  borderColor: fromBorderClr,
+                  borderWidth: `${fromBw}px`,
+                  borderRadius: `${fromRad}px`,
+                },
+                {
+                  borderColor: toBorderClr,
+                  borderWidth: `${toBw}px`,
+                  borderRadius: `${toRad}px`,
+                },
+              ],
+              {
+                duration: morphDur,
+                easing: morphEasing,
+                fill: 'backwards',
+              }
+            )
+          );
+        }
+      }
 
       // True Photo Crop & Zoom interpolation on morphed image elements
       const imgNode = node.querySelector<HTMLImageElement>('img[data-morph-img="true"]');
@@ -524,7 +579,7 @@ export function RenderSlideStage({
     return () => {
       anims.forEach((a) => a.cancel());
     };
-  }, [hasLiveObjectMorph, morphPairs, slide.elements, transDur, morphTick]);
+  }, [hasLiveObjectMorph, morphPairs, slide.elements, transDur, morphTick, theme.surfaceBorder]);
 
   const aspectClass =
     doc.aspectRatio === '4:3' ? 'aspect-[4/3]' : doc.aspectRatio === '16:10' ? 'aspect-[16/10]' : 'aspect-video';
@@ -565,12 +620,12 @@ export function RenderSlideStage({
     >
       <div
         key={transitionKey}
-        onAnimationEnd={(e) => {
-          if (e.target === e.currentTarget && rawTransClass) {
-            setSettledTransKey(transitionKey);
-          }
+        style={{
+          background: bg,
+          ['--ppt-trans-dur' as any]: `${transDur}ms`,
+          WebkitFontSmoothing: 'antialiased',
+          transform: 'translate3d(0, 0, 0)',
         }}
-        style={{ background: bg, ['--ppt-trans-dur' as any]: `${transDur}ms` }}
         className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
       >
       {isContentPush && slide.bgImage && (
@@ -596,7 +651,7 @@ export function RenderSlideStage({
           className="pointer-events-none absolute inset-0 z-0"
         />
       )}
-      {isDualPush && !isTransSettled && prevSlide && (
+      {isDualPush && prevSlide && (
         <div data-push-prev="true" className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
           <SlideThumbnailPreview
             doc={doc}
@@ -617,8 +672,9 @@ export function RenderSlideStage({
             style={{
               width: `${canonicalW}px`,
               height: `${canonicalH}px`,
-              transform: `scale(${stageScale})`,
-              transformOrigin: 'top left',
+              zoom: stageScale,
+              WebkitFontSmoothing: 'antialiased',
+              MozOsxFontSmoothing: 'grayscale',
             }}
             className="relative overflow-hidden"
           >
@@ -670,12 +726,8 @@ export function RenderSlideStage({
           const isMorphEnter = Boolean(hasLiveObjectMorph && !isMorphMatched);
           const isGhost = el.opacity === 0;
 
-          // Zero-conflict guarantee: actively morphed elements use WAAPI Morph instead of conflicting CSS entrance keyframes.
-          // Also drop settled entrance CSS classes on animationend so no stale `forwards` compositor layer shifts/blurs resting slides.
-          const elAnimKey = `${el.id}-${stepIndex}`;
-          const isEntranceAnim = anim?.category === 'entrance' || !anim?.category;
-          const isAnimSettled = Boolean(isEntranceAnim && settledAnimKeys[elAnimKey]);
-          const suppressEntranceCss = (isMorphMatched && anim?.category === 'entrance') || isAnimSettled;
+          // Zero-conflict guarantee: actively morphed elements use WAAPI Morph instead of conflicting CSS entrance keyframes
+          const suppressEntranceCss = isMorphMatched && anim?.category === 'entrance';
           const animProps =
             anim && isTriggered && !suppressEntranceCss && !isGhost
               ? getAnimationCssProps(
@@ -731,13 +783,6 @@ export function RenderSlideStage({
                     }
                   : undefined
               }
-              onAnimationEnd={(e) => {
-                if (e.target === e.currentTarget && animProps && isEntranceAnim) {
-                  setSettledAnimKeys((prev) =>
-                    prev[elAnimKey] ? prev : { ...prev, [elAnimKey]: true }
-                  );
-                }
-              }}
               style={{
                 position: 'absolute',
                 left: `${el.x}%`,
@@ -746,18 +791,24 @@ export function RenderSlideStage({
                 height: `${el.height}%`,
                 zIndex: el.zIndex ?? 1,
                 opacity: el.opacity ?? 1,
-                transform: hasLiveObjectMorph || !animProps ? (elTransformParts.length ? elTransformParts.join(' ') : undefined) : undefined,
+                // Keep uniform GPU compositing & identical font antialiasing before, during, and after animations
+                transform: hasLiveObjectMorph
+                  ? elTransformParts.length
+                    ? elTransformParts.join(' ')
+                    : 'translate3d(0, 0, 0)'
+                  : 'translate3d(0, 0, 0)',
+                backfaceVisibility: 'hidden',
                 transformOrigin: 'center center',
                 ...(animProps?.style || {}),
               }}
               className={`${animProps?.className || ''} ${isGhost ? 'pointer-events-none' : ''} ${
-                isJumpClickable ? 'cursor-pointer transition-transform hover:scale-105' : ''
+                isJumpClickable ? 'cursor-pointer' : ''
               }`}
             >
               <div
                 style={{
                   transform:
-                    !hasLiveObjectMorph && animProps && elTransformParts.length
+                    !hasLiveObjectMorph && elTransformParts.length
                       ? elTransformParts.join(' ')
                       : undefined,
                   transformOrigin: 'center center',
@@ -971,6 +1022,8 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   const [laserEnabled, setLaserEnabled] = useState(false);
   const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
   const [screenMask, setScreenMask] = useState<'none' | 'black' | 'white'>('none');
+  const [autoPlay, setAutoPlay] = useState(false);
+  const [showBottomBarHint, setShowBottomBarHint] = useState(true);
 
   const baseSlide = visibleSlides[slideIdx];
   const virtualInfo = useMemo(() => countVirtualSceneStates(baseSlide), [baseSlide]);
@@ -1029,8 +1082,17 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
     }
   }, [steps, revealedCount]);
 
-  // Auto-advance timer when transition.advanceAfterMs is configured
+  // Show bottom-left controls briefly when fullscreen presentation starts, then hide until bottom-left hover
   useEffect(() => {
+    if (mode === 'presenter') return;
+    setShowBottomBarHint(true);
+    const t = setTimeout(() => setShowBottomBarHint(false), 2600);
+    return () => clearTimeout(t);
+  }, [mode]);
+
+  // Auto-advance timer when transition.advanceAfterMs is configured (unless Auto-Play scheduler is driving)
+  useEffect(() => {
+    if (autoPlay || screenMask !== 'none') return;
     const afterMs = curSlide?.transition?.advanceAfterMs;
     if (!afterMs || afterMs <= 0) return;
     const t = setTimeout(() => {
@@ -1039,7 +1101,84 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       }
     }, afterMs);
     return () => clearTimeout(t);
-  }, [curSlide, slideIdx, visibleSlides.length]);
+  }, [autoPlay, screenMask, curSlide, slideIdx, visibleSlides.length]);
+
+  // Auto-Play mode: plays each animation on the current slide one by one, then advances slides
+  useEffect(() => {
+    if (!autoPlay || screenMask !== 'none') return;
+
+    if (revealedCount < steps.length) {
+      const nextStep = steps[revealedCount];
+      // `with_previous` and `after_previous` are already chained by the reveal effect above
+      if (nextStep?.anim.trigger === 'with_previous' || nextStep?.anim.trigger === 'after_previous') {
+        return;
+      }
+      const delayMs =
+        revealedCount === 0
+          ? curSlide?.transition?.type && curSlide.transition.type !== 'none'
+            ? Math.min(2200, (curSlide.transition.durationMs || 650) + 350)
+            : 750
+          : Math.min(2600, (steps[revealedCount - 1]?.anim.durationMs || 550) + 550);
+      const t = setTimeout(() => {
+        setRevealedCount((c) => c + 1);
+      }, delayMs);
+      return () => clearTimeout(t);
+    }
+
+    const lastStepDur = steps.length > 0 ? steps[steps.length - 1]?.anim.durationMs || 500 : 0;
+    const postAnimHoldMs = Math.max(
+      2000,
+      lastStepDur + 1200,
+      curSlide?.transition?.advanceAfterMs || 0
+    );
+
+    if (virtualInfo.count > 1 && virtualStateIdx < virtualInfo.count - 1) {
+      const t = setTimeout(() => {
+        selectVirtualState(virtualStateIdx + 1);
+      }, Math.max(1600, lastStepDur + 900));
+      return () => clearTimeout(t);
+    }
+
+    if (slideIdx < visibleSlides.length - 1) {
+      const t = setTimeout(() => {
+        goToSlide(slideIdx + 1);
+      }, postAnimHoldMs);
+      return () => clearTimeout(t);
+    }
+
+    const t = setTimeout(() => {
+      setAutoPlay(false);
+    }, 2200);
+    return () => clearTimeout(t);
+  }, [
+    autoPlay,
+    screenMask,
+    revealedCount,
+    steps,
+    curSlide,
+    virtualInfo.count,
+    virtualStateIdx,
+    slideIdx,
+    visibleSlides.length,
+  ]);
+
+  const toggleAutoPlay = () => {
+    setAutoPlay((prev) => {
+      if (prev) return false;
+      if (
+        slideIdx === visibleSlides.length - 1 &&
+        revealedCount >= steps.length &&
+        virtualStateIdx >= virtualInfo.count - 1
+      ) {
+        if (visibleSlides.length > 1) {
+          goToSlide(0);
+        } else {
+          setRevealedCount(0);
+        }
+      }
+      return true;
+    });
+  };
 
   const handleNext = () => {
     if (screenMask !== 'none') {
@@ -1060,6 +1199,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   };
 
   const handlePrev = () => {
+    setAutoPlay(false);
     if (screenMask !== 'none') {
       setScreenMask('none');
       return;
@@ -1097,6 +1237,8 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
         setScreenMask((m) => (m === 'white' ? 'none' : 'white'));
       } else if (e.key.toLowerCase() === 'l') {
         setLaserEnabled((v) => !v);
+      } else if (e.key.toLowerCase() === 'a') {
+        toggleAutoPlay();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1115,6 +1257,14 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
             <PresenterTimerBadge />
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={toggleAutoPlay}
+              className={`rounded-lg px-2.5 py-1 flex items-center gap-1.5 cursor-pointer transition-colors ${autoPlay ? 'bg-emerald-600 text-white' : 'bg-white/10 hover:bg-white/18 text-zinc-200'}`}
+              title="Auto-Play Slides & Animations (A)"
+            >
+              {autoPlay ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {autoPlay ? 'Auto-Playing' : 'Auto-Play (A)'}
+            </button>
             <button onClick={() => setLaserEnabled((v) => !v)} className={`rounded-lg px-2.5 py-1 flex items-center gap-1.5 cursor-pointer transition-colors ${laserEnabled ? 'bg-rose-600 text-white' : 'bg-white/10 hover:bg-white/18 text-zinc-200'}`}>
               <Highlighter className="h-3.5 w-3.5" /> Laser (L)
             </button>
@@ -1189,7 +1339,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
   }
 
   return (
-    <div className="group/fs fixed inset-0 z-50 bg-black text-white flex items-center justify-center select-none overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black text-white flex items-center justify-center select-none overflow-hidden">
       {screenMask !== 'none' && (
         <div
           onClick={() => setScreenMask('none')}
@@ -1233,57 +1383,74 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
         </div>
       </div>
 
-      {/* PowerPoint-style Subtle Bottom-Left Controls (hidden until mouse hover) */}
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="fixed bottom-4 left-4 z-50 flex items-center gap-1 rounded-full border border-white/12 bg-black/55 px-2.5 py-1.5 text-[11px] text-white/85 backdrop-blur-md opacity-0 group-hover/fs:opacity-100 hover:opacity-100 transition-opacity duration-200 shadow-lg"
-      >
-        <button
-          type="button"
-          onClick={handlePrev}
-          disabled={slideIdx === 0 && revealedCount === 0}
-          className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
-          title="Previous Slide (Left Arrow)"
+      {/* PowerPoint-style Subtle Bottom-Left Controls (shown briefly initially, then hidden until bottom-left hover) */}
+      <div className="group/bl fixed bottom-0 left-0 z-50 p-4 pr-14 pt-12">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`flex items-center gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 py-1.5 text-[11px] text-white/90 backdrop-blur-md transition-opacity duration-300 shadow-lg ${
+            showBottomBarHint
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 pointer-events-none group-hover/bl:opacity-100 group-hover/bl:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto'
+          }`}
         >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-        <span className="font-mono px-1.5 text-[11px] text-white/90">
-          {slideIdx + 1} / {visibleSlides.length}
-        </span>
-        <button
-          type="button"
-          onClick={handleNext}
-          disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length && virtualStateIdx >= virtualInfo.count - 1}
-          className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
-          title="Next Slide (Space / Right Arrow)"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-        <div className="mx-1 h-3.5 w-px bg-white/20" />
-        <button
-          type="button"
-          onClick={() => setLaserEnabled((v) => !v)}
-          className={`rounded-full p-1 cursor-pointer ${laserEnabled ? 'bg-rose-600 text-white' : 'hover:bg-white/15'}`}
-          title="Laser Pointer (L)"
-        >
-          <Highlighter className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setScreenMask((m) => (m === 'black' ? 'none' : 'black'))}
-          className="rounded-full p-1 hover:bg-white/15 cursor-pointer"
-          title="Black Screen (B)"
-        >
-          <Square className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-full p-1 hover:bg-rose-600/80 cursor-pointer"
-          title="End Show (Esc)"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={handlePrev}
+            disabled={slideIdx === 0 && revealedCount === 0}
+            className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+            title="Previous Slide (Left Arrow)"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <span className="font-mono px-1.5 text-[11px] text-white/90">
+            {slideIdx + 1} / {visibleSlides.length}
+          </span>
+          <button
+            type="button"
+            onClick={handleNext}
+            disabled={slideIdx === visibleSlides.length - 1 && revealedCount >= steps.length && virtualStateIdx >= virtualInfo.count - 1}
+            className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+            title="Next Slide (Space / Right Arrow)"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          <div className="mx-1 h-3.5 w-px bg-white/20" />
+          <button
+            type="button"
+            onClick={toggleAutoPlay}
+            className={`rounded-full px-2 py-1 flex items-center gap-1 cursor-pointer transition-colors ${
+              autoPlay ? 'bg-emerald-600 text-white' : 'hover:bg-white/15'
+            }`}
+            title={autoPlay ? 'Pause Auto-Play (A)' : 'Auto-Play Slides & Animations (A)'}
+          >
+            {autoPlay ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            <span className="text-[10px] font-medium">{autoPlay ? 'Pause' : 'Auto'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLaserEnabled((v) => !v)}
+            className={`rounded-full p-1 cursor-pointer ${laserEnabled ? 'bg-rose-600 text-white' : 'hover:bg-white/15'}`}
+            title="Laser Pointer (L)"
+          >
+            <Highlighter className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreenMask((m) => (m === 'black' ? 'none' : 'black'))}
+            className="rounded-full p-1 hover:bg-white/15 cursor-pointer"
+            title="Black Screen (B)"
+          >
+            <Square className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full p-1 hover:bg-rose-600/80 cursor-pointer"
+            title="End Show (Esc)"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   );

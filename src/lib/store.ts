@@ -316,7 +316,7 @@ interface WorkspaceState {
   setConversationToolFlag: (
     documentId: string,
     conversationId: string,
-    toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData',
+    toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData' | 'github' | 'gdrive',
     val: boolean
   ) => void;
 
@@ -2495,6 +2495,12 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               Boolean(get().composerDraft?.enabledTools?.imageGeneration),
             diagramsAndGraphs: get().composerDraft?.enabledTools?.diagramsAndGraphs ?? true,
             documentOperations: true,
+            github:
+              Boolean(get().integrations?.github?.connected) &&
+              (get().composerDraft?.enabledTools?.github ?? true),
+            gdrive:
+              Boolean(get().integrations?.gdrive?.connected) &&
+              (get().composerDraft?.enabledTools?.gdrive ?? true),
           },
         };
 

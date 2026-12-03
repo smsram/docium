@@ -605,8 +605,10 @@ export function SlideCardVisual({
 
   return (
     <div
+      data-morph-card="true"
       style={{
         background: bg,
+        backgroundClip: 'padding-box',
         borderColor: borderClr,
         borderWidth: `${el.borderWidth ?? 1}px`,
         borderStyle: el.borderStyle || 'solid',

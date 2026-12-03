@@ -11,9 +11,11 @@ import { parseCloudflarePairs } from '@/lib/ai/credentials';
 import { verifyLocalApiRequest } from '@/lib/core/localSecurity';
 import {
   getCloudflareSecret,
+  getIntegrationSecret,
   getProviderSecret,
   isMaskedSecret,
 } from '@/lib/core/secretsStore';
+import { parseStoredIntegrationCredential } from '@/lib/integrations/oauthConfig';
 
 function resolveProviderApiKey(providerId: string, clientKey?: string): string {
   if (clientKey && clientKey.trim() && !isMaskedSecret(clientKey)) return clientKey.trim();
@@ -381,6 +383,14 @@ export async function POST(req: NextRequest) {
         (attachments && (attachments as any[]).some((a) => a.id === sid))
     );
 
+    const hasGithubSecret = Boolean(parseStoredIntegrationCredential(getIntegrationSecret('github'))?.accessToken);
+    const hasGdriveSecret = Boolean(parseStoredIntegrationCredential(getIntegrationSecret('gdrive'))?.accessToken);
+    const verifiedEnabledTools = {
+      ...(enabledTools || {}),
+      github: hasGithubSecret && enabledTools?.github !== false && Boolean(enabledTools?.github),
+      gdrive: hasGdriveSecret && enabledTools?.gdrive !== false && Boolean(enabledTools?.gdrive),
+    };
+
     const params: Omit<AgentRunParams, 'signal'> = {
       requestId,
       workspaceId,
@@ -399,7 +409,7 @@ export async function POST(req: NextRequest) {
       accountId: resolvedAccountId,
       searchConfig: resolvedSearchConfig,
       imageGenConfig: resolvedImageGenConfig,
-      enabledTools,
+      enabledTools: verifiedEnabledTools,
       workspaceFiles: safeWorkspaceFiles,
       activeDocument,
       timeZone,

@@ -142,6 +142,9 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     activeModel,
     cloudflareConfig,
     specializedModels,
+    integrations,
+    updateIntegration,
+    disconnectIntegration,
     createDocument,
     updateDocument,
     backendStatus,
@@ -182,6 +185,9 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       activeModel: s.activeModel,
       cloudflareConfig: s.cloudflareConfig,
       specializedModels: s.specializedModels,
+      integrations: s.integrations,
+      updateIntegration: s.updateIntegration,
+      disconnectIntegration: s.disconnectIntegration,
       createDocument: s.createDocument,
       updateDocument: s.updateDocument,
       // Subscribe to active conversation updates for this workspace/general chat
@@ -296,6 +302,36 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
 
   const isSearchConfigured = isSearchConfiguredInSettings(providers);
   const isImageGenConfigured = isImageGenConfiguredInSettings(providers, cloudflareConfig);
+  const isGithubConnected = Boolean(integrations?.github?.connected);
+  const isGdriveConnected = Boolean(integrations?.gdrive?.connected);
+
+  // Sync integration status on mount so OAuth completions in Settings are reflected cleanly
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/integrations/status', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((data: { ok?: boolean; integrations?: Record<string, { connected?: boolean; accountLabel?: string; connectedAt?: string }> }) => {
+        if (cancelled || !data?.ok || !data.integrations) return;
+        for (const id of ['github', 'gdrive'] as const) {
+          const srv = data.integrations[id];
+          if (!srv) continue;
+          const cur = useWorkspaceStore.getState().integrations?.[id];
+          if (srv.connected && (!cur?.connected || cur.accountLabel !== srv.accountLabel)) {
+            updateIntegration(id, {
+              connected: true,
+              accountLabel: srv.accountLabel || undefined,
+              connectedAt: srv.connectedAt || new Date().toISOString(),
+            });
+          } else if (!srv.connected && cur?.connected) {
+            disconnectIntegration(id);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [updateIntegration, disconnectIntegration]);
 
   const sessionToolsKey = `docium:session-tools:${workspaceId || 'global'}`;
 
@@ -309,6 +345,16 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
             internetSearch: isSearchConfigured && Boolean(parsed.internetSearch),
             imageGeneration: isImageGenConfigured && Boolean(parsed.imageGeneration),
             chartsAndData: parsed.chartsAndData !== undefined ? Boolean(parsed.chartsAndData) : true,
+            github:
+              isGithubConnected &&
+              (parsed.github !== undefined
+                ? Boolean(parsed.github)
+                : activeConversation?.selectedTools?.github ?? true),
+            gdrive:
+              isGdriveConnected &&
+              (parsed.gdrive !== undefined
+                ? Boolean(parsed.gdrive)
+                : activeConversation?.selectedTools?.gdrive ?? true),
           };
         }
       } catch {
@@ -319,8 +365,17 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       internetSearch: isSearchConfigured && (activeConversation?.selectedTools?.internetSearch ?? true),
       imageGeneration: isImageGenConfigured && (activeConversation?.selectedTools?.imageGeneration ?? false),
       chartsAndData: activeConversation?.selectedTools?.chartsAndData ?? true,
+      github: isGithubConnected && (activeConversation?.selectedTools?.github ?? true),
+      gdrive: isGdriveConnected && (activeConversation?.selectedTools?.gdrive ?? true),
     };
-  }, [sessionToolsKey, activeConversation?.selectedTools, isSearchConfigured, isImageGenConfigured]);
+  }, [
+    sessionToolsKey,
+    activeConversation?.selectedTools,
+    isSearchConfigured,
+    isImageGenConfigured,
+    isGithubConnected,
+    isGdriveConnected,
+  ]);
 
   // Enabled tools state (persisted in sessionStorage and conversation store across page refreshes)
   const [enabledTools, setEnabledTools] = useState(readSessionTools);
@@ -329,6 +384,8 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     internetSearch: isSearchConfigured && enabledTools.internetSearch,
     imageGeneration: isImageGenConfigured && enabledTools.imageGeneration,
     chartsAndData: enabledTools.chartsAndData,
+    github: isGithubConnected && (enabledTools.github ?? true),
+    gdrive: isGdriveConnected && (enabledTools.gdrive ?? true),
   };
 
   // Sync tools when active conversation or workspace changes
@@ -338,9 +395,14 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     setEnabledTools(readSessionTools());
   }
 
-  const handleToggleTool = (toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData', val: boolean) => {
+  const handleToggleTool = (
+    toolKey: 'internetSearch' | 'imageGeneration' | 'chartsAndData' | 'github' | 'gdrive',
+    val: boolean
+  ) => {
     if (toolKey === 'internetSearch' && val && !isSearchConfigured) return;
     if (toolKey === 'imageGeneration' && val && !isImageGenConfigured) return;
+    if (toolKey === 'github' && val && !isGithubConnected) return;
+    if (toolKey === 'gdrive' && val && !isGdriveConnected) return;
 
     const next = { ...effectiveEnabledTools, [toolKey]: val };
     setEnabledTools(next);
@@ -2201,6 +2263,21 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
           chartsAndData: true,
         }}
         onToggleTool={handleToggleTool}
+        enabledIntegrations={{
+          github: effectiveEnabledTools.github,
+          gdrive: effectiveEnabledTools.gdrive,
+        }}
+        integrationStatus={{
+          github: {
+            connected: isGithubConnected,
+            accountLabel: integrations?.github?.accountLabel,
+          },
+          gdrive: {
+            connected: isGdriveConnected,
+            accountLabel: integrations?.gdrive?.accountLabel,
+          },
+        }}
+        onToggleIntegration={(id, val) => handleToggleTool(id, val)}
         currentProviderId={convProviderId}
         currentModelId={convModelId}
         onSelectModel={handleSelectModel}

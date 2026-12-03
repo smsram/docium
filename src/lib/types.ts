@@ -96,6 +96,8 @@ export interface ComposerDraft {
     imageSearch: boolean;
     imageGeneration: boolean;
     diagramsAndGraphs: boolean;
+    github?: boolean;
+    gdrive?: boolean;
   };
 }
 
@@ -1048,6 +1050,8 @@ export interface WorkspaceConversation {
     imageSearch?: boolean;
     diagramsAndGraphs?: boolean;
     documentOperations?: boolean;
+    github?: boolean;
+    gdrive?: boolean;
   };
   modelConfig?: {
     providerId: string;

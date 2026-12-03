@@ -9,6 +9,7 @@ import { useWorkspaceStore } from '@/lib/store';
 import { OutputFormat, ComposerAttachment } from '@/lib/types';
 import { convertMarkdownToDocumentHtml } from '@/components/editor/utils/markdownToHtml';
 import { Toggle } from '@/components/ui/Toggle';
+import { ProviderLogo } from '@/components/ai/ProviderLogos';
 import { notifyNavigationStart } from '@/components/ui/NavigationProgressBar';
 import { showAppAlert } from '@/components/ui/AppDialog';
 import {
@@ -49,6 +50,7 @@ export default function AiCreationHomepage() {
     slides,
     providers,
     cloudflareConfig,
+    integrations,
     composerDraft,
     updateComposerDraft,
     resetComposerDraft,
@@ -63,6 +65,7 @@ export default function AiCreationHomepage() {
       slides: s.slides,
       providers: s.providers,
       cloudflareConfig: s.cloudflareConfig,
+      integrations: s.integrations,
       composerDraft: s.composerDraft,
       updateComposerDraft: s.updateComposerDraft,
       resetComposerDraft: s.resetComposerDraft,
@@ -855,10 +858,17 @@ export default function AiCreationHomepage() {
                   onClick={() => setShowAttachMenu(!showAttachMenu)}
                   disabled={isProcessing}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--accent)] transition-colors cursor-pointer"
-                  title="Attach files or add web URLs"
+                  title="Attach files, links, or integrations"
                 >
                   <Paperclip className="h-3.5 w-3.5" />
                   <span>Attach</span>
+                  {((Boolean(integrations?.github?.connected) && (localEnabledTools.github ?? true)) ||
+                    (Boolean(integrations?.gdrive?.connected) && (localEnabledTools.gdrive ?? true))) && (
+                    <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--primary)] text-white text-[10px] font-mono leading-none">
+                      {(Boolean(integrations?.github?.connected) && (localEnabledTools.github ?? true) ? 1 : 0) +
+                        (Boolean(integrations?.gdrive?.connected) && (localEnabledTools.gdrive ?? true) ? 1 : 0)}
+                    </span>
+                  )}
                   <ChevronDown
                     className={`h-3 w-3 text-[var(--text-muted)] transition-transform duration-150 ${
                       showAttachMenu ? 'rotate-180' : ''
@@ -867,7 +877,7 @@ export default function AiCreationHomepage() {
                 </button>
 
                 {showAttachMenu && (
-                  <div className="absolute left-0 bottom-full mb-2 sm:bottom-auto sm:top-full sm:mt-2 z-50 w-52 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl text-xs space-y-0.5 animate-in fade-in-50 zoom-in-95 duration-100">
+                  <div className="absolute left-0 bottom-full mb-2 sm:bottom-auto sm:top-full sm:mt-2 z-50 w-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl text-xs space-y-0.5 animate-in fade-in-50 zoom-in-95 duration-100">
                     <button
                       type="button"
                       onClick={() => {
@@ -890,6 +900,80 @@ export default function AiCreationHomepage() {
                       <Link2 className="h-4 w-4 text-[var(--primary)] shrink-0" />
                       <span>Add Web URL</span>
                     </button>
+
+                    <div className="pt-1 mt-1 border-t border-[var(--border-subtle)] space-y-0.5">
+                      <div className="px-2.5 py-1 flex items-center justify-between">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          Integrations
+                        </span>
+                        <Link
+                          href="/settings/integrations"
+                          onClick={() => setShowAttachMenu(false)}
+                          className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--primary)] hover:underline"
+                        >
+                          <span>Settings</span>
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </Link>
+                      </div>
+
+                      {(
+                        [
+                          { id: 'github', name: 'GitHub' },
+                          { id: 'gdrive', name: 'Google Drive' },
+                        ] as const
+                      ).map((item) => {
+                        const info = integrations?.[item.id];
+                        const isConn = Boolean(info?.connected);
+                        const isOn = isConn && (localEnabledTools[item.id] ?? true);
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--accent)] transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-2)] shrink-0">
+                                <ProviderLogo providerId={item.id} size={14} />
+                              </div>
+                              <div className="min-w-0">
+                                <span className="block font-medium text-[var(--text)] truncate">
+                                  {item.name}
+                                </span>
+                                <span className="block text-[10px] text-[var(--text-muted)] truncate">
+                                  {isConn
+                                    ? info?.accountLabel || 'Connected (read-only)'
+                                    : 'Not connected'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {!isConn && (
+                                <Link
+                                  href="/settings/integrations"
+                                  onClick={() => setShowAttachMenu(false)}
+                                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--primary)] hover:bg-[var(--surface)]"
+                                >
+                                  <span>Connect</span>
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </Link>
+                              )}
+                              <Toggle
+                                size="sm"
+                                checked={isOn}
+                                disabled={!isConn}
+                                onChange={(val) => {
+                                  const nextTools = { ...localEnabledTools, [item.id]: val };
+                                  setLocalEnabledTools(nextTools);
+                                  updateComposerDraft({ enabledTools: nextTools });
+                                }}
+                                aria-label={
+                                  isConn ? `Toggle ${item.name}` : `${item.name} not connected`
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

@@ -895,6 +895,7 @@ html[data-compact="true"] .docium-ribbon {
     border: none !important;
     border-radius: 0 !important;
   }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .docium-animate-ai-enter,
@@ -943,7 +944,7 @@ html[data-compact="true"] .docium-ribbon {
 @keyframes pptWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @keyframes pptShapeReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.4; } to { clip-path: circle(100% at 50% 50%); opacity: 1; } }
 @keyframes pptWheel { from { opacity: 0; transform: rotate(-90deg) scale(0.8); } to { opacity: 1; transform: rotate(0deg) scale(1); } }
-@keyframes pptRandomBars { 0% { opacity: 0; filter: blur(4px); transform: scaleY(0.2); } 100% { opacity: 1; filter: blur(0); transform: scaleY(1); } }
+@keyframes pptRandomBars { 0% { opacity: 0; filter: blur(4px); transform: scaleY(0.2); } 100% { opacity: 1; filter: none; transform: scaleY(1); } }
 @keyframes pptGrowTurn { from { opacity: 0; transform: scale(0.35) rotate(-110deg); } to { opacity: 1; transform: scale(1) rotate(0deg); } }
 @keyframes pptZoomIn { from { opacity: 0; transform: scale(0.45); } to { opacity: 1; transform: scale(1); } }
 @keyframes pptSwivel { from { opacity: 0; transform: perspective(600px) rotateY(90deg); } to { opacity: 1; transform: perspective(600px) rotateY(0deg); } }
@@ -1055,205 +1056,7 @@ html[data-compact="true"] .docium-ribbon {
 @keyframes pptTransFlip { from { opacity: 0; transform: perspective(1200px) rotateY(-85deg); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg); } }
 @keyframes pptTransCube { from { opacity: 0; transform: perspective(1200px) rotateY(65deg) scale(0.92); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg) scale(1); } }
 @keyframes pptTransZoom { from { opacity: 0; transform: scale(0.75); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptTransMorph { from { opacity: 0.4; filter: blur(4px); transform: scale(0.97); } to { opacity: 1; filter: blur(0); transform: scale(1); } }
-@keyframes pptTransCircularReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.7; } to { clip-path: circle(145% at 50% 50%); opacity: 1; } }
-@keyframes pptTransCurtain { 0% { clip-path: inset(0 50% 0 50%); opacity: 0.4; transform: scale(1.03); } 100% { clip-path: inset(0 0 0 0); opacity: 1; transform: scale(1); } }
-@keyframes pptTransDoor { 0% { opacity: 0; transform: perspective(1400px) rotateY(-68deg) scale(0.92); transform-origin: left center; } 100% { opacity: 1; transform: perspective(1400px) rotateY(0deg) scale(1); transform-origin: left center; } }
-
-.ppt-trans-cut { animation: pptAppear 120ms steps(1, end) both; }
-.ppt-trans-fade, .ppt-trans-dissolve { animation: pptFade var(--ppt-trans-dur, 500ms) ease-out both; }
-.ppt-trans-push { animation: pptTransPush var(--ppt-trans-dur, 550ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-.ppt-trans-wipe, .ppt-trans-blinds, .ppt-trans-random_bars { animation: pptTransWipe var(--ppt-trans-dur, 550ms) ease-out both; }
-.ppt-trans-split { animation: pptTransSplit var(--ppt-trans-dur, 550ms) ease-out both; }
-.ppt-trans-reveal, .ppt-trans-uncover { animation: pptTransReveal var(--ppt-trans-dur, 550ms) ease-out both; }
-.ppt-trans-cover { animation: pptTransCover var(--ppt-trans-dur, 550ms) ease-out both; }
-.ppt-trans-shape, .ppt-trans-clock { animation: pptShapeReveal var(--ppt-trans-dur, 650ms) ease-out both; }
-.ppt-trans-flash { animation: pptTransFlash var(--ppt-trans-dur, 450ms) ease-out both; }
-.ppt-trans-flip { animation: pptTransFlip var(--ppt-trans-dur, 700ms) ease-out both; }
-.ppt-trans-cube { animation: pptTransCube var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-.ppt-trans-zoom { animation: pptTransZoom var(--ppt-trans-dur, 600ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-.ppt-trans-morph { animation: pptTransMorph var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-.ppt-trans-circular_reveal { animation: pptTransCircularReveal var(--ppt-trans-dur, 750ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-.ppt-trans-curtain { animation: pptTransCurtain var(--ppt-trans-dur, 850ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-.ppt-trans-door { animation: pptTransDoor var(--ppt-trans-dur, 800ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
-
-/* Smooth Main-Page Micro-Animations (Home, Library, Templates, Trash) */
-@keyframes dociumPageEnter {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.docium-page-enter {
-  animation: dociumPageEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.docium-card-hover {
-  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, box-shadow 170ms ease, background-color 150ms ease;
-}
-
-.docium-card-hover:hover {
-  transform: translateY(-2px);
-}
-
-  .docium-animate-ai-enter,
-  .docium-animate-insert,
-  .docium-animate-update,
-  .docium-animate-layout,
-  .docium-animate-soft {
-    animation: none !important;
-  }
-}
-
-/* ============================================================================
-   Presentation Workspace — Print & MS PowerPoint Transitions / Animations
-   ============================================================================ */
-
-#docium-slide-print-root {
-  display: none;
-}
-
-@media print {
-  body.docium-slide-printing > *:not(#docium-slide-print-root) {
-    display: none !important;
-  }
-
-  #docium-slide-print-root {
-    display: block !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    background: #ffffff !important;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-  }
-
-  #docium-slide-print-root .docium-slide-print-page:last-child {
-    page-break-after: auto !important;
-    break-after: auto !important;
-  }
-}
-
-/* Entrance Keyframes */
-@keyframes pptAppear { from { opacity: 0; } to { opacity: 1; } }
-@keyframes pptFade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes pptFlyIn { from { opacity: 0; transform: translate3d(var(--ppt-tx, 0px), var(--ppt-ty, 60px), 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
-@keyframes pptFloatIn { from { opacity: 0; transform: translate3d(0, 32px, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
-@keyframes pptSplit { from { clip-path: inset(0 50% 0 50%); opacity: 0.4; } to { clip-path: inset(0 0 0 0); opacity: 1; } }
-@keyframes pptWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
-@keyframes pptShapeReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.4; } to { clip-path: circle(100% at 50% 50%); opacity: 1; } }
-@keyframes pptWheel { from { opacity: 0; transform: rotate(-90deg) scale(0.8); } to { opacity: 1; transform: rotate(0deg) scale(1); } }
-@keyframes pptRandomBars { 0% { opacity: 0; filter: blur(4px); transform: scaleY(0.2); } 100% { opacity: 1; filter: blur(0); transform: scaleY(1); } }
-@keyframes pptGrowTurn { from { opacity: 0; transform: scale(0.35) rotate(-110deg); } to { opacity: 1; transform: scale(1) rotate(0deg); } }
-@keyframes pptZoomIn { from { opacity: 0; transform: scale(0.45); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptSwivel { from { opacity: 0; transform: perspective(600px) rotateY(90deg); } to { opacity: 1; transform: perspective(600px) rotateY(0deg); } }
-@keyframes pptBounce {
-  0% { opacity: 0; transform: translateY(-90px); }
-  50% { opacity: 1; transform: translateY(10px); }
-  70% { transform: translateY(-14px); }
-  85% { transform: translateY(5px); }
-  100% { opacity: 1; transform: translateY(0); }
-}
-@keyframes pptExpand { from { opacity: 0; transform: scaleX(0.2); } to { opacity: 1; transform: scaleX(1); } }
-@keyframes pptRiseUp { from { opacity: 0; transform: translateY(48px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes pptDrop { from { opacity: 0; transform: translateY(-48px); } to { opacity: 1; transform: translateY(0); } }
-
-/* Emphasis Keyframes */
-@keyframes pptPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.09); } }
-@keyframes pptColorPulse { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.35) drop-shadow(0 0 12px rgba(36, 92, 69, 0.55)); } }
-@keyframes pptTeeter { 0%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-6deg); } 75% { transform: rotate(6deg); } }
-@keyframes pptSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-@keyframes pptGrowShrink { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.22); } }
-@keyframes pptDesaturate { 0%, 100% { filter: saturate(1); } 50% { filter: saturate(0.05); } }
-@keyframes pptDarken { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(0.45); } }
-@keyframes pptLighten { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.5); } }
-@keyframes pptTransparency { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-@keyframes pptObjectColor { 0%, 100% { filter: hue-rotate(0deg); } 50% { filter: hue-rotate(120deg); } }
-@keyframes pptWave { 0%, 100% { transform: translateY(0); } 25% { transform: translateY(-10px); } 75% { transform: translateY(10px); } }
-
-/* Exit Keyframes */
-@keyframes pptDisappear { from { opacity: 1; } to { opacity: 0; } }
-@keyframes pptFadeOut { from { opacity: 1; } to { opacity: 0; } }
-@keyframes pptFlyOut { from { opacity: 1; transform: translate3d(0, 0, 0); } to { opacity: 0; transform: translate3d(var(--ppt-tx, 0px), var(--ppt-ty, 60px), 0); } }
-@keyframes pptFloatOut { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-36px); } }
-@keyframes pptSplitOut { from { clip-path: inset(0 0 0 0); opacity: 1; } to { clip-path: inset(0 50% 0 50%); opacity: 0; } }
-@keyframes pptWipeOut { from { clip-path: inset(0 0 0 0); opacity: 1; } to { clip-path: inset(0 0 0 100%); opacity: 0; } }
-@keyframes pptShapeOut { from { clip-path: circle(100% at 50% 50%); opacity: 1; } to { clip-path: circle(0% at 50% 50%); opacity: 0; } }
-@keyframes pptWheelOut { from { opacity: 1; transform: rotate(0deg) scale(1); } to { opacity: 0; transform: rotate(90deg) scale(0.75); } }
-@keyframes pptShrinkTurn { from { opacity: 1; transform: scale(1) rotate(0deg); } to { opacity: 0; transform: scale(0.15) rotate(120deg); } }
-@keyframes pptZoomOut { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.3); } }
-@keyframes pptSwivelOut { from { opacity: 1; transform: perspective(600px) rotateY(0deg); } to { opacity: 0; transform: perspective(600px) rotateY(-90deg); } }
-@keyframes pptBounceOut {
-  0% { opacity: 1; transform: translateY(0); }
-  30% { transform: translateY(-14px); }
-  100% { opacity: 0; transform: translateY(90px); }
-}
-
-/* Motion Paths */
-@keyframes pptMotionLinear { from { transform: translate(0, 0); } to { transform: translate(var(--ppt-mdx, 20%), var(--ppt-mdy, 0%)); } }
-@keyframes pptMotionArc { 0% { transform: translate(0, 0); } 50% { transform: translate(12%, -14%); } 100% { transform: translate(24%, 0); } }
-@keyframes pptMotionLoop { 0% { transform: translate(0, 0); } 25% { transform: translate(10%, -8%); } 50% { transform: translate(0, -16%); } 75% { transform: translate(-10%, -8%); } 100% { transform: translate(0, 0); } }
-
-.ppt-anim-appear { animation-name: pptAppear; animation-timing-function: steps(1, end); }
-.ppt-anim-fade { animation-name: pptFade; animation-timing-function: ease-out; }
-.ppt-anim-fly_in { animation-name: pptFlyIn; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-.ppt-anim-float_in { animation-name: pptFloatIn; animation-timing-function: ease-out; }
-.ppt-anim-split { animation-name: pptSplit; animation-timing-function: ease-out; }
-.ppt-anim-wipe { animation-name: pptWipe; animation-timing-function: linear; }
-.ppt-anim-shape { animation-name: pptShapeReveal; animation-timing-function: ease-out; }
-.ppt-anim-wheel { animation-name: pptWheel; animation-timing-function: ease-out; }
-.ppt-anim-random_bars { animation-name: pptRandomBars; animation-timing-function: ease-out; }
-.ppt-anim-grow_turn { animation-name: pptGrowTurn; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-.ppt-anim-zoom { animation-name: pptZoomIn; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-.ppt-anim-swivel { animation-name: pptSwivel; animation-timing-function: ease-out; }
-.ppt-anim-bounce { animation-name: pptBounce; animation-timing-function: ease-out; }
-.ppt-anim-expand { animation-name: pptExpand; animation-timing-function: ease-out; }
-.ppt-anim-rise_up { animation-name: pptRiseUp; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-.ppt-anim-drop { animation-name: pptDrop; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
-
-.ppt-anim-pulse { animation-name: pptPulse; animation-timing-function: ease-in-out; }
-.ppt-anim-color_pulse { animation-name: pptColorPulse; animation-timing-function: ease-in-out; }
-.ppt-anim-teeter { animation-name: pptTeeter; animation-timing-function: ease-in-out; }
-.ppt-anim-spin { animation-name: pptSpin; animation-timing-function: ease-in-out; }
-.ppt-anim-grow_shrink { animation-name: pptGrowShrink; animation-timing-function: ease-in-out; }
-.ppt-anim-desaturate { animation-name: pptDesaturate; animation-timing-function: ease-in-out; }
-.ppt-anim-darken { animation-name: pptDarken; animation-timing-function: ease-in-out; }
-.ppt-anim-lighten { animation-name: pptLighten; animation-timing-function: ease-in-out; }
-.ppt-anim-transparency { animation-name: pptTransparency; animation-timing-function: ease-in-out; }
-.ppt-anim-object_color { animation-name: pptObjectColor; animation-timing-function: ease-in-out; }
-.ppt-anim-wave { animation-name: pptWave; animation-timing-function: ease-in-out; }
-
-.ppt-anim-disappear { animation-name: pptDisappear; animation-timing-function: steps(1, end); }
-.ppt-anim-fade_out { animation-name: pptFadeOut; animation-timing-function: ease-in; }
-.ppt-anim-fly_out { animation-name: pptFlyOut; animation-timing-function: ease-in; }
-.ppt-anim-float_out { animation-name: pptFloatOut; animation-timing-function: ease-in; }
-.ppt-anim-split_out { animation-name: pptSplitOut; animation-timing-function: ease-in; }
-.ppt-anim-wipe_out { animation-name: pptWipeOut; animation-timing-function: linear; }
-.ppt-anim-shape_out { animation-name: pptShapeOut; animation-timing-function: ease-in; }
-.ppt-anim-wheel_out { animation-name: pptWheelOut; animation-timing-function: ease-in; }
-.ppt-anim-shrink_turn { animation-name: pptShrinkTurn; animation-timing-function: ease-in; }
-.ppt-anim-zoom_out { animation-name: pptZoomOut; animation-timing-function: ease-in; }
-.ppt-anim-swivel_out { animation-name: pptSwivelOut; animation-timing-function: ease-in; }
-.ppt-anim-bounce_out { animation-name: pptBounceOut; animation-timing-function: ease-in; }
-
-.ppt-anim-path_right,
-.ppt-anim-path_left,
-.ppt-anim-path_up,
-.ppt-anim-path_down,
-.ppt-anim-path_diagonal,
-.ppt-anim-path_custom { animation-name: pptMotionLinear; animation-timing-function: ease-in-out; }
-.ppt-anim-path_arc { animation-name: pptMotionArc; animation-timing-function: ease-in-out; }
-.ppt-anim-path_loop { animation-name: pptMotionLoop; animation-timing-function: ease-in-out; }
-
-/* Slide Transitions */
-@keyframes pptTransPush { from { opacity: 0.3; transform: translateX(100%); } to { opacity: 1; transform: translateX(0); } }
-@keyframes pptTransWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
-@keyframes pptTransSplit { from { clip-path: inset(0 50% 0 50%); } to { clip-path: inset(0 0 0 0); } }
-@keyframes pptTransReveal { from { opacity: 0; transform: scale(1.06); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptTransCover { from { transform: translateX(65%); opacity: 0.5; } to { transform: translateX(0); opacity: 1; } }
-@keyframes pptTransFlash { 0% { filter: brightness(2.6); opacity: 0; } 50% { filter: brightness(1.8); opacity: 1; } 100% { filter: brightness(1); opacity: 1; } }
-@keyframes pptTransFlip { from { opacity: 0; transform: perspective(1200px) rotateY(-85deg); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg); } }
-@keyframes pptTransCube { from { opacity: 0; transform: perspective(1200px) rotateY(65deg) scale(0.92); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg) scale(1); } }
-@keyframes pptTransZoom { from { opacity: 0; transform: scale(0.75); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptTransMorph { from { opacity: 0.4; filter: blur(4px); transform: scale(0.97); } to { opacity: 1; filter: blur(0); transform: scale(1); } }
+@keyframes pptTransMorph { from { opacity: 0.4; filter: blur(4px); transform: translate3d(0, 0, 0) scale(0.97); } to { opacity: 1; filter: none; transform: translate3d(0, 0, 0) scale(1); } }
 @keyframes pptTransCircularReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.7; } to { clip-path: circle(145% at 50% 50%); opacity: 1; } }
 @keyframes pptTransCurtain { 0% { clip-path: inset(0 50% 0 50%); opacity: 0.4; transform: scale(1.03); } 100% { clip-path: inset(0 0 0 0); opacity: 1; transform: scale(1); } }
 @keyframes pptTransDoor { 0% { opacity: 0; transform: perspective(1400px) rotateY(-68deg) scale(0.92); transform-origin: left center; } 100% { opacity: 1; transform: perspective(1400px) rotateY(0deg) scale(1); transform-origin: left center; } }

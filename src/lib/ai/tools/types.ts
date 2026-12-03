@@ -50,6 +50,10 @@ export interface ToolExecutionContext {
   apiKey?: string;
   baseUrl?: string;
   accountId?: string;
+  enabledIntegrations?: {
+    github?: boolean;
+    gdrive?: boolean;
+  };
   requestId?: string;
   toolCallId?: string;
   abortSignal?: AbortSignal;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useWorkspaceStore } from '@/lib/store';
 import { ProviderLogo } from '@/components/ai/ProviderLogos';
@@ -14,6 +14,12 @@ import {
   KeyRound,
   Link2,
   Unplug,
+  ExternalLink,
+  Copy,
+  Check,
+  Loader2,
+  ShieldCheck,
+  AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -29,6 +35,8 @@ interface IntegrationCatalogItem {
   secondaryLabel: string;
   secondaryPlaceholder: string;
   capabilities: string[];
+  permissionsNote?: string;
+  hiddenInUi?: boolean;
 }
 
 const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
@@ -36,12 +44,14 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     id: 'github',
     name: 'GitHub',
     category: 'engineering',
-    description: 'Sync Markdown specs, pull PR summaries, and export technical RFCs directly to repositories.',
-    fieldLabel: 'Personal Access Token',
-    fieldPlaceholder: 'ghp_••••••••••••••••••••',
-    secondaryLabel: 'Default Repository (owner/repo)',
-    secondaryPlaceholder: 'acme/engineering-docs',
-    capabilities: ['Sync RFCs', 'Import READMEs', 'PR Context'],
+    description:
+      'Authorize read-only access to your repositories so the AI agent can browse trees, inspect code, and read Markdown specs & docs.',
+    fieldLabel: 'Personal Access Token (Optional Fallback)',
+    fieldPlaceholder: 'github_pat_••••••••••••••••',
+    secondaryLabel: 'Default Repository (optional owner/repo)',
+    secondaryPlaceholder: 'smsram/docium',
+    capabilities: ['Contents: Read-only', 'Metadata: Read-only', 'Code Search'],
+    permissionsNote: 'GitHub App ID 6039795 • Read-only repository metadata & file contents',
   },
   {
     id: 'linear',
@@ -53,6 +63,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Workspace Slug',
     secondaryPlaceholder: 'acme-product',
     capabilities: ['Roadmap Sync', 'Issue Context', 'Release Notes'],
+    hiddenInUi: true,
   },
   {
     id: 'jira',
@@ -64,6 +75,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Site Domain',
     secondaryPlaceholder: 'acme.atlassian.net',
     capabilities: ['Sprint Tables', 'Epic Tracking', 'QBR Metrics'],
+    hiddenInUi: true,
   },
   {
     id: 'slack',
@@ -75,6 +87,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Default Channel',
     secondaryPlaceholder: '#product-updates',
     capabilities: ['Post Summaries', 'Thread Import', 'Team Alerts'],
+    hiddenInUi: true,
   },
   {
     id: 'discord',
@@ -86,17 +99,20 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Channel Name',
     secondaryPlaceholder: '#announcements',
     capabilities: ['Webhook Publish', 'Release Digests'],
+    hiddenInUi: true,
   },
   {
     id: 'gdrive',
     name: 'Google Drive',
     category: 'storage',
-    description: 'Import Docs, Sheets, and PDFs as AI sources and back up exported files to Drive folders.',
-    fieldLabel: 'OAuth Client / Token',
+    description:
+      'Authorize read-only access to Google Drive so the AI agent can search and read your Docs, Sheets, Slides, PDFs, and uploaded files.',
+    fieldLabel: 'OAuth Access Token (Optional Fallback)',
     fieldPlaceholder: 'ya29.••••••••••••••••',
-    secondaryLabel: 'Target Folder',
-    secondaryPlaceholder: '/Docium Exports',
-    capabilities: ['Drive Import', 'Cloud Backup', 'PDF Sync'],
+    secondaryLabel: 'Account Label (optional)',
+    secondaryPlaceholder: 'you@gmail.com',
+    capabilities: ['drive.readonly', 'Docs / Sheets / Slides', 'PDF & Office Read'],
+    permissionsNote: 'Google OAuth 2.0 • Scope: https://www.googleapis.com/auth/drive.readonly',
   },
   {
     id: 'onedrive',
@@ -108,6 +124,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Drive / Folder Path',
     secondaryPlaceholder: '/Documents/Workspace',
     capabilities: ['Office Import', 'Cloud Sync'],
+    hiddenInUi: true,
   },
   {
     id: 'dropbox',
@@ -119,6 +136,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Root Folder',
     secondaryPlaceholder: '/Team Assets',
     capabilities: ['Asset Picker', 'PDF Sources'],
+    hiddenInUi: true,
   },
   {
     id: 'notion',
@@ -130,6 +148,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Workspace Name',
     secondaryPlaceholder: 'Company Wiki',
     capabilities: ['Wiki Import', 'Database Tables'],
+    hiddenInUi: true,
   },
   {
     id: 'confluence',
@@ -141,6 +160,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Space Key',
     secondaryPlaceholder: 'ENG',
     capabilities: ['Runbook Import', 'Spec Sync'],
+    hiddenInUi: true,
   },
   {
     id: 'figma',
@@ -152,6 +172,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Team / File URL',
     secondaryPlaceholder: 'https://www.figma.com/file/...',
     capabilities: ['Frame Embeds', 'Slide Visuals'],
+    hiddenInUi: true,
   },
   {
     id: 'airtable',
@@ -163,6 +184,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Base ID',
     secondaryPlaceholder: 'appXXXXXXXXXXXXXX',
     capabilities: ['Base Sync', 'Sheet Import'],
+    hiddenInUi: true,
   },
   {
     id: 'hubspot',
@@ -174,6 +196,7 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Portal ID',
     secondaryPlaceholder: '12345678',
     capabilities: ['CRM Metrics', 'QBR Decks'],
+    hiddenInUi: true,
   },
   {
     id: 'zapier',
@@ -185,8 +208,11 @@ const INTEGRATION_CATALOG: IntegrationCatalogItem[] = [
     secondaryLabel: 'Workflow Label',
     secondaryPlaceholder: 'Export to CRM',
     capabilities: ['5,000+ Apps', 'Event Webhooks'],
+    hiddenInUi: true,
   },
 ];
+
+const VISIBLE_CATALOG = INTEGRATION_CATALOG.filter((item) => !item.hiddenInUi);
 
 const CATEGORIES: { id: IntegrationCategory; label: string }[] = [
   { id: 'all', label: 'All Platforms' },
@@ -196,6 +222,19 @@ const CATEGORIES: { id: IntegrationCategory; label: string }[] = [
   { id: 'automation', label: 'Data & Automation' },
 ];
 
+const VISIBLE_CATEGORIES = CATEGORIES.filter(
+  (c) => c.id === 'all' || VISIBLE_CATALOG.some((item) => item.category === c.id)
+);
+
+interface ServerIntegrationStatus {
+  connected: boolean;
+  hasToken: boolean;
+  expired?: boolean;
+  accountLabel?: string;
+  connectedAt?: string;
+  hasCustomClientSecret?: boolean;
+}
+
 export default function IntegrationsSettingsPage() {
   const { integrations, updateIntegration, disconnectIntegration } = useWorkspaceStore();
   const [category, setCategory] = useState<IntegrationCategory>('all');
@@ -203,10 +242,191 @@ export default function IntegrationsSettingsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState('');
   const [workspaceInput, setWorkspaceInput] = useState('');
+  const [clientSecretInput, setClientSecretInput] = useState('');
+  const [savingManual, setSavingManual] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [serverStatuses, setServerStatuses] = useState<Record<string, ServerIntegrationStatus>>({});
+
+  // Google popup auth tracking state
+  const [googleAuthPending, setGoogleAuthPending] = useState(false);
+
+  // GitHub Device Flow modal state
+  const [githubDeviceModal, setGithubDeviceModal] = useState<{
+    deviceCode: string;
+    userCode: string;
+    verificationUri: string;
+    intervalSec: number;
+  } | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const syncServerStatuses = useCallback(async () => {
+    try {
+      const res = await fetch('/api/integrations/status', { cache: 'no-store' });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        integrations?: Record<string, ServerIntegrationStatus>;
+      };
+      if (!data.ok || !data.integrations) return null;
+      setServerStatuses(data.integrations);
+
+      for (const id of ['github', 'gdrive'] as const) {
+        const srv = data.integrations[id];
+        if (!srv) continue;
+        const cur = useWorkspaceStore.getState().integrations?.[id];
+        if (srv.connected) {
+          if (!cur?.connected || cur.accountLabel !== srv.accountLabel) {
+            updateIntegration(id, {
+              connected: true,
+              accountLabel: srv.accountLabel || undefined,
+              connectedAt: srv.connectedAt || new Date().toISOString(),
+            });
+          }
+        } else if (cur?.connected && !srv.hasToken) {
+          disconnectIntegration(id);
+        }
+      }
+      return data.integrations;
+    } catch {
+      return null;
+    }
+  }, [updateIntegration, disconnectIntegration]);
+
+  useEffect(() => {
+    void syncServerStatuses();
+  }, [syncServerStatuses]);
+
+  // Listen for OAuth completion messages from Google/GitHub popup
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const d = ev.data as {
+        type?: string;
+        provider?: 'github' | 'gdrive';
+        ok?: boolean;
+        message?: string;
+        accountLabel?: string;
+      };
+      if (!d || d.type !== 'docium-oauth-complete') return;
+
+      if (d.provider === 'gdrive') {
+        setGoogleAuthPending(false);
+        if (d.ok) {
+          setAuthError(null);
+          updateIntegration('gdrive', {
+            connected: true,
+            accountLabel: d.accountLabel || 'Google Drive',
+            connectedAt: new Date().toISOString(),
+          });
+          void syncServerStatuses();
+        } else {
+          setAuthError(d.message || 'Google Drive authorization failed.');
+        }
+      } else if (d.provider === 'github') {
+        setGithubDeviceModal(null);
+        if (d.ok) {
+          setAuthError(null);
+          updateIntegration('github', {
+            connected: true,
+            accountLabel: d.accountLabel || 'GitHub Connected',
+            connectedAt: new Date().toISOString(),
+          });
+          void syncServerStatuses();
+        } else {
+          setAuthError(d.message || 'GitHub authorization failed.');
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [updateIntegration, syncServerStatuses]);
+
+  // Poll server status while Google popup is open (fallback if COOP clears window.opener)
+  useEffect(() => {
+    if (!googleAuthPending) return;
+    let cancelled = false;
+    let ticks = 0;
+    const id = setInterval(async () => {
+      ticks += 1;
+      if (cancelled || ticks > 90) {
+        clearInterval(id);
+        setGoogleAuthPending(false);
+        return;
+      }
+      const res = await syncServerStatuses();
+      if (res?.gdrive?.connected) {
+        clearInterval(id);
+        setGoogleAuthPending(false);
+        setAuthError(null);
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [googleAuthPending, syncServerStatuses]);
+
+  // Poll GitHub Device Flow until authorized or closed
+  useEffect(() => {
+    if (!githubDeviceModal) return;
+    let cancelled = false;
+
+    const scheduleNext = (delayMs: number) => {
+      pollTimerRef.current = setTimeout(async () => {
+        if (cancelled) return;
+        try {
+          const res = await fetch('/api/integrations/github/device', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'poll',
+              deviceCode: githubDeviceModal.deviceCode,
+            }),
+          });
+          const data = (await res.json()) as {
+            ok?: boolean;
+            status?: string;
+            interval?: number;
+            accountLabel?: string;
+            error?: string;
+          };
+          if (cancelled) return;
+          if (data.status === 'connected') {
+            setGithubDeviceModal(null);
+            setAuthError(null);
+            updateIntegration('github', {
+              connected: true,
+              accountLabel: data.accountLabel || 'GitHub Connected',
+              connectedAt: new Date().toISOString(),
+            });
+            void syncServerStatuses();
+            return;
+          }
+          if (data.status === 'pending') {
+            const nextMs = Math.max(3, data.interval || githubDeviceModal.intervalSec || 5) * 1000;
+            scheduleNext(nextMs);
+            return;
+          }
+          setAuthError(data.error || 'GitHub authorization timed out or was cancelled.');
+          setGithubDeviceModal(null);
+        } catch {
+          if (!cancelled) {
+            scheduleNext((githubDeviceModal.intervalSec || 5) * 1000);
+          }
+        }
+      }, delayMs);
+    };
+
+    scheduleNext(Math.max(3, githubDeviceModal.intervalSec) * 1000);
+    return () => {
+      cancelled = true;
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    };
+  }, [githubDeviceModal, updateIntegration, syncServerStatuses]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return INTEGRATION_CATALOG.filter((item) => {
+    return VISIBLE_CATALOG.filter((item) => {
       if (category !== 'all' && item.category !== category) return false;
       if (!q) return true;
       return (
@@ -218,39 +438,178 @@ export default function IntegrationsSettingsPage() {
   }, [category, search]);
 
   const connectedCount = useMemo(
-    () => INTEGRATION_CATALOG.filter((item) => integrations[item.id]?.connected).length,
+    () => VISIBLE_CATALOG.filter((item) => integrations[item.id]?.connected).length,
     [integrations]
   );
 
   const activeItem = useMemo(
-    () => INTEGRATION_CATALOG.find((item) => item.id === editingId) || null,
+    () => VISIBLE_CATALOG.find((item) => item.id === editingId) || null,
     [editingId]
   );
 
+  const startGoogleOAuth = () => {
+    setAuthError(null);
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const authUrl = `/api/integrations/google/auth?openerOrigin=${encodeURIComponent(origin)}`;
+    const popup = window.open(
+      authUrl,
+      'docium-google-oauth',
+      'width=540,height=680,menubar=no,toolbar=no,status=no'
+    );
+    if (!popup) {
+      window.location.href = authUrl;
+      return;
+    }
+    setGoogleAuthPending(true);
+  };
+
+  const startGitHubOAuth = async () => {
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/integrations/github/device', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'start',
+          openerOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        mode?: 'device' | 'oauth';
+        authUrl?: string;
+        deviceCode?: string;
+        userCode?: string;
+        verificationUri?: string;
+        interval?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setAuthError(
+          data.error ||
+            'Could not start GitHub authorization. You can also connect with a read-only Personal Access Token via Configure.'
+        );
+        return;
+      }
+      if (data.mode === 'oauth' && data.authUrl) {
+        window.open(data.authUrl, 'docium-github-oauth', 'width=560,height=700');
+        return;
+      }
+      if (data.deviceCode && data.userCode) {
+        const uri = data.verificationUri || 'https://github.com/login/device';
+        try {
+          await navigator.clipboard?.writeText(data.userCode);
+          setCopiedCode(true);
+          setTimeout(() => setCopiedCode(false), 2500);
+        } catch {
+          // ignore clipboard denial
+        }
+        setGithubDeviceModal({
+          deviceCode: data.deviceCode,
+          userCode: data.userCode,
+          verificationUri: uri,
+          intervalSec: data.interval || 5,
+        });
+        window.open(uri, 'docium-github-device', 'width=640,height=740');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to connect to GitHub.');
+    }
+  };
+
+  const handlePrimaryConnect = (item: IntegrationCatalogItem) => {
+    if (item.id === 'gdrive') {
+      startGoogleOAuth();
+      return;
+    }
+    if (item.id === 'github') {
+      void startGitHubOAuth();
+      return;
+    }
+    openConfigModal(item);
+  };
+
   const openConfigModal = (item: IntegrationCatalogItem) => {
     const existing = integrations[item.id];
-    setTokenInput(existing?.workspaceUrl || '');
+    setTokenInput('');
     setWorkspaceInput(existing?.accountLabel || '');
+    setClientSecretInput('');
+    setAuthError(null);
     setEditingId(item.id);
   };
 
-  const handleSaveIntegration = (e: React.FormEvent) => {
+  const handleSaveIntegration = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeItem) return;
-    const trimmedToken = tokenInput.trim();
-    const trimmedWorkspace = workspaceInput.trim();
-    updateIntegration(activeItem.id, {
-      connected: true,
-      workspaceUrl: trimmedToken || undefined,
-      accountLabel: trimmedWorkspace || `${activeItem.name} Workspace`,
-      connectedAt: new Date().toISOString(),
-    });
-    setEditingId(null);
+    setSavingManual(true);
+    setAuthError(null);
+
+    try {
+      const trimmedToken = tokenInput.trim();
+      const trimmedWorkspace = workspaceInput.trim();
+      const trimmedSecret = clientSecretInput.trim();
+
+      if (trimmedSecret) {
+        await fetch('/api/integrations/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'save_client_secret',
+            integrationId: activeItem.id,
+            clientSecret: trimmedSecret,
+          }),
+        });
+      }
+
+      if (trimmedToken) {
+        const res = await fetch('/api/integrations/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'save_pat',
+            integrationId: activeItem.id,
+            token: trimmedToken,
+            accountLabel: trimmedWorkspace || undefined,
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string; accountLabel?: string };
+        if (!res.ok || !data.ok) {
+          setAuthError(data.error || 'Token verification failed.');
+          setSavingManual(false);
+          return;
+        }
+        updateIntegration(activeItem.id, {
+          connected: true,
+          accountLabel: data.accountLabel || trimmedWorkspace || `${activeItem.name}`,
+          connectedAt: new Date().toISOString(),
+        });
+      } else if (trimmedWorkspace && integrations[activeItem.id]?.connected) {
+        await fetch('/api/integrations/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update_meta',
+            integrationId: activeItem.id,
+            accountLabel: trimmedWorkspace,
+          }),
+        });
+        updateIntegration(activeItem.id, {
+          accountLabel: trimmedWorkspace,
+        });
+      }
+
+      await syncServerStatuses();
+      setEditingId(null);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed updating integration');
+    } finally {
+      setSavingManual(false);
+    }
   };
 
   const handleDisconnect = async (item: IntegrationCatalogItem) => {
     const confirmed = await showAppConfirm(
-      `This will remove your saved credentials and workspace link for ${item.name}.`,
+      `This will remove your saved read-only OAuth credentials for ${item.name}.`,
       {
         title: `Disconnect ${item.name}?`,
         confirmLabel: 'Disconnect',
@@ -258,8 +617,16 @@ export default function IntegrationsSettingsPage() {
       }
     );
     if (!confirmed) return;
+
+    await fetch('/api/integrations/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'disconnect', integrationId: item.id }),
+    }).catch(() => {});
+
     disconnectIntegration(item.id);
     if (editingId === item.id) setEditingId(null);
+    void syncServerStatuses();
   };
 
   return (
@@ -268,25 +635,41 @@ export default function IntegrationsSettingsPage() {
         <div>
           <h1 className="text-xl font-bold text-[var(--text)]">Integrations</h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Connect external tools, cloud storage, and engineering platforms to import context and automate exports.
+            Authorize read-only access to GitHub and Google Drive so the AI agent can browse and read your files cleanly.
           </p>
         </div>
         <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--surface)] border border-[var(--border)] text-xs font-medium text-[var(--text)] self-start">
           <Plug className="w-3.5 h-3.5 text-[var(--primary)]" />
-          {connectedCount} of {INTEGRATION_CATALOG.length} connected
+          {connectedCount} of {VISIBLE_CATALOG.length} connected
         </div>
       </div>
+
+      {authError && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{authError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthError(null)}
+            className="p-0.5 hover:opacity-75 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
-          {CATEGORIES.map((cat) => (
+          {VISIBLE_CATEGORIES.map((cat) => (
             <button
               key={cat.id}
               type="button"
               onClick={() => setCategory(cat.id)}
               className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border',
+                'px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer',
                 category === cat.id
                   ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
                   : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
@@ -313,13 +696,22 @@ export default function IntegrationsSettingsPage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filtered.map((item) => {
           const state = integrations[item.id];
-          const isConnected = Boolean(state?.connected);
+          const srv = serverStatuses[item.id];
+          const isConnected = Boolean(state?.connected || srv?.connected);
+          const isExpired = Boolean(isConnected && srv?.expired);
+          const accountLabel = state?.accountLabel || srv?.accountLabel;
+          const isGoogleWaiting = item.id === 'gdrive' && googleAuthPending;
+
           return (
             <div
               key={item.id}
               className={cn(
                 'rounded-xl border bg-[var(--surface)] p-4 flex flex-col justify-between gap-4 transition-colors',
-                isConnected ? 'border-emerald-500/40' : 'border-[var(--border)]'
+                isConnected && !isExpired
+                  ? 'border-emerald-500/40'
+                  : isExpired
+                  ? 'border-amber-500/40'
+                  : 'border-[var(--border)]'
               )}
             >
               <div className="flex items-start gap-3.5">
@@ -329,10 +721,14 @@ export default function IntegrationsSettingsPage() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-[var(--text)] truncate">{item.name}</h3>
-                    {isConnected ? (
+                    {isConnected && !isExpired ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
                         <CheckCircle2 className="w-3 h-3" />
                         Connected
+                      </span>
+                    ) : isExpired ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
+                        Session Expired
                       </span>
                     ) : (
                       <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--text-faint)] shrink-0">
@@ -341,9 +737,15 @@ export default function IntegrationsSettingsPage() {
                     )}
                   </div>
                   <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">{item.description}</p>
-                  {isConnected && state?.accountLabel && (
+                  {item.permissionsNote && (
+                    <p className="text-[10px] text-[var(--text-faint)] mt-1.5 flex items-center gap-1">
+                      <ShieldCheck className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                      <span className="truncate">{item.permissionsNote}</span>
+                    </p>
+                  )}
+                  {isConnected && accountLabel && (
                     <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1.5 font-medium truncate">
-                      Linked: {state.accountLabel}
+                      Linked: {accountLabel}
                     </p>
                   )}
                 </div>
@@ -366,26 +768,43 @@ export default function IntegrationsSettingsPage() {
                     <button
                       type="button"
                       onClick={() => handleDisconnect(item)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition-colors"
+                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       title={`Disconnect ${item.name}`}
                     >
                       <Unplug className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  {isConnected && (
+                    <button
+                      type="button"
+                      onClick={() => openConfigModal(item)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
+                      title={`Configure ${item.name}`}
+                    >
+                      <Settings2 className="w-3.5 h-3.5" />
+                      Configure
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => openConfigModal(item)}
+                    onClick={() => handlePrimaryConnect(item)}
+                    disabled={isGoogleWaiting}
                     className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
-                      isConnected
-                        ? 'border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]'
+                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-60',
+                      isConnected && !isExpired
+                        ? 'border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]'
                         : 'bg-[var(--primary)] text-white hover:opacity-90'
                     )}
                   >
-                    {isConnected ? (
+                    {isGoogleWaiting ? (
                       <>
-                        <Settings2 className="w-3.5 h-3.5" />
-                        Configure
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Authorizing...
+                      </>
+                    ) : isConnected && !isExpired ? (
+                      <>
+                        <Link2 className="w-3.5 h-3.5" />
+                        Re-auth
                       </>
                     ) : (
                       <>
@@ -407,7 +826,102 @@ export default function IntegrationsSettingsPage() {
         </div>
       )}
 
-      {/* Connect / Configure Modal */}
+      {/* GitHub Device Authorization Modal */}
+      {githubDeviceModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+            onClick={() => setGithubDeviceModal(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-center">
+                    <ProviderLogo providerId="github" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--text)]">Authorize GitHub Access</h2>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Enter the verification code on GitHub to link your account
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGithubDeviceModal(null)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-center">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-4 space-y-2">
+                  <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
+                    One-Time Verification Code
+                  </p>
+                  <div className="flex items-center justify-center gap-2">
+                    <span className="font-mono text-2xl font-bold tracking-[0.2em] text-[var(--text)]">
+                      {githubDeviceModal.userCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard?.writeText(githubDeviceModal.userCode);
+                          setCopiedCode(true);
+                          setTimeout(() => setCopiedCode(false), 2000);
+                        } catch {}
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--accent)] cursor-pointer"
+                    >
+                      {copiedCode ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)]" />
+                  <span>Waiting for GitHub authorization...</span>
+                </div>
+
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.open(
+                        githubDeviceModal.verificationUri,
+                        'docium-github-device',
+                        'width=640,height=740'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open GitHub Authorization
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Configure / Advanced Credentials Modal */}
       {activeItem &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -430,20 +944,43 @@ export default function IntegrationsSettingsPage() {
                       Configure {activeItem.name}
                     </h2>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      Stored locally in your encrypted workspace state
+                      Credentials stored strictly locally in encrypted secrets storage
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setEditingId(null)}
-                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               <div className="p-5 space-y-4">
+                <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/70 px-3.5 py-2.5">
+                  <div className="text-xs">
+                    <p className="font-medium text-[var(--text)]">Browser OAuth Sign-In</p>
+                    <p className="text-[10px] text-[var(--text-muted)]">
+                      {activeItem.id === 'github'
+                        ? 'Uses GitHub App Iv23liAY4OhUYgVAXOYF (read-only)'
+                        : 'Uses Google drive.readonly OAuth'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeItem;
+                      setEditingId(null);
+                      handlePrimaryConnect(target);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    Authorize
+                  </button>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
                     {activeItem.fieldLabel}
@@ -472,21 +1009,40 @@ export default function IntegrationsSettingsPage() {
                     className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] outline-none focus:border-[var(--primary)]"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
+                    Optional Local Client Secret{' '}
+                    {serverStatuses[activeItem.id]?.hasCustomClientSecret ? '(Saved locally)' : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={clientSecretInput}
+                    onChange={(e) => setClientSecretInput(e.target.value)}
+                    placeholder={
+                      activeItem.id === 'gdrive'
+                        ? 'GOCSPX-... (enables offline refresh tokens)'
+                        : 'Optional GitHub App Client Secret'
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] outline-none focus:border-[var(--primary)]"
+                  />
+                </div>
               </div>
 
               <div className="px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface-2)]/60 flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setEditingId(null)}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-2)] border border-[var(--border)]"
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-2)] border border-[var(--border)] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-white hover:opacity-90"
+                  disabled={savingManual}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
-                  {integrations[activeItem.id]?.connected ? 'Update Connection' : 'Connect'}
+                  {savingManual ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>

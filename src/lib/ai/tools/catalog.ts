@@ -34,6 +34,7 @@ import {
 } from '../ingestion/officeParser';
 import { inspectSourceStyles } from '../styles/styleInspector';
 import { hydrateWorkspaceIndexes } from '../serverIndexBridge';
+import { INTEGRATION_CATALOG_TOOLS } from './integrationTools';
 
 export type ToolRisk = 'read_only' | 'modifying' | 'destructive';
 export type ToolAvailability = 'implemented' | 'planned' | 'deprecated';
@@ -3087,6 +3088,7 @@ for (const entry of [
   ...DOCUMENT_WORKSPACE_TOOLS,
   ...SPREADSHEET_WORKSPACE_TOOLS,
   ...PRESENTATION_WORKSPACE_TOOLS,
+  ...INTEGRATION_CATALOG_TOOLS,
 ]) {
   if (!seenToolIds.has(entry.id)) {
     seenToolIds.add(entry.id);
