@@ -44,9 +44,17 @@ namespace DociumLauncher
 
             if (stopOnly)
             {
-                if (existing != null && existing.Pid > 0 && VerifyRunningInstance(existing))
+                if (existing != null && existing.Pid > 0)
                 {
-                    TerminateDociumProcessTree(existing.Pid);
+                    if (!RequestGracefulShutdown(existing))
+                    {
+                        TerminateDociumProcessTree(existing.Pid);
+                    }
+                    else
+                    {
+                        WaitForPidExit(existing.Pid, 2500);
+                        TerminateDociumProcessTree(existing.Pid);
+                    }
                 }
                 SafeDelete(runtimeJsonPath);
                 return 0;
@@ -241,6 +249,44 @@ namespace DociumLauncher
             catch
             {
                 return false;
+            }
+        }
+
+        private static bool RequestGracefulShutdown(RuntimeInfo info)
+        {
+            if (info == null || string.IsNullOrEmpty(info.Url) || string.IsNullOrEmpty(info.InstanceId))
+                return false;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(info.Url.TrimEnd('/') + "/__docium_shutdown");
+                req.Method = "POST";
+                req.Timeout = 1500;
+                req.ContentLength = 0;
+                req.Headers.Add("x-docium-instance", info.InstanceId);
+                using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+                {
+                    return res.StatusCode == HttpStatusCode.OK;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void WaitForPidExit(int pid, int maxWaitMs)
+        {
+            try
+            {
+                Process proc = Process.GetProcessById(pid);
+                if (!proc.HasExited)
+                {
+                    proc.WaitForExit(maxWaitMs);
+                }
+            }
+            catch
+            {
+                // Already exited
             }
         }
 

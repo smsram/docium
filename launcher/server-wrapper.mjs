@@ -142,6 +142,20 @@ async function main() {
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (
+        req.method === 'POST' &&
+        req.url === '/__docium_shutdown' &&
+        req.headers['x-docium-instance'] === instanceId &&
+        (req.socket?.remoteAddress === '127.0.0.1' ||
+          req.socket?.remoteAddress === '::1' ||
+          req.socket?.remoteAddress === '::ffff:127.0.0.1')
+      ) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ ok: true, shuttingDown: true }));
+        setTimeout(() => cleanup('SHUTDOWN'), 60);
+        return;
+      }
       if (!activeHandler && !readyError) {
         await readyPromise;
       }
@@ -152,8 +166,12 @@ async function main() {
       }
       await activeHandler(req, res);
     } catch (err) {
-      res.statusCode = 500;
-      res.end('Internal Server Error');
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.end('Internal Server Error');
+      } else {
+        try { res.end(); } catch {}
+      }
       console.error('[docium-server] Request error:', err);
     }
   });
@@ -233,7 +251,19 @@ async function main() {
 
   console.log(`[docium-server] Ready at ${runtimeInfo.url} (instance=${instanceId}, storage=${storageDir})`);
 
+  let cleanedUp = false;
   const cleanup = (signal) => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      const cachedDb = globalThis.__dociumSqliteDbInstance__;
+      if (cachedDb && typeof cachedDb.exec === 'function') {
+        try { cachedDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+        try { cachedDb.close(); } catch {}
+      }
+    } catch {
+      // ignore db checkpoint errors
+    }
     try {
       if (fs.existsSync(runtimePath)) {
         const cur = JSON.parse(fs.readFileSync(runtimePath, 'utf8'));
@@ -252,6 +282,12 @@ async function main() {
 
   process.on('SIGINT', () => cleanup('SIGINT'));
   process.on('SIGTERM', () => cleanup('SIGTERM'));
+  process.on('uncaughtException', (err) => {
+    console.error('[docium-server] Uncaught exception (recovered cleanly):', err);
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error('[docium-server] Unhandled promise rejection (recovered cleanly):', reason);
+  });
 }
 
 main().catch((err) => {

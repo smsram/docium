@@ -1200,7 +1200,25 @@ export const insertSlideImageTool: ToolCatalogEntry = {
     if (!resolved.ok) {
       return { success: false, error: resolved.error };
     }
-    return dispatchSlideAction('insert_slide_image', { ...args, src: resolved.dataUrl }, context);
+    const res = await dispatchSlideAction('insert_slide_image', { ...args, src: resolved.dataUrl }, context);
+    const rawCandidate = String(args.src || args.url || '').trim();
+    if (res.success && /^https?:\/\//i.test(rawCandidate)) {
+      return {
+        ...res,
+        structuredBlock: {
+          type: 'image' as const,
+          image: {
+            id: `slideimg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            url: rawCandidate,
+            prompt: String(args.alt || 'Slide web image'),
+            aspectRatio: '16:9' as const,
+            provider: 'Web Image',
+            createdAt: new Date().toISOString(),
+          },
+        },
+      };
+    }
+    return res;
   },
 };
 

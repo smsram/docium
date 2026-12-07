@@ -28,6 +28,109 @@ function extractDomain(rawUrl: string): string {
   }
 }
 
+interface ExtractedWebImageHit {
+  title?: string;
+  imageUrl: string;
+  sourceUrl?: string;
+  width?: number;
+  height?: number;
+}
+
+function buildWebImageStructuredBlocks(
+  hits: ExtractedWebImageHit[],
+  fallbackPrompt: string,
+  providerLabel: string,
+  maxBlocks = 8
+) {
+  const seen = new Set<string>();
+  const out: Array<{
+    type: 'image';
+    image: {
+      id: string;
+      url: string;
+      prompt: string;
+      aspectRatio: '16:9' | '1:1' | '4:3' | '9:16';
+      provider: string;
+      createdAt: string;
+    };
+  }> = [];
+
+  for (let i = 0; i < hits.length && out.length < maxBlocks; i++) {
+    const hit = hits[i];
+    const cleanUrl = (hit?.imageUrl || '').trim();
+    if (!/^https?:\/\//i.test(cleanUrl) || seen.has(cleanUrl)) continue;
+    seen.add(cleanUrl);
+    const aspectRatio: '16:9' | '1:1' | '4:3' | '9:16' =
+      hit.width && hit.height
+        ? hit.width > hit.height * 1.15
+          ? '16:9'
+          : hit.height > hit.width * 1.15
+            ? '9:16'
+            : '1:1'
+        : '16:9';
+    out.push({
+      type: 'image',
+      image: {
+        id: `webimg-${Date.now()}-${out.length}-${Math.random().toString(36).slice(2, 6)}`,
+        url: cleanUrl,
+        prompt: (hit.title || fallbackPrompt || 'Online image').trim(),
+        aspectRatio,
+        provider: providerLabel,
+        createdAt: new Date().toISOString(),
+      },
+    });
+  }
+  return out;
+}
+
+function extractHtmlImages(html: string, baseUrl: string, maxCount = 8): ExtractedWebImageHit[] {
+  const results: ExtractedWebImageHit[] = [];
+  const seen = new Set<string>();
+  const skipRe = /(favicon|sprite|pixel|spacer|1x1|blank\.gif|loader|spinner|\.ico(?:\?|$))/i;
+
+  const pushCandidate = (rawSrc: string, rawAlt = '') => {
+    const s = (rawSrc || '').trim().replace(/&amp;/g, '&');
+    if (!s || s.startsWith('data:') || s.startsWith('javascript:') || skipRe.test(s)) return;
+    let abs = s;
+    try {
+      abs = new URL(s, baseUrl).toString();
+    } catch {
+      return;
+    }
+    if (!/^https?:\/\//i.test(abs) || seen.has(abs)) return;
+    seen.add(abs);
+    results.push({ title: rawAlt.trim() || extractDomain(abs), imageUrl: abs, sourceUrl: baseUrl });
+  };
+
+  // 1. OpenGraph / Twitter image metadata
+  const metaRe = /<meta\b[^>]*?(?:property|name)=["'](?:og:image|twitter:image(?::src)?)["'][^>]*?\bcontent=["']([^"']+)["'][^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = metaRe.exec(html)) !== null && results.length < maxCount) {
+    pushCandidate(m[1], 'Featured page image');
+  }
+  const metaRevRe = /<meta\b[^>]*?\bcontent=["']([^"']+)["'][^>]*?(?:property|name)=["'](?:og:image|twitter:image(?::src)?)["'][^>]*>/gi;
+  while ((m = metaRevRe.exec(html)) !== null && results.length < maxCount) {
+    pushCandidate(m[1], 'Featured page image');
+  }
+
+  // 2. Visible <img> tags
+  const imgTagRe = /<img\b([^>]+)>/gi;
+  while ((m = imgTagRe.exec(html)) !== null && results.length < maxCount) {
+    const attrs = m[1];
+    const srcMatch = attrs.match(/\b(?:src|data-src|data-original)=["']([^"']+)["']/i);
+    if (!srcMatch) continue;
+    const altMatch = attrs.match(/\balt=["']([^"']*)["']/i);
+    const widthMatch = attrs.match(/\bwidth=["']?(\d+)/i);
+    const heightMatch = attrs.match(/\bheight=["']?(\d+)/i);
+    const w = widthMatch ? Number(widthMatch[1]) : undefined;
+    const h = heightMatch ? Number(heightMatch[1]) : undefined;
+    if ((w && w < 32) || (h && h < 32)) continue;
+    pushCandidate(srcMatch[1], altMatch?.[1] || '');
+  }
+
+  return results.slice(0, maxCount);
+}
+
 export const webSearchTool: ToolDefinition = {
   name: 'web_search',
   label: 'Web Search',
@@ -150,24 +253,38 @@ export const webSearchTool: ToolDefinition = {
               }
               const json = await res.json();
               const raw = json.web?.results || [];
-              return raw.map((r: { title?: string; url: string; description?: string; page_age?: string; age?: string }) => ({
+              const mapped = raw.map((r: { title?: string; url: string; description?: string; page_age?: string; age?: string; thumbnail?: { src?: string } }) => ({
                 title: r.title || extractDomain(r.url),
                 url: r.url,
                 snippet: r.description || '',
                 domain: extractDomain(r.url),
                 publishedDate: r.page_age || r.age || undefined,
-              })) as NormalizedSearchResultItem[];
+                thumbUrl: r.thumbnail?.src,
+              }));
+              return mapped as Array<NormalizedSearchResultItem & { thumbUrl?: string }>;
             },
           });
 
           if (!exec.error && exec.result) {
             const results = exec.result;
+            const imgHits: ExtractedWebImageHit[] = results
+              .filter((r) => Boolean(r.thumbUrl && /^https?:\/\//i.test(r.thumbUrl)))
+              .map((r) => ({ title: r.title, imageUrl: r.thumbUrl!, sourceUrl: r.url }));
+            const cleanResults = results.map(({ thumbUrl: _t, ...rest }) => rest);
+            const blocks = buildWebImageStructuredBlocks(imgHits, query, 'Web Search (Brave)', 6);
             return {
               success: true,
-              data: { query, results, count: results.length, provider: 'brave' },
+              data: {
+                query,
+                results: cleanResults,
+                ...(imgHits.length > 0 ? { images: imgHits } : {}),
+                count: cleanResults.length,
+                provider: 'brave',
+              },
+              ...(blocks.length > 0 ? { structuredBlocks: blocks } : {}),
               activitySummary:
-                results.length > 0
-                  ? `Searched web for "${query}" via Brave Search (${results.length} results)`
+                cleanResults.length > 0
+                  ? `Searched web for "${query}" via Brave Search (${cleanResults.length} results)`
                   : `No results found for "${query}" on Brave Search`,
             };
           }
@@ -192,6 +309,7 @@ export const webSearchTool: ToolDefinition = {
                   query,
                   max_results: limit,
                   include_snippets: true,
+                  include_images: true,
                 }),
                 signal: AbortSignal.timeout(9000),
               });
@@ -208,7 +326,7 @@ export const webSearchTool: ToolDefinition = {
               }
               const json = await res.json();
               const raw = json.results || [];
-              return raw.map((r: { title?: string; url: string; content?: string; published_date?: string; score?: number }) => ({
+              const results = raw.map((r: { title?: string; url: string; content?: string; published_date?: string; score?: number }) => ({
                 title: r.title || extractDomain(r.url),
                 url: r.url,
                 snippet: r.content || '',
@@ -216,14 +334,30 @@ export const webSearchTool: ToolDefinition = {
                 publishedDate: r.published_date || undefined,
                 score: r.score,
               })) as NormalizedSearchResultItem[];
+              const images: ExtractedWebImageHit[] = (json.images || [])
+                .map((img: unknown) => {
+                  const u = typeof img === 'string' ? img : (img as { url?: string })?.url || '';
+                  const desc = typeof img === 'object' && img ? (img as { description?: string }).description || query : query;
+                  return { title: desc, imageUrl: u };
+                })
+                .filter((h: ExtractedWebImageHit) => /^https?:\/\//i.test(h.imageUrl));
+              return { results, images };
             },
           });
 
           if (!exec.error && exec.result) {
-            const results = exec.result;
+            const { results, images } = exec.result;
+            const blocks = buildWebImageStructuredBlocks(images, query, 'Web Search (Tavily)', 6);
             return {
               success: true,
-              data: { query, results, count: results.length, provider: 'tavily' },
+              data: {
+                query,
+                results,
+                ...(images.length > 0 ? { images } : {}),
+                count: results.length,
+                provider: 'tavily',
+              },
+              ...(blocks.length > 0 ? { structuredBlocks: blocks } : {}),
               activitySummary:
                 results.length > 0
                   ? `Searched web for "${query}" via Tavily (${results.length} results)`
@@ -514,6 +648,9 @@ export const openWebPageTool: ToolDefinition = {
         };
       }
 
+      const pageImages = extractHtmlImages(fetchResult.text, rawUrl, 8);
+      const imageBlocks = buildWebImageStructuredBlocks(pageImages, rawUrl, 'Web Page Image', 6);
+
       let cleanText = fetchResult.text;
       // Strip script, style, and svg tags
       cleanText = cleanText.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ');
@@ -533,7 +670,9 @@ export const openWebPageTool: ToolDefinition = {
           title: rawUrl.split('/').pop() || rawUrl,
           content: truncated,
           length: cleanText.length,
+          ...(pageImages.length > 0 ? { images: pageImages } : {}),
         },
+        ...(imageBlocks.length > 0 ? { structuredBlocks: imageBlocks } : {}),
         activitySummary: `Read content from ${rawUrl.slice(0, 40)}...`,
       };
     } catch (err: unknown) {
@@ -566,22 +705,29 @@ export const searchWebImagesTool: ToolDefinition = {
     const tavilyKey = context.apiKeys?.['tavily'];
     const braveKey = context.apiKeys?.['brave'];
     const serperKey = context.apiKeys?.['serper'];
+    const serpapiKey = context.apiKeys?.['serpapi'];
     const activeProvider =
       searchProvider ||
-      (braveKey ? 'brave' : tavilyKey ? 'tavily' : serperKey ? 'serper' : undefined);
+      (braveKey ? 'brave' : tavilyKey ? 'tavily' : serperKey ? 'serper' : serpapiKey ? 'serpapi' : undefined);
 
-    if (!braveKey && !tavilyKey && !serperKey && activeProvider !== 'searxng') {
+    if (!braveKey && !tavilyKey && !serperKey && !serpapiKey && activeProvider !== 'searxng') {
       return {
         success: false,
-        error: 'Web image search requires a configured Brave, Tavily, Serper, or SearXNG search provider in Settings > AI Providers.',
+        error: 'Web image search requires a configured Brave, Tavily, Serper, SerpApi, or SearXNG search provider in Settings > AI Providers.',
       };
     }
 
-    const candidates: Array<'brave' | 'serper' | 'tavily' | 'searxng'> = [];
-    if (activeProvider === 'brave' || activeProvider === 'serper' || activeProvider === 'tavily' || activeProvider === 'searxng') {
+    const candidates: Array<'brave' | 'serper' | 'serpapi' | 'tavily' | 'searxng'> = [];
+    if (
+      activeProvider === 'brave' ||
+      activeProvider === 'serper' ||
+      activeProvider === 'serpapi' ||
+      activeProvider === 'tavily' ||
+      activeProvider === 'searxng'
+    ) {
       candidates.push(activeProvider);
     }
-    for (const p of ['brave', 'serper', 'tavily'] as const) {
+    for (const p of ['brave', 'serper', 'serpapi', 'tavily'] as const) {
       if (!candidates.includes(p)) candidates.push(p);
     }
 
@@ -594,24 +740,7 @@ export const searchWebImagesTool: ToolDefinition = {
     }
 
     const buildImageSearchBlocks = (hits: ImageSearchHit[], providerLabel: string) =>
-      hits.slice(0, 4).map((hit, idx) => ({
-        type: 'image' as const,
-        image: {
-          id: `webimg-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-          url: hit.imageUrl,
-          prompt: hit.title || query,
-          aspectRatio:
-            hit.width && hit.height
-              ? hit.width > hit.height * 1.15
-                ? '16:9'
-                : hit.height > hit.width * 1.15
-                ? '9:16'
-                : '1:1'
-              : '16:9',
-          provider: `Web Search (${providerLabel})`,
-          createdAt: new Date().toISOString(),
-        },
-      }));
+      buildWebImageStructuredBlocks(hits, query, `Web Search (${providerLabel})`, 8);
 
     let lastErr = '';
     for (const p of candidates) {
@@ -675,6 +804,42 @@ export const searchWebImagesTool: ToolDefinition = {
             success: true,
             data: { query, images: hits, provider: 'serper' },
             structuredBlocks: buildImageSearchBlocks(hits, 'Serper'),
+            activitySummary: `Found ${hits.length} web images for "${query}"`,
+          };
+        }
+        if (exec.error) lastErr = exec.error;
+      }
+
+      if (p === 'serpapi' && serpapiKey) {
+        const exec = await executeWithKeyRotation({
+          providerId: 'serpapi',
+          rawKeys: serpapiKey,
+          runner: async (key) => {
+            const res = await fetch(
+              `https://serpapi.com/search.json?engine=google_images&q=${encodeURIComponent(query)}&api_key=${encodeURIComponent(key)}`,
+              { signal: AbortSignal.timeout(9000) }
+            );
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              throw Object.assign(new Error(json?.error || `SerpApi Images HTTP ${res.status}`), { status: res.status });
+            }
+            return (json.images_results || [])
+              .map((r: any) => ({
+                title: r.title || query,
+                imageUrl: r.original || r.thumbnail || '',
+                sourceUrl: r.link,
+                width: r.original_width,
+                height: r.original_height,
+              }))
+              .filter((h: ImageSearchHit) => /^https?:\/\//i.test(h.imageUrl));
+          },
+        });
+        if (!exec.error && exec.result && exec.result.length > 0) {
+          const hits = exec.result.slice(0, limit);
+          return {
+            success: true,
+            data: { query, images: hits, provider: 'serpapi' },
+            structuredBlocks: buildImageSearchBlocks(hits, 'SerpApi'),
             activitySummary: `Found ${hits.length} web images for "${query}"`,
           };
         }

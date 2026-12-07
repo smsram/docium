@@ -34,6 +34,11 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+UsePreviousAppDir=yes
+UsePreviousGroup=yes
+UsePreviousTasks=yes
+CloseApplications=yes
+RestartApplications=no
 SetupIconFile=docium.ico
 UninstallDisplayIcon={app}\docium.ico
 
@@ -63,14 +68,27 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
   LauncherPath: String;
+  TempLauncherPath: String;
 begin
   if CurStep = ssInstall then
   begin
+    { Preserve all user workspaces, settings, and encrypted secrets under %LOCALAPPDATA%\Docium\data }
+    { Gracefully stop any running Docium server cleanly before updating binary/app files }
     LauncherPath := ExpandConstant('{app}\{#MyAppExeName}');
     if FileExists(LauncherPath) then
     begin
       Exec(LauncherPath, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end
+    else
+    begin
+      ExtractTemporaryFile('{#MyAppExeName}');
+      TempLauncherPath := ExpandConstant('{tmp}\{#MyAppExeName}');
+      if FileExists(TempLauncherPath) then
+      begin
+        Exec(TempLauncherPath, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      end;
     end;
+    Sleep(400);
   end;
 end;
 

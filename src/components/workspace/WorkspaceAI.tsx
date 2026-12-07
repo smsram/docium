@@ -46,12 +46,41 @@ import {
   useStreamingStatus,
   type StreamConsumerCallbacks,
 } from '@/lib/ai/streamingSession';
+import { flushWorkspaceSyncNow } from '@/lib/storage/backendSync';
 import { AiAvatar } from './ai-chat/AiAvatar';
 import { showAppAlert } from '@/components/ui/AppDialog';
 import { Maximize2, X, Send } from 'lucide-react';
 
 function createMessageId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function appendBlockDeduplicated(blocks: StructuredContentBlock[], block: StructuredContentBlock): boolean {
+  if (block.type === 'image' && block.image?.url) {
+    const targetUrl = block.image.url.trim();
+    if (blocks.some((b) => b.type === 'image' && b.image?.url?.trim() === targetUrl)) {
+      return false;
+    }
+  } else if (block.type === 'chart' && block.chart) {
+    if (
+      blocks.some(
+        (b) => b.type === 'chart' && b.chart?.title === block.chart?.title && b.chart?.type === block.chart?.type
+      )
+    ) {
+      return false;
+    }
+  }
+  blocks.push(block);
+  return true;
+}
+
+function formatReadableStreamError(rawMsg: string): string {
+  const msg = (rawMsg || '').trim();
+  if (!msg) return 'Generation interrupted. Click Continue to resume from where it stopped.';
+  if (/failed to fetch|networkerror|load failed|err_connection_refused/i.test(msg)) {
+    return 'Could not reach the local Docium server (Failed to fetch). Previous text and searched images are saved — click Continue to resume.';
+  }
+  return msg;
 }
 
 export type { EditorActionResult };
@@ -507,6 +536,7 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     accumulatedBlocks: StructuredContentBlock[];
     accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }>;
     processedActionIds: Set<string>;
+    fallbackContent?: string;
     preUndoHtml?: string;
     preUndoLayout?: UndoableDocumentLayout;
     preUndoSheets?: ReturnType<typeof useWorkspaceStore.getState>['sheets'][number]['sheets'];
@@ -521,13 +551,58 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       accumulatedBlocks,
       accumulatedCitations,
       processedActionIds,
+      fallbackContent = '',
       preUndoHtml,
       preUndoLayout,
       preUndoSheets,
       preUndoSlides,
     } = opts;
 
+    let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastCheckpointAt = 0;
+
+    const flushCheckpointToStore = () => {
+      if (checkpointTimer) {
+        clearTimeout(checkpointTimer);
+        checkpointTimer = null;
+      }
+      lastCheckpointAt = Date.now();
+      const snap = streamingSessionManager.getSession(targetConversationId);
+      const partialText = (snap?.content ?? fallbackContent).trimEnd();
+      const mergedBlocks = [...accumulatedBlocks];
+      if (snap?.blocks) {
+        for (const blk of snap.blocks) appendBlockDeduplicated(mergedBlocks, blk);
+      }
+      updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
+        content: partialText,
+        activityEvents: [...accumulatedEvents],
+        contentBlocks: mergedBlocks,
+        citations: [...accumulatedCitations],
+      });
+    };
+
+    const scheduleCheckpointPersist = (immediate = false) => {
+      if (immediate) {
+        flushCheckpointToStore();
+        return;
+      }
+      const elapsed = Date.now() - lastCheckpointAt;
+      if (elapsed >= 650) {
+        flushCheckpointToStore();
+        return;
+      }
+      if (!checkpointTimer) {
+        checkpointTimer = setTimeout(flushCheckpointToStore, Math.max(120, 650 - elapsed));
+      }
+    };
+
     return {
+      onDelta: () => {
+        scheduleCheckpointPersist(false);
+      },
+      onReplaceContent: () => {
+        scheduleCheckpointPersist(false);
+      },
       onActivity: (evt) => {
         const existingIdx = accumulatedEvents.findIndex(
           (e) => (evt.id && e.id === evt.id) || (evt.stepId && e.stepId === evt.stepId)
@@ -594,7 +669,9 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         }
       },
       onBlock: (block) => {
-        accumulatedBlocks.push(block);
+        if (appendBlockDeduplicated(accumulatedBlocks, block)) {
+          scheduleCheckpointPersist(true);
+        }
       },
       onCitation: (citation) => {
         const key = citation.url
@@ -708,6 +785,10 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         }
       },
       onDone: async (finalContent) => {
+        if (checkpointTimer) {
+          clearTimeout(checkpointTimer);
+          checkpointTimer = null;
+        }
         const hasCompletedToolsOrActions =
           accumulatedBlocks.length > 0 ||
           accumulatedEvents.some(
@@ -800,23 +881,33 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
           generationStartTime,
           generationEndTime: Date.now(),
         });
+        void flushWorkspaceSyncNow(false);
       },
       onError: async (errorMsg) => {
+        if (checkpointTimer) {
+          clearTimeout(checkpointTimer);
+          checkpointTimer = null;
+        }
+        const friendlyError = formatReadableStreamError(errorMsg);
         const finalEvents = accumulatedEvents.map((e) =>
-          e.status === 'running' ? { ...e, status: 'failed' as const, safeSummary: errorMsg } : e
+          e.status === 'running' ? { ...e, status: 'failed' as const, safeSummary: friendlyError } : e
         );
-        const sessionContent = streamingSessionManager.getSnapshot(targetConversationId).content;
+        const snap = streamingSessionManager.getSnapshot(targetConversationId);
+        const mergedBlocks = [...accumulatedBlocks];
+        for (const blk of snap.blocks || []) appendBlockDeduplicated(mergedBlocks, blk);
+        const preservedContent = (snap.content || fallbackContent || '').trimEnd();
         setConversationRunStatus(workspaceId, targetConversationId, 'failed');
         updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
-          content: sessionContent || '',
+          content: preservedContent,
           status: 'failed',
           runStatus: 'failed',
-          error: errorMsg,
+          error: friendlyError,
           activityEvents: finalEvents,
-          contentBlocks: accumulatedBlocks,
+          contentBlocks: mergedBlocks,
           citations: accumulatedCitations,
           generationEndTime: Date.now(),
         });
+        void flushWorkspaceSyncNow(false);
       },
     };
   };
@@ -913,8 +1004,8 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         }
 
         const accumulatedEvents: AgentActivityEvent[] = [...(pendingAssistant?.activityEvents || [])];
-        const accumulatedBlocks: StructuredContentBlock[] = [];
-        const accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }> = [];
+        const accumulatedBlocks: StructuredContentBlock[] = [...(pendingAssistant?.contentBlocks || [])];
+        const accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }> = [...(pendingAssistant?.citations || [])];
         const processedActionIds = new Set<string>();
 
         await streamingSessionManager.consumeResponseStream({
@@ -930,6 +1021,7 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
             accumulatedBlocks,
             accumulatedCitations,
             processedActionIds,
+            fallbackContent: pendingAssistant?.content || '',
           }),
         });
       } catch (err: unknown) {
@@ -964,32 +1056,63 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     targetConversationId: string;
     currentAttachments: Array<{ id?: string; name: string; size?: string; type: string; url?: string }>;
     conversationHistoryOverride?: AiChatMessage[];
+    resumeAssistantMessage?: AiChatMessage;
   }) => {
-    const { promptText, targetConversationId, currentAttachments, conversationHistoryOverride } = params;
+    const {
+      promptText,
+      targetConversationId,
+      currentAttachments,
+      conversationHistoryOverride,
+      resumeAssistantMessage,
+    } = params;
 
-    // Add Assistant Streaming Placeholder
-    const assistantMessageId = createMessageId('msg-assistant');
-    const generationStartTime = Date.now();
-    const assistantPlaceholder: AiChatMessage = {
-      id: assistantMessageId,
-      role: 'assistant',
-      content: '',
+    const priorContent = (resumeAssistantMessage?.content || '').trimEnd();
+    const priorBlocks = [...(resumeAssistantMessage?.contentBlocks || [])];
+    const priorCitations = [...(resumeAssistantMessage?.citations || [])];
+    const priorEvents: AgentActivityEvent[] = (resumeAssistantMessage?.activityEvents || []).map((e) =>
+      e.status === 'running' || e.status === 'failed'
+        ? { ...e, status: 'completed' as const, safeSummary: e.safeSummary || 'Previous step saved' }
+        : e
+    );
+
+    const initPrepareEvent: AgentActivityEvent = {
+      id: createMessageId('act-init'),
+      eventType: 'preparing_response',
+      label: 'Preparing response',
+      status: 'running',
+      safeSummary: resumeAssistantMessage ? 'Resuming from where it stopped' : 'Analyzing request',
       timestamp: new Date().toISOString(),
-      runStatus: 'preparing',
-      activityEvents: [{
-        id: createMessageId('act-init'),
-        eventType: 'preparing_response',
-        label: 'Preparing response',
-        status: 'running',
-        safeSummary: 'Analyzing request',
-        timestamp: new Date().toISOString(),
-      }],
-      contentBlocks: [],
-      citations: [],
-      generationStartTime,
     };
 
-    addMessageToConversation(workspaceId, targetConversationId, assistantPlaceholder);
+    const assistantMessageId = resumeAssistantMessage?.id || createMessageId('msg-assistant');
+    const generationStartTime = resumeAssistantMessage?.generationStartTime || Date.now();
+    const initialEvents = [...priorEvents, initPrepareEvent];
+
+    if (resumeAssistantMessage) {
+      updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
+        content: priorContent,
+        status: 'streaming',
+        runStatus: 'preparing',
+        error: undefined,
+        activityEvents: initialEvents,
+        contentBlocks: priorBlocks,
+        citations: priorCitations,
+      });
+    } else {
+      const assistantPlaceholder: AiChatMessage = {
+        id: assistantMessageId,
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+        runStatus: 'preparing',
+        activityEvents: initialEvents,
+        contentBlocks: [],
+        citations: [],
+        generationStartTime,
+      };
+      addMessageToConversation(workspaceId, targetConversationId, assistantPlaceholder);
+    }
+
     setConversationRunStatus(workspaceId, targetConversationId, 'preparing');
     setStreamingMessageId(assistantMessageId);
 
@@ -1001,7 +1124,10 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       conversationId: targetConversationId,
       assistantMessageId,
       abortController,
-      initialEvents: assistantPlaceholder.activityEvents,
+      initialContent: priorContent ? `${priorContent}\n\n` : '',
+      initialEvents,
+      initialBlocks: priorBlocks,
+      initialCitations: priorCitations,
     });
 
     // Resolve active provider credentials securely
@@ -1023,18 +1149,23 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       activeModel ||
       (activeProviderId === 'cloudflare' ? '@cf/meta/llama-3.1-70b-instruct' : 'gpt-4o');
 
-    const accumulatedEvents: AgentActivityEvent[] = [...(assistantPlaceholder.activityEvents || [])];
+    const accumulatedEvents: AgentActivityEvent[] = [...initialEvents];
 
     // Transparent credential verification without silent cross-provider substitution
     if (!resolvedApiKey && activeProviderId !== 'ollama' && activeProviderId !== 'custom') {
       const providerName = currentProviderConfig?.name || activeProviderId;
       const errorMsg = `API credentials for ${providerName} are not configured. Please enter your API key in Settings → AI Providers or switch models.`;
 
-      updateMessageInConversation(workspaceId, targetConversationId, assistantPlaceholder.id, {
-        content: errorMsg,
+      clearPersistedActiveRun(targetConversationId);
+      streamingSessionManager.finishSession(targetConversationId, requestId, 'failed', errorMsg);
+      updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
+        content: priorContent,
+        status: 'failed',
         runStatus: 'failed',
         error: errorMsg,
         generationEndTime: Date.now(),
+        contentBlocks: priorBlocks,
+        citations: priorCitations,
         activityEvents: [
           ...accumulatedEvents.map((e) =>
             e.status === 'running' ? { ...e, status: 'failed' as const, safeSummary: errorMsg } : e
@@ -1269,27 +1400,33 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       activeConversation.messages ||
       [];
 
-    // Strip heavy undo payloads and inline base64 images from conversationHistory so sending a message never stalls serializing MBs of snapshots
-    const historyToSend = rawHistory.map((m) => ({
-      id: m.id,
-      role: m.role,
-      content: m.content,
-      timestamp: m.timestamp,
-      ...(m.attachments?.length
-        ? {
-            attachments: m.attachments.map((a) => ({
-              name: a.name,
-              size: a.size,
-              type: a.type,
-              ...(a.url && !a.url.startsWith('data:') ? { url: a.url } : {}),
-            })),
-          }
-        : {}),
-      ...(m.citations?.length ? { citations: m.citations } : {}),
-    }));
+    // Strip heavy undo payloads, inline base64 images, and empty placeholder messages from conversationHistory
+    const historyToSend = rawHistory
+      .filter((m) => {
+        if (m.id === assistantMessageId) return false;
+        if (m.role === 'assistant' && !m.content?.trim()) return false;
+        return Boolean(m.content?.trim() || (m.attachments && m.attachments.length > 0));
+      })
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+        ...(m.attachments?.length
+          ? {
+              attachments: m.attachments.map((a) => ({
+                name: a.name,
+                size: a.size,
+                type: a.type,
+                ...(a.url && !a.url.startsWith('data:') ? { url: a.url } : {}),
+              })),
+            }
+          : {}),
+        ...(m.citations?.length ? { citations: m.citations } : {}),
+      }));
 
-    const accumulatedBlocks: StructuredContentBlock[] = [];
-    const accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }> = [];
+    const accumulatedBlocks: StructuredContentBlock[] = [...priorBlocks];
+    const accumulatedCitations: Array<{ sourceId: string; sourceTitle: string; page?: number; snippet: string; url?: string }> = [...priorCitations];
     const processedActionIds = new Set<string>();
 
     try {
@@ -1346,6 +1483,7 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
           accumulatedBlocks,
           accumulatedCitations,
           processedActionIds,
+          fallbackContent: priorContent,
           preUndoHtml,
           preUndoLayout,
           preUndoSheets,
@@ -1357,27 +1495,39 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         return;
       }
       clearPersistedActiveRun(targetConversationId);
-      const errorMsg = err instanceof Error ? err.message : 'Generation interrupted';
+      const rawErrorMsg = err instanceof Error ? err.message : 'Generation interrupted';
+      const friendlyErrorMsg = formatReadableStreamError(rawErrorMsg);
       const isAbort = (err instanceof Error && err.name === 'AbortError') || abortController.signal.aborted;
       const finalStatus = isAbort ? 'cancelled' : 'failed';
       const snap = streamingSessionManager.getSnapshot(targetConversationId);
       const sourceEvents = (snap.activityEvents && snap.activityEvents.length > 0 ? snap.activityEvents : accumulatedEvents);
       const finalEvents: AgentActivityEvent[] = sourceEvents.map((e) =>
         e.status === 'running'
-          ? { ...e, status: (isAbort ? 'completed' : 'failed') as 'completed' | 'failed', safeSummary: isAbort ? 'Stopped' : errorMsg }
+          ? { ...e, status: (isAbort ? 'completed' : 'failed') as 'completed' | 'failed', safeSummary: isAbort ? 'Stopped' : friendlyErrorMsg }
           : e
+      );
+      const mergedBlocks = [...accumulatedBlocks];
+      for (const blk of snap.blocks || []) appendBlockDeduplicated(mergedBlocks, blk);
+      const preservedContent = (snap.content || priorContent || '').trimEnd();
+
+      streamingSessionManager.finishSession(
+        targetConversationId,
+        requestId,
+        finalStatus,
+        isAbort ? undefined : friendlyErrorMsg
       );
       setConversationRunStatus(workspaceId, targetConversationId, finalStatus);
       updateMessageInConversation(workspaceId, targetConversationId, assistantMessageId, {
-        content: snap.content || (isAbort ? 'Generation stopped.' : errorMsg),
+        content: preservedContent || (isAbort ? 'Generation stopped.' : ''),
         status: isAbort ? 'completed' : 'failed',
         runStatus: finalStatus,
-        error: isAbort ? undefined : errorMsg,
+        error: isAbort ? undefined : friendlyErrorMsg,
         activityEvents: finalEvents,
-        contentBlocks: accumulatedBlocks,
+        contentBlocks: mergedBlocks,
         citations: accumulatedCitations,
         generationEndTime: Date.now(),
       });
+      void flushWorkspaceSyncNow(false);
     } finally {
       if (documentFormat === 'doc') {
         editorRegistry.endAiBatch(workspaceId);
@@ -1566,14 +1716,18 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     const wasFailed = targetAssistantMsg.status === 'failed' || targetAssistantMsg.runStatus === 'failed';
     if (wasFailed) {
       const partialOutput = (targetAssistantMsg.content || '').trim();
-      const resumePrompt = `${userMsg.content}\n\n[CONTINUE AFTER INTERRUPTION — the previous attempt was interrupted mid-way. Steps it already completed are applied to the current document/workspace and visible in the conversation above. Continue from where it stopped and finish the remaining work. Do NOT redo, duplicate, or undo steps that were already completed.]${
+      const hasExistingBlocks = (targetAssistantMsg.contentBlocks?.length || 0) > 0;
+      const resumePrompt = `${userMsg.content}\n\n[CONTINUE AFTER INTERRUPTION — the previous attempt was interrupted mid-way. Steps, content, and images it already produced are applied to the current document/workspace and preserved in this message. Continue from where it stopped and finish only the remaining work. Do NOT redo, duplicate, or undo steps or searches that were already completed.]${
         partialOutput ? `\n\n--- Partial output produced before the interruption ---\n${partialOutput.slice(-2400)}` : ''
-      }`;
+      }${hasExistingBlocks ? `\n\n--- Preserved media/artifacts already gathered: ${targetAssistantMsg.contentBlocks!.length} item(s) ---` : ''}`;
 
+      const priorHistory = msgs.slice(0, assistantIdx);
       await executeAssistantTurn({
         promptText: resumePrompt,
         targetConversationId,
         currentAttachments: userMsg.attachments || [],
+        conversationHistoryOverride: priorHistory,
+        resumeAssistantMessage: targetAssistantMsg,
       });
       return;
     }
@@ -1956,17 +2110,30 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     [documentFormat, workspaceId]
   );
 
-  // Artifacts include AI-generated media/charts plus web search image links (never user-uploaded source images)
+  // Artifacts include AI-generated media/charts plus web search & webpage image links (never user-uploaded source images)
   const activeMessages = activeConversation?.messages || [];
   const workspaceArtifacts = useMemo<WorkspaceArtifactItem[]>(() => {
     const items: WorkspaceArtifactItem[] = [];
     const seen = new Set<string>();
+    const normalizeUrlKey = (u: string) => {
+      const trimmed = (u || '').replace(/^<|>$/g, '').trim();
+      if (trimmed.startsWith('/api/assets/proxy?url=')) {
+        try {
+          return decodeURIComponent(trimmed.slice('/api/assets/proxy?url='.length));
+        } catch {
+          return trimmed;
+        }
+      }
+      return trimmed;
+    };
+
     for (const msg of activeMessages) {
       if (msg.role !== 'assistant') continue;
       if (msg.contentBlocks) {
         msg.contentBlocks.forEach((block, bIdx) => {
           if (block.type === 'image' && block.image) {
-            const key = `img:${block.image.id || block.image.url}`;
+            const urlKey = block.image.url ? normalizeUrlKey(block.image.url) : '';
+            const key = `img:${urlKey || block.image.id}`;
             if (seen.has(key)) return;
             seen.add(key);
             items.push({ kind: 'image', id: `${msg.id}-img-${bIdx}`, messageId: msg.id, image: block.image });
@@ -1980,10 +2147,10 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       }
       if (msg.content) {
         let mdIdx = 0;
-        const pushImageArtifact = (rawUrl: string, rawAlt: string) => {
-          const imgUrl = rawUrl.replace(/^<|>$/g, '').trim();
-          if (!/^https?:\/\/|^\/api\/assets\//i.test(imgUrl)) return;
-          const key = `url:${imgUrl}`;
+        const pushImageArtifact = (rawUrl: string, rawAlt: string, providerOverride?: string) => {
+          const imgUrl = rawUrl.replace(/^<|>$/g, '').replace(/[),.;]+$/, '').trim();
+          if (!/^(?:https?:\/\/|\/api\/assets\/|data:image\/)/i.test(imgUrl)) return;
+          const key = `img:${normalizeUrlKey(imgUrl)}`;
           if (seen.has(key)) return;
           seen.add(key);
           items.push({
@@ -1995,21 +2162,27 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
               url: imgUrl,
               prompt: rawAlt.trim() || 'Online image',
               aspectRatio: '16:9',
-              provider: /^https?:\/\//i.test(imgUrl) ? 'Web Search Link' : 'Workspace Asset',
+              provider:
+                providerOverride ||
+                (/^data:image\//i.test(imgUrl)
+                  ? 'Generated Image'
+                  : /^https?:\/\//i.test(imgUrl)
+                    ? 'Web Image'
+                    : 'Workspace Asset'),
               createdAt: msg.timestamp || new Date().toISOString(),
             },
           });
         };
 
         // 1. Markdown images: ![alt](url) or ![alt](<url> "title")
-        const mdImageRe = /!\[([^\]]*)\]\((<?(?:https?:\/\/[^\s)>]+|\/api\/assets\/[^\s)>]+)>?)(?:\s+["'][^"']*["'])?\)/gi;
+        const mdImageRe = /!\[([^\]]*)\]\((<?(?:https?:\/\/[^\s)>]+|\/api\/assets\/[^\s)>]+|data:image\/[^\s)>]+)>?)(?:\s+["'][^"']*["'])?\)/gi;
         let match: RegExpExecArray | null;
         while ((match = mdImageRe.exec(msg.content)) !== null) {
           pushImageArtifact(match[2], match[1]);
         }
 
         // 2. HTML <img> tags
-        const htmlImageRe = /<img\b[^>]*?\bsrc=["'](https?:\/\/[^"']+|\/api\/assets\/[^"']+)["'][^>]*>/gi;
+        const htmlImageRe = /<img\b[^>]*?\bsrc=["'](https?:\/\/[^"']+|\/api\/assets\/[^"']+|data:image\/[^"']+)["'][^>]*>/gi;
         while ((match = htmlImageRe.exec(msg.content)) !== null) {
           const altMatch = match[0].match(/\balt=["']([^"']*)["']/i);
           pushImageArtifact(match[1], altMatch?.[1] || 'Web image');
@@ -2019,6 +2192,12 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
         const directImgLinkRe = /(?<!!)\[([^\]]+)\]\((https?:\/\/[^\s)>]+\.(?:png|jpe?g|webp|gif|svg|avif)(?:\?[^\s)>]*)?)\)/gi;
         while ((match = directImgLinkRe.exec(msg.content)) !== null) {
           pushImageArtifact(match[2], match[1]);
+        }
+
+        // 4. Bare HTTP(S) image file URLs in prose
+        const bareImgUrlRe = /https?:\/\/[^\s"'<>()]+\.(?:png|jpe?g|webp|gif|svg|avif)(?:\?[^\s"'<>()]*)?/gi;
+        while ((match = bareImgUrlRe.exec(msg.content)) !== null) {
+          pushImageArtifact(match[0], 'Web image');
         }
       }
     }

@@ -643,6 +643,17 @@ export class StreamingSessionManager {
     const session = this.sessions.get(conversationId);
     if (!session || session.requestId !== requestId) return;
 
+    if (block.type === 'image' && block.image?.url) {
+      const targetUrl = block.image.url.trim();
+      const exists = session.blocks.some((b) => b.type === 'image' && b.image?.url?.trim() === targetUrl);
+      if (exists) return;
+    } else if (block.type === 'chart' && block.chart) {
+      const exists = session.blocks.some(
+        (b) => b.type === 'chart' && b.chart?.title === block.chart?.title && b.chart?.type === block.chart?.type
+      );
+      if (exists) return;
+    }
+
     session.blocks = [...session.blocks, block];
     session.lastUpdateTime = Date.now();
     this.updateSnapshot(conversationId);
@@ -873,6 +884,7 @@ export class StreamingSessionManager {
               sawTerminalEvent = true;
               currentLifecycle.state = 'failed';
               this.setConnectionNotice(conversationId, requestId, null);
+              this.flushPendingDeltas(conversationId);
               await callbacks.onError?.(event.message || 'AI generation failed');
               break;
             }
@@ -958,9 +970,10 @@ export class StreamingSessionManager {
       }
 
       if (outcome === 'dropped') {
+        // Always flush any buffered tokens before committing completion or error
+        this.flushPendingDeltas(conversationId);
         // Fallback: if we were reading an unnumbered direct stream in unit tests, complete gracefully
         if (session.lastProcessedSeq === 0 && reconnectAttempt === 0) {
-          this.flushPendingDeltas(conversationId);
           await callbacks.onDone?.(this.getSession(conversationId)?.content || '');
           outcome = 'terminal';
         } else {

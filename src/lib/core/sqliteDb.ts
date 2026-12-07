@@ -101,6 +101,11 @@ function initSchema(db: SqliteDatabaseLike): void {
 
   db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')`).run();
   db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('revision', '1')`).run();
+  try {
+    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch {
+    // Non-fatal WAL checkpoint on open
+  }
 }
 
 function importLegacyItemsJsonIfNeeded(db: SqliteDatabaseLike): void {

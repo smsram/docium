@@ -602,9 +602,25 @@ export const insertImageTool: ToolCatalogEntry = {
       val.docId
     );
     if (!res.success) return { success: false, error: res.error || 'Failed to insert image.' };
+    const isRemoteInput = /^https?:\/\//i.test(rawUrl);
     return {
       success: true,
       data: { url: rawUrl.startsWith('generated:') ? rawUrl : 'embedded-image', alt: args.alt, title: args.title },
+      ...(isRemoteInput
+        ? {
+            structuredBlock: {
+              type: 'image' as const,
+              image: {
+                id: `docimg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                url: rawUrl,
+                prompt: String(args.title || args.alt || 'Web image'),
+                aspectRatio: '16:9' as const,
+                provider: 'Web Image',
+                createdAt: new Date().toISOString(),
+              },
+            },
+          }
+        : {}),
       activitySummary: `Inserted image "${args.title || args.alt || 'image'}"`,
     };
   },

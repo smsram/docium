@@ -372,10 +372,6 @@ const ChatMessageItem = memo(
                 onCopy={onCopy}
               />
             </div>
-          ) : msg.error ? (
-            <div className="w-full p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-400">
-              {msg.error}
-            </div>
           ) : null}
 
           {/* Citations & Source References (deduplicated per unique document/URL) */}
