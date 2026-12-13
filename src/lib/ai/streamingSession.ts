@@ -465,6 +465,24 @@ export class StreamingSessionManager {
     );
   }
 
+  public getActiveStreamCount(): number {
+    let active = 0;
+    for (const session of this.sessions.values()) {
+      if (
+        session.status === 'preparing' ||
+        session.status === 'executing_tool' ||
+        session.status === 'generating'
+      ) {
+        active += 1;
+      }
+    }
+    return active;
+  }
+
+  public hasActiveStreams(): boolean {
+    return this.getActiveStreamCount() > 0;
+  }
+
   /**
    * Appends a token delta using throttled requestAnimationFrame batching
    * to protect the React render pipeline from token-by-token churn.

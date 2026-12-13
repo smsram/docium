@@ -35,6 +35,11 @@ import {
 import { inspectSourceStyles } from '../styles/styleInspector';
 import { hydrateWorkspaceIndexes } from '../serverIndexBridge';
 import { INTEGRATION_CATALOG_TOOLS } from './integrationTools';
+import { webTools } from './webTools';
+import { imageGenTools, fetchAndVerifyRemoteImageAsDataUrl, resolveGeneratedAssetRefsInText, resolveGeneratedImageAsset } from './imageGenTools';
+import { getAuthoritativeState } from '@/lib/core/workspaceCore';
+import { chartTools } from './chartTools';
+import { calculateTool } from './calculator';
 
 export type ToolRisk = 'read_only' | 'modifying' | 'destructive';
 export type ToolAvailability = 'implemented' | 'planned' | 'deprecated';
@@ -145,6 +150,23 @@ export const searchToolCatalogTool: ToolCatalogEntry = {
 
     for (const t of TOOL_CATALOG) {
       if (t.availability !== 'implemented') continue;
+
+      if (
+        (t.id === 'web_search' || t.id === 'search_web_images' || t.id === 'open_web_page') &&
+        context.enabledTools &&
+        !context.enabledTools.internetSearch
+      ) {
+        continue;
+      }
+      if (t.id === 'generate_image' && context.enabledTools && !context.enabledTools.imageGeneration) {
+        continue;
+      }
+      if (t.id.startsWith('github_') && (!context.enabledTools?.github && !context.enabledIntegrations?.github)) {
+        continue;
+      }
+      if (t.id.startsWith('gdrive_') && (!context.enabledTools?.gdrive && !context.enabledIntegrations?.gdrive)) {
+        continue;
+      }
 
       const isUniversal = t.workspace.includes('universal');
       const matchesWs = t.workspace.includes(ws as WorkspaceType) || (ws === 'doc' && t.workspace.includes('doc')) || (ws === 'chat' && isUniversal);
@@ -292,6 +314,33 @@ export const loadToolDefinitionsTool: ToolCatalogEntry = {
 
       if (tool.availability !== 'implemented') {
         rejectedTools.push({ id, reason: `Tool "${id}" is currently unavailable (${tool.availability}).` });
+        continue;
+      }
+
+      if (
+        (tool.id === 'web_search' || tool.id === 'search_web_images' || tool.id === 'open_web_page') &&
+        context.enabledTools &&
+        !context.enabledTools.internetSearch
+      ) {
+        rejectedTools.push({
+          id,
+          reason: `Tool "${id}" requires Web Search to be enabled in Tools (or a search provider configured in Settings).`,
+        });
+        continue;
+      }
+      if (tool.id === 'generate_image' && context.enabledTools && !context.enabledTools.imageGeneration) {
+        rejectedTools.push({
+          id,
+          reason: `Tool "${id}" requires Image Generation to be enabled in Tools (or an image provider configured in Settings).`,
+        });
+        continue;
+      }
+      if (tool.id.startsWith('github_') && !context.enabledTools?.github && !context.enabledIntegrations?.github) {
+        rejectedTools.push({ id, reason: `Tool "${id}" requires GitHub integration enabled in Attach.` });
+        continue;
+      }
+      if (tool.id.startsWith('gdrive_') && !context.enabledTools?.gdrive && !context.enabledIntegrations?.gdrive) {
+        rejectedTools.push({ id, reason: `Tool "${id}" requires Google Drive integration enabled in Attach.` });
         continue;
       }
 
@@ -923,12 +972,13 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
     properties: {
       sourceId: {
         type: 'string',
-        description: 'The source ID or title of the image or document to inspect.',
+        description:
+          'Source ID/title, document image index/ref (e.g. "doc-image-0", "/api/assets/...", or "0"), artifact ID/ref (e.g. "artifact-0"), or "all".',
       },
       sourceIds: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional list of multiple image source IDs to inspect together (up to 5 images).',
+        description: 'Optional list of multiple image/document/artifact refs or IDs to inspect together (up to 5 per batch).',
       },
       page: {
         type: 'number',
@@ -943,43 +993,153 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
         description: 'What to visually inspect, read, transcribe, or analyze from the image or slide.',
       },
     },
-    required: ['sourceId'],
+    required: [],
   },
   execute: async (args, context) => {
+    const extractDocImgs = (html: string) => {
+      const imgs: Array<{ index: number; src: string; alt: string; title: string }> = [];
+      const tagMatches = Array.from((html || '').matchAll(/<img\b([^>]*)>/gi));
+      tagMatches.forEach((m, index) => {
+        const attrStr = m[1] || '';
+        const readAttr = (name: string) => {
+          const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+          const am = attrStr.match(re);
+          return (am?.[1] ?? am?.[2] ?? am?.[3] ?? '')
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&#0?39;/g, "'")
+            .trim();
+        };
+        const src = readAttr('src');
+        if (src) imgs.push({ index, src, alt: readAttr('alt'), title: readAttr('title') });
+      });
+      return imgs;
+    };
+
+    const resolveDocEmbeddedDataSrc = (src: string): string => {
+      const m = src.match(/^docium-embedded:\/\/image-(\d+)$/i);
+      if (!m || !context.activeDocument?.id) return src;
+      const embIdx = parseInt(m[1], 10);
+      try {
+        const persisted = getAuthoritativeState().items?.documents?.find((d) => d.id === context.activeDocument?.id);
+        const persistedHtml = typeof persisted?.content === 'string' ? persisted.content : '';
+        if (!persistedHtml) return src;
+        const largeDataMatches = Array.from(persistedHtml.matchAll(/\bsrc=(["'])(data:[^"']{256,})\1/gi));
+        return largeDataMatches[embIdx]?.[2] || src;
+      } catch {
+        return src;
+      }
+    };
+
+    const artifactImgs: Array<{ id: string; url: string; prompt: string; provider?: string }> = [];
+    const seenArtUrls = new Set<string>();
+    const collectBlocks = (msgs: typeof context.conversationHistory | undefined) => {
+      for (const msg of msgs || []) {
+        for (const blk of msg?.contentBlocks || []) {
+          if (blk?.type === 'image' && blk.image?.url && !seenArtUrls.has(blk.image.url)) {
+            seenArtUrls.add(blk.image.url);
+            artifactImgs.push({
+              id: String(blk.image.id || `artifact-${artifactImgs.length}`),
+              url: String(blk.image.url),
+              prompt: String(blk.image.prompt || 'Artifact visual'),
+              provider: blk.image.provider,
+            });
+          }
+        }
+      }
+    };
+    collectBlocks(context.conversationHistory);
+    if (context.workspaceId) {
+      try {
+        const authState = getAuthoritativeState();
+        const convList = [
+          ...(authState.conversations?.documentConversations?.[context.workspaceId] || []),
+          ...(authState.conversations?.itemConversations?.[context.workspaceId] || []),
+          ...(context.workspaceType === 'chat' ? authState.conversations?.generalConversations || [] : []),
+        ];
+        const activeConv = convList.find((c) => c.id === context.conversationId);
+        if (activeConv) collectBlocks(activeConv.messages);
+        for (const c of convList) collectBlocks(c.messages);
+      } catch {
+        // ignore sqlite fallback read error
+      }
+    }
+
+    const docImgs = extractDocImgs(context.activeDocument?.content || '');
+
     // Collect target source IDs
     const targets: string[] = [];
     if (Array.isArray(args.sourceIds) && args.sourceIds.length > 0) {
       for (const s of args.sourceIds) {
         if (typeof s === 'string' && s.trim()) targets.push(s.trim());
       }
-    } else if (args.sourceId) {
+    } else if (args.sourceId !== undefined && args.sourceId !== null && String(args.sourceId).trim()) {
       targets.push(String(args.sourceId).trim());
     }
 
+    const expandAllDocImgs = () => docImgs.map((_, idx) => `doc-image-${idx}`);
+    const expandAllArtifacts = () => artifactImgs.map((a) => a.id);
+
     if (targets.length === 0) {
-      // Fallback: auto-resolve single image or single presentation/PDF if slide/page specified
+      const promptStr = String(args.prompt || '').toLowerCase();
       const singleImageSource = (context.attachedSources || []).find(
-        (s) => s.type === 'image' || s.mimeType?.startsWith('image/') || s.title.match(/\.(jpe?g|png|webp|gif|svg)$/i)
+        (s) =>
+          s.type === 'image' ||
+          String(s.mimeType || '').startsWith('image/') ||
+          /\.(jpe?g|png|webp|gif|svg)$/i.test(String(s.title || ''))
       );
-      if (singleImageSource) {
+      if (/\bartifact/i.test(promptStr) && artifactImgs.length > 0) {
+        targets.push(...expandAllArtifacts());
+      } else if (/\bdocument\b/i.test(promptStr) && docImgs.length > 0) {
+        targets.push(...expandAllDocImgs());
+      } else if (singleImageSource) {
         targets.push(singleImageSource.id);
       } else if (typeof args.slide === 'number') {
         const singlePres = (context.attachedSources || []).find(
-          (s) => s.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(s.title)
+          (s) => s.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(String(s.title || ''))
         );
         if (singlePres) targets.push(singlePres.id);
       } else {
         const singleAttachment = (context.attachments || []).find(
-          (a) => a.type?.startsWith('image/') || a.name.match(/\.(jpe?g|png|webp|gif|svg)$/i)
+          (a) =>
+            String(a.type || '').startsWith('image/') ||
+            /\.(jpe?g|png|webp|gif|svg)$/i.test(String(a.name || ''))
         );
         if (singleAttachment) {
           targets.push((singleAttachment as any).id || singleAttachment.name);
+        } else if (artifactImgs.length > 0) {
+          targets.push(...expandAllArtifacts());
+        } else if (docImgs.length > 0) {
+          targets.push(...expandAllDocImgs());
         }
       }
+    } else {
+      // Expand symbolic collection tokens like "all", "document", "artifacts"
+      const expanded: string[] = [];
+      for (const t of targets) {
+        const tl = t.toLowerCase();
+        if (tl === 'all' || tl === '*') {
+          expanded.push(...expandAllDocImgs(), ...expandAllArtifacts());
+          for (const s of context.attachedSources || []) {
+            if (s?.id) expanded.push(s.id);
+          }
+        } else if (tl === 'document' || tl === 'doc' || tl === 'doc-images' || tl === 'document images') {
+          expanded.push(...expandAllDocImgs());
+        } else if (tl === 'artifact' || tl === 'artifacts') {
+          expanded.push(...expandAllArtifacts());
+        } else {
+          expanded.push(t);
+        }
+      }
+      targets.splice(0, targets.length, ...Array.from(new Set(expanded)));
     }
 
     if (targets.length === 0) {
-      return { success: false, errorCategory: 'SOURCE_NOT_FOUND', error: 'sourceId or sourceIds is required.' };
+      return {
+        success: false,
+        errorCategory: 'SOURCE_NOT_FOUND',
+        error: 'No inspectable image sources, document images, or artifacts found in the current workspace.',
+      };
     }
 
     // Enforce strict workspace isolation boundary on all targets
@@ -987,15 +1147,102 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
       assertWorkspaceBoundary(t, context, 'inspect_source_image');
     }
 
-    const resolvedImages: VisionImageInput[] = [];
+    const pushResolvedUrl = async (
+      sourceId: string,
+      filename: string,
+      rawUrl: string
+    ): Promise<boolean> => {
+      let candUrl = resolveDocEmbeddedDataSrc(resolveGeneratedImageAsset(rawUrl));
+      if (!candUrl || /^docium-embedded:\/\//i.test(candUrl) || /^generated:/i.test(candUrl)) {
+        return false;
+      }
+      if (/^data:image\//i.test(candUrl)) {
+        const norm = normalizeBase64DataUrl(candUrl);
+        if (!norm) return false;
+        const mime = norm.match(/^data:([^;]+);/)?.[1] || 'image/png';
+        resolvedImages.push({ sourceId, filename, mimeType: mime, dataUrl: norm, byteLength: norm.length });
+        return true;
+      }
+      if (/^\/api\/assets\/|^https?:\/\//i.test(candUrl) || /^asset-[a-f0-9]+$/i.test(candUrl)) {
+        const normalizedPath = /^asset-[a-f0-9]+$/i.test(candUrl) ? `/api/assets/${candUrl}` : candUrl;
+        const fetched = await fetchAndVerifyRemoteImageAsDataUrl(normalizedPath, context.abortSignal);
+        if (!fetched.ok) return false;
+        const norm = normalizeBase64DataUrl(fetched.dataUrl) || fetched.dataUrl;
+        resolvedImages.push({
+          sourceId,
+          filename,
+          mimeType: fetched.mimeType || 'image/png',
+          dataUrl: norm,
+          byteLength: fetched.bytes?.length || norm.length,
+        });
+        return true;
+      }
+      return false;
+    };
 
-    for (const target of targets) {
+    const maxVisionBatch = 5;
+    const resolvedImages: VisionImageInput[] = [];
+    const unreadableTargets: string[] = [];
+    const remainingTargets: string[] = [];
+
+    for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+      const target = targets[tIdx];
+      if (resolvedImages.length >= maxVisionBatch) {
+        remainingTargets.push(...targets.slice(tIdx));
+        break;
+      }
       const targetLower = target.toLowerCase();
+
+      // 0a. Direct `/api/assets/<id>`, `asset-<hex>`, `data:image/...`, or `https://...` URL
+      if (/^(?:\/api\/assets\/|asset-[a-f0-9]+$|generated:|data:image\/|https?:\/\/)/i.test(target)) {
+        const ok = await pushResolvedUrl(target, target.slice(0, 60), target);
+        if (ok) continue;
+      }
+
+      // 0b. Active Document embedded image lookup (`doc-image-N`, numeric index, matching src, or alt substring)
+      const docIdxMatch = target.match(/^(?:#|doc-image-|image-)?(\d+)$/i);
+      const matchedDocImg =
+        (docIdxMatch ? docImgs[parseInt(docIdxMatch[1], 10)] : undefined) ||
+        docImgs.find(
+          (di) =>
+            di.src.toLowerCase() === targetLower ||
+            di.src.toLowerCase().includes(targetLower) ||
+            (targetLower.length > 2 && di.alt.toLowerCase().includes(targetLower)) ||
+            (targetLower.length > 2 && di.title.toLowerCase().includes(targetLower))
+        );
+      if (matchedDocImg) {
+        const ok = await pushResolvedUrl(
+          `doc-image-${matchedDocImg.index}`,
+          matchedDocImg.alt || matchedDocImg.title || `Document Image #${matchedDocImg.index}`,
+          matchedDocImg.src
+        );
+        if (ok) continue;
+        unreadableTargets.push(`doc-image-${matchedDocImg.index} (${matchedDocImg.src.slice(0, 80)})`);
+        continue;
+      }
+
+      // 0c. Conversation Artifact image lookup (`artifact-N`, artifact id, url, or prompt match)
+      const artIdxMatch = target.match(/^artifact-(\d+)$/i);
+      const matchedArt =
+        (artIdxMatch ? artifactImgs[parseInt(artIdxMatch[1], 10)] : undefined) ||
+        artifactImgs.find(
+          (a) =>
+            a.id.toLowerCase() === targetLower ||
+            a.url.toLowerCase() === targetLower ||
+            a.url.toLowerCase().includes(targetLower) ||
+            (targetLower.length > 2 && a.prompt.toLowerCase().includes(targetLower))
+        );
+      if (matchedArt) {
+        const ok = await pushResolvedUrl(matchedArt.id, matchedArt.prompt.slice(0, 60), matchedArt.url);
+        if (ok) continue;
+        unreadableTargets.push(`${matchedArt.id} (${matchedArt.url.slice(0, 80)})`);
+        continue;
+      }
 
       // 1. Try server-side sourceStorage (actual original uncorrupted binary)
       const storedFile = getOriginalFile(context.workspaceId, target);
       if (storedFile && storedFile.buffer && storedFile.buffer.length > 0) {
-        if (/\.(pptx?|pptm|ppsx|odp)$/i.test(storedFile.filename)) {
+        if (/\.(pptx?|pptm|ppsx|odp)$/i.test(String(storedFile.filename || ''))) {
           const slideNum =
             typeof args.slide === 'number' && args.slide > 0
               ? Math.floor(args.slide)
@@ -1047,7 +1294,7 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
         const dataUrl = normalizeBase64DataUrl(rawDataUrl) || rawDataUrl;
         resolvedImages.push({
           sourceId: storedFile.sourceId,
-          filename: storedFile.filename,
+          filename: storedFile.filename || storedFile.sourceId,
           mimeType: mime,
           dataUrl,
           byteLength: storedFile.byteLength,
@@ -1064,19 +1311,26 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
 
       // 2. Try attached sources
       const imageSources = (context.attachedSources || []).filter(
-        (s) => s.type === 'image' || s.mimeType?.startsWith('image/') || s.title.match(/\.(jpe?g|png|webp|gif|svg)$/i)
+        (s) =>
+          s.type === 'image' ||
+          String(s.mimeType || '').startsWith('image/') ||
+          /\.(jpe?g|png|webp|gif|svg)$/i.test(String(s.title || ''))
       );
       const source =
-        (context.attachedSources || []).find(
-          (s) =>
-            s.id.toLowerCase() === targetLower ||
-            s.title.toLowerCase().includes(targetLower) ||
-            targetLower.includes(s.title.toLowerCase())
-        ) || (isGenericKeyword && imageSources.length === 1 ? imageSources[0] : undefined);
+        (context.attachedSources || []).find((s) => {
+          const sId = String(s?.id || '').toLowerCase();
+          const sTitle = String(s?.title || '').toLowerCase();
+          return (
+            sId === targetLower ||
+            (targetLower.length > 0 && sTitle.includes(targetLower)) ||
+            (sTitle.length > 0 && targetLower.includes(sTitle))
+          );
+        }) || (isGenericKeyword && imageSources.length === 1 ? imageSources[0] : undefined);
 
       if (source) {
-        if (source.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(source.title)) {
-          const presStored = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, source.title);
+        const sTitle = String(source.title || source.id || 'source');
+        if (source.type === 'pptx' || /\.(pptx?|pptm|ppsx|odp)$/i.test(sTitle)) {
+          const presStored = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, sTitle);
           if (presStored && presStored.buffer && presStored.buffer.length > 0) {
             const slideNum =
               typeof args.slide === 'number' && args.slide > 0
@@ -1089,13 +1343,13 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
               return {
                 success: false,
                 errorCategory: 'PROVIDER_IMAGE_INPUT_REJECTED',
-                error: `Slide rendering failed for "${source.title}" (Slide ${slideNum}): ${rendered.error}`,
+                error: `Slide rendering failed for "${sTitle}" (Slide ${slideNum}): ${rendered.error}`,
                 activitySummary: `Failed to render slide ${slideNum}`,
               };
             }
             resolvedImages.push({
               sourceId: `${source.id}:slide-${slideNum}`,
-              filename: `${source.title} (Slide ${slideNum} of ${rendered.totalSlides})`,
+              filename: `${sTitle} (Slide ${slideNum} of ${rendered.totalSlides})`,
               mimeType: rendered.mimeType,
               dataUrl: rendered.dataUrl,
               byteLength: rendered.byteLength,
@@ -1104,8 +1358,8 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
           }
         }
 
-        if (source.type === 'pdf' || source.mimeType === 'application/pdf' || source.title.toLowerCase().endsWith('.pdf')) {
-          const pdfStored = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, source.title);
+        if (source.type === 'pdf' || source.mimeType === 'application/pdf' || sTitle.toLowerCase().endsWith('.pdf')) {
+          const pdfStored = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, sTitle);
           if (pdfStored && pdfStored.buffer && isPdfBuffer(pdfStored.buffer)) {
             const pageNum = typeof args.page === 'number' && args.page > 0 ? args.page : 1;
             const rendered = await renderPdfPageToImage(pdfStored.buffer, pageNum, { format: 'jpeg', scale: 1.25 });
@@ -1113,13 +1367,13 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
               return {
                 success: false,
                 errorCategory: 'PROVIDER_IMAGE_INPUT_REJECTED',
-                error: `PDF page rendering failed for "${source.title}" (Page ${pageNum}): ${rendered.error}`,
+                error: `PDF page rendering failed for "${sTitle}" (Page ${pageNum}): ${rendered.error}`,
                 activitySummary: `Failed to render PDF page ${pageNum}`,
               };
             }
             resolvedImages.push({
               sourceId: `${source.id}:page-${pageNum}`,
-              filename: `${source.title} (Page ${pageNum})`,
+              filename: `${sTitle} (Page ${pageNum})`,
               mimeType: rendered.mimeType,
               dataUrl: rendered.dataUrl,
               byteLength: rendered.byteLength,
@@ -1133,30 +1387,32 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
           dataUrl = source.extractedImages[0].url;
         }
 
-        // Check if dataUrl is in sourceStorage or memory
-        if (dataUrl && dataUrl.startsWith('source-storage://')) {
+        if (dataUrl && String(dataUrl).startsWith('source-storage://')) {
           const fromStore =
-            getOriginalFile(context.workspaceId, dataUrl) ||
+            getOriginalFile(context.workspaceId, String(dataUrl)) ||
             getOriginalFile(context.workspaceId, source.id) ||
-            getOriginalFile(context.workspaceId, source.title);
+            getOriginalFile(context.workspaceId, sTitle);
           if (fromStore) {
             dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
           }
-        } else if (!dataUrl || !dataUrl.startsWith('data:image/')) {
-          const fromStore =
-            getOriginalFile(context.workspaceId, source.id) ||
-            getOriginalFile(context.workspaceId, source.title);
-          if (fromStore) {
-            dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
+        } else if (!dataUrl || !String(dataUrl).startsWith('data:image/')) {
+          if (dataUrl && /^(\/api\/assets\/|https?:\/\/)/i.test(String(dataUrl))) {
+            const fetched = await fetchAndVerifyRemoteImageAsDataUrl(String(dataUrl), context.abortSignal);
+            if (fetched.ok) dataUrl = fetched.dataUrl;
+          } else {
+            const fromStore = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, sTitle);
+            if (fromStore) {
+              dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
+            }
           }
         }
 
-        const normalized = dataUrl ? normalizeBase64DataUrl(dataUrl) : null;
+        const normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
         if (normalized) {
           const mime = source.mimeType || (normalized.match(/^data:([^;]+);/)?.[1] || 'image/jpeg');
           resolvedImages.push({
             sourceId: source.id,
-            filename: source.title,
+            filename: sTitle,
             mimeType: mime,
             dataUrl: normalized,
             byteLength: normalized.length,
@@ -1166,34 +1422,39 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
       }
 
       // 3. Try conversation attachments
-      const attachment = (context.attachments || []).find(
-        (att) =>
-          (att.name.toLowerCase() === targetLower || (att.url && att.url.toLowerCase() === targetLower)) &&
-          (att.type?.startsWith('image/') || att.name.match(/\.(jpe?g|png|webp|gif|svg)$/i))
-      ) || (
+      const attachment = (context.attachments || []).find((att) => {
+        const aName = String(att?.name || '').toLowerCase();
+        const aUrl = String(att?.url || '').toLowerCase();
+        const aType = String(att?.type || '');
+        return (
+          (aName === targetLower || (aUrl && aUrl === targetLower)) &&
+          (aType.startsWith('image/') || /\.(jpe?g|png|webp|gif|svg)$/i.test(String(att?.name || '')))
+        );
+      }) || (
         (targetLower === 'image' || targetLower === 'attachment' || targetLower === 'current' || targetLower === 'screenshot') &&
         (context.attachments || []).length === 1 &&
-        ((context.attachments || [])[0].type?.startsWith('image/') || (context.attachments || [])[0].name.match(/\.(jpe?g|png|webp|gif|svg)$/i))
+        (String((context.attachments || [])[0]?.type || '').startsWith('image/') ||
+          /\.(jpe?g|png|webp|gif|svg)$/i.test(String((context.attachments || [])[0]?.name || '')))
           ? (context.attachments || [])[0]
           : undefined
       );
 
       if (attachment) {
         let dataUrl = (attachment as any).dataUrl || attachment.url;
-        if (dataUrl && dataUrl.startsWith('source-storage://')) {
+        if (dataUrl && String(dataUrl).startsWith('source-storage://')) {
           const fromStore =
-            getOriginalFile(context.workspaceId, dataUrl) ||
-            getOriginalFile(context.workspaceId, (attachment as any).id || attachment.name);
+            getOriginalFile(context.workspaceId, String(dataUrl)) ||
+            getOriginalFile(context.workspaceId, (attachment as any).id || attachment.name || '');
           if (fromStore) {
             dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
           }
         }
-        const normalized = dataUrl ? normalizeBase64DataUrl(dataUrl) : null;
+        const normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
         if (normalized) {
           const mime = attachment.type || (normalized.match(/^data:([^;]+);/)?.[1] || 'image/jpeg');
           resolvedImages.push({
-            sourceId: (attachment as any).id || attachment.name,
-            filename: attachment.name,
+            sourceId: (attachment as any).id || attachment.name || 'attachment',
+            filename: attachment.name || 'attachment',
             mimeType: mime,
             dataUrl: normalized,
             byteLength: normalized.length,
@@ -1202,34 +1463,37 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
         }
       }
 
-      // 4. Try indexed images in imageUnderstanding registry
+      // 4. Try indexed images in imageUnderstanding registry (null-safe on optional fields)
       const indexed =
         getIndexedImageById(target) ||
-        getAllIndexedImages(context.workspaceId).find(
-          (img) => img.id.toLowerCase() === targetLower || img.sourceId?.toLowerCase() === targetLower || img.filename.toLowerCase().includes(targetLower)
-        );
+        getAllIndexedImages(context.workspaceId).find((img) => {
+          const idL = String(img?.id || '').toLowerCase();
+          const sidL = String(img?.sourceId || '').toLowerCase();
+          const fnL = String(img?.filename || '').toLowerCase();
+          return idL === targetLower || sidL === targetLower || (targetLower.length > 0 && fnL.includes(targetLower));
+        });
 
       if (indexed) {
         let dataUrl = indexed.dataUrl || indexed.fileUrl;
-        if (dataUrl && dataUrl.startsWith('source-storage://')) {
+        if (dataUrl && String(dataUrl).startsWith('source-storage://')) {
           const fromStore =
-            getOriginalFile(context.workspaceId, dataUrl) ||
+            getOriginalFile(context.workspaceId, String(dataUrl)) ||
             getOriginalFile(context.workspaceId, indexed.sourceId || indexed.id);
           if (fromStore) {
             dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
           }
-        } else if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+        } else if (!dataUrl || !String(dataUrl).startsWith('data:image/')) {
           const fromStore = getOriginalFile(context.workspaceId, indexed.sourceId || indexed.id);
           if (fromStore) {
             dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
           }
         }
 
-        const normalized = dataUrl ? normalizeBase64DataUrl(dataUrl) : null;
+        const normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
         if (normalized) {
           resolvedImages.push({
             sourceId: indexed.sourceId || indexed.id,
-            filename: indexed.filename,
+            filename: indexed.filename || indexed.id,
             mimeType: indexed.mimeType || 'image/png',
             dataUrl: normalized,
             byteLength: normalized.length,
@@ -1238,21 +1502,15 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
         }
       }
 
-      // Failed to find this specific target
-      return {
-        success: false,
-        errorCategory: 'SOURCE_NOT_FOUND',
-        error: `Visual inspection failed: The specified image "${target}" could not be found or is not accessible in the active workspace.`,
-        activitySummary: `Visual inspection failed: Image "${target}" not found`,
-      };
+      unreadableTargets.push(target);
     }
 
     if (resolvedImages.length === 0) {
       return {
         success: false,
         errorCategory: 'SOURCE_NOT_FOUND',
-        error: `Visual inspection failed: None of the specified images could be found in the active workspace.`,
-        activitySummary: 'Visual inspection failed: Images not found',
+        error: `Visual inspection failed: None of the requested images could be read (${unreadableTargets.join(', ') || targets.join(', ')}). Call list_document_images first if checking broken document images.`,
+        activitySummary: 'Visual inspection failed: Images unreadable or missing',
       };
     }
 
@@ -1303,6 +1561,9 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
           observations: analysis.observations,
           inspectionResult: analysis.extractedText,
           accessibleToVisionModel: true,
+          inspectedImages: resolvedImages.map((ri) => ({ sourceId: ri.sourceId, title: ri.filename })),
+          ...(remainingTargets.length > 0 ? { remainingTargets } : {}),
+          ...(unreadableTargets.length > 0 ? { unreadableTargets } : {}),
         },
         activitySummary: `Inspected image "${primaryImage.filename}" and extracted text`,
       };
@@ -1338,6 +1599,9 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
         observations,
         inspectionResult: extractedText,
         accessibleToVisionModel: true,
+        inspectedImages: resolvedImages.map((ri) => ({ sourceId: ri.sourceId, title: ri.filename })),
+        ...(remainingTargets.length > 0 ? { remainingTargets } : {}),
+        ...(unreadableTargets.length > 0 ? { unreadableTargets } : {}),
       },
       activitySummary: `Inspected image "${primaryImage.filename}" and extracted text`,
     };
@@ -2092,7 +2356,7 @@ export const insertTextTool: ToolCatalogEntry = {
     required: ['text'],
   },
   execute: async (args, context) => {
-    const text = String(args.text || '');
+    const text = resolveGeneratedAssetRefsInText(String(args.text || ''));
     if (!text) return { success: false, error: 'text is required.' };
 
     const docId = context.activeDocument?.id || context.workspaceId;
@@ -2922,19 +3186,6 @@ export const verifyDocumentStateTool: ToolCatalogEntry = {
 // Planned / Future Tools (Documented separately; availability: 'planned')
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const readSheetCellsPlannedTool: ToolCatalogEntry = {
-  id: 'read_sheet_cells',
-  name: 'read_sheet_cells',
-  label: 'Read Sheet Cells',
-  description: 'Read cell data and formulas from the active spreadsheet.',
-  category: 'spreadsheet',
-  workspace: ['sheet'],
-  risk: 'read_only',
-  availability: 'planned',
-  parameters: { type: 'object', properties: {} },
-  execute: async () => ({ success: false, error: 'Spreadsheet editing tools are planned for future release.' }),
-};
-
 export const exportSlideDeckPlannedTool: ToolCatalogEntry = {
   id: 'export_slide_deck',
   name: 'export_slide_deck',
@@ -2964,10 +3215,23 @@ export const fillPdfFormPlannedTool: ToolCatalogEntry = {
 import { DOCUMENT_WORKSPACE_TOOLS, insertCodeBlockTool } from './documentWorkspaceTools';
 export * from './documentWorkspaceTools';
 import { readPdfPageTool, searchPdfContentTool } from './pdfTools';
-import { readSheetCellsTool } from './spreadsheetTools';
+import {
+  readSheetCellsTool,
+  listSheetsTool,
+  readSheetRangeTool,
+  calculateStatisticsTool,
+} from './spreadsheetTools';
 import { SPREADSHEET_WORKSPACE_TOOLS } from './spreadsheetWorkspaceTools';
 import { readPresentationSlideTool } from './presentationTools';
 import { PRESENTATION_WORKSPACE_TOOLS } from './presentationWorkspaceTools';
+import { documentEditorTools } from './documentEditorTools';
+import {
+  listDocumentsTool,
+  searchDocumentsTool,
+  extractDocumentTablesTool,
+  inspectDocumentMetadataTool,
+} from './documentTools';
+import { multiSourceResearchTool, factExtractionTool } from './researchTools';
 
 export const readSheetCellsCatalogTool: ToolCatalogEntry = {
   id: 'read_sheet_cells',
@@ -3080,15 +3344,201 @@ const INITIAL_CATALOG_TOOLS: ToolCatalogEntry[] = [
   fillPdfFormPlannedTool,
 ];
 
-// Combine initial core tools, document workspace tools, spreadsheet tools, and presentation tools without duplicate IDs
+// Adapt standalone universal web, image generation, chart, and calculator tools into TOOL_CATALOG
+const UNIVERSAL_MEDIA_RESEARCH_CATALOG_TOOLS: ToolCatalogEntry[] = [
+  ...webTools.map((wt) => ({
+    id: wt.name,
+    name: wt.name,
+    label: wt.label,
+    description: wt.description,
+    category: 'source_discovery' as ToolCategory,
+    workspace: ['universal', 'chat', 'doc', 'sheet', 'slide', 'pdf'] as WorkspaceType[],
+    risk: 'read_only' as ToolRisk,
+    availability: 'implemented' as ToolAvailability,
+    aliases:
+      wt.name === 'web_search'
+        ? ['search internet', 'google search', 'browse web', 'live search', 'online research']
+        : wt.name === 'search_web_images'
+          ? ['find web images', 'search internet images', 'find photos online', 'image search']
+          : ['open url', 'fetch webpage', 'read website', 'scrape url', 'webpage images'],
+    keywords: ['web', 'internet', 'search', 'online', 'url', 'website', 'images', 'research'],
+    parameters: wt.parameters as ToolCatalogEntry['parameters'],
+    execute: wt.execute,
+  })),
+  ...imageGenTools.map((igt) => ({
+    id: igt.name,
+    name: igt.name,
+    label: igt.label,
+    description: igt.description,
+    category: 'media_management' as ToolCategory,
+    workspace: ['universal', 'chat', 'doc', 'sheet', 'slide', 'pdf'] as WorkspaceType[],
+    risk: 'read_only' as ToolRisk,
+    availability: 'implemented' as ToolAvailability,
+    aliases: ['create image', 'draw picture', 'generate illustration', 'make artwork', 'ai image'],
+    keywords: ['image', 'picture', 'illustration', 'artwork', 'photo', 'diagram', 'generate', 'flux', 'imagen'],
+    parameters: igt.parameters as ToolCatalogEntry['parameters'],
+    execute: igt.execute,
+  })),
+  ...chartTools.map((ct) => ({
+    id: ct.name,
+    name: ct.name,
+    label: ct.label,
+    description: ct.description,
+    category: 'content_creation' as ToolCategory,
+    workspace: ['universal', 'chat', 'doc', 'sheet', 'slide'] as WorkspaceType[],
+    risk: 'read_only' as ToolRisk,
+    availability: 'implemented' as ToolAvailability,
+    aliases: ['create chart', 'plot graph', 'visualize data', 'bar chart', 'line chart', 'pie chart'],
+    keywords: ['chart', 'graph', 'plot', 'bar', 'line', 'pie', 'scatter', 'data', 'visualization'],
+    parameters: ct.parameters as ToolCatalogEntry['parameters'],
+    execute: ct.execute,
+  })),
+  {
+    id: calculateTool.name,
+    name: calculateTool.name,
+    label: calculateTool.label,
+    description: calculateTool.description,
+    category: 'verification' as ToolCategory,
+    workspace: ['universal', 'chat', 'doc', 'sheet', 'slide', 'pdf'] as WorkspaceType[],
+    risk: 'read_only' as ToolRisk,
+    availability: 'implemented' as ToolAvailability,
+    aliases: ['math', 'evaluate expression', 'calculator'],
+    keywords: ['calculate', 'math', 'formula', 'compute'],
+    parameters: calculateTool.parameters as ToolCatalogEntry['parameters'],
+    execute: calculateTool.execute,
+  },
+];
+
+function adaptToolToCatalogEntry(
+  tool: {
+    name: string;
+    label: string;
+    description: string;
+    parameters: ToolCatalogEntry['parameters'];
+    execute: ToolCatalogEntry['execute'];
+  },
+  category: ToolCategory,
+  workspace: WorkspaceType[],
+  risk: ToolRisk = 'read_only',
+  keywords: string[] = []
+): ToolCatalogEntry {
+  return {
+    id: tool.name,
+    name: tool.name,
+    label: tool.label,
+    description: tool.description,
+    category,
+    workspace,
+    risk,
+    availability: 'implemented',
+    keywords,
+    parameters: tool.parameters,
+    execute: tool.execute,
+  };
+}
+
+const READ_ONLY_DOC_EDITOR_TOOLS = new Set([
+  'read_active_document_structure',
+  'inspect_active_document_metadata',
+  'read_active_document_selection',
+  'search_document_text',
+  'search_document_content',
+  'locate_document_section',
+  'navigate_to_document_heading',
+  'inspect_document_save_status',
+  'read_active_document',
+]);
+
+const AUXILIARY_CATALOG_TOOLS: ToolCatalogEntry[] = [
+  ...documentEditorTools.map((t) =>
+    adaptToolToCatalogEntry(
+      t,
+      READ_ONLY_DOC_EDITOR_TOOLS.has(t.name) ? 'document_inspection' : 'content_editing',
+      ['doc'],
+      READ_ONLY_DOC_EDITOR_TOOLS.has(t.name)
+        ? 'read_only'
+        : t.name.includes('delete')
+        ? 'destructive'
+        : 'modifying',
+      t.name.split('_')
+    )
+  ),
+  adaptToolToCatalogEntry(
+    listDocumentsTool,
+    'document_inspection',
+    ['universal', 'chat', 'doc', 'sheet', 'slide'],
+    'read_only',
+    ['documents', 'list', 'workspace']
+  ),
+  adaptToolToCatalogEntry(
+    searchDocumentsTool,
+    'content_search',
+    ['universal', 'chat', 'doc', 'sheet', 'slide'],
+    'read_only',
+    ['search', 'documents', 'find']
+  ),
+  adaptToolToCatalogEntry(
+    extractDocumentTablesTool,
+    'table_management',
+    ['universal', 'chat', 'doc', 'sheet'],
+    'read_only',
+    ['extract', 'tables', 'document']
+  ),
+  adaptToolToCatalogEntry(
+    inspectDocumentMetadataTool,
+    'document_inspection',
+    ['universal', 'chat', 'doc'],
+    'read_only',
+    ['metadata', 'document']
+  ),
+  adaptToolToCatalogEntry(
+    listSheetsTool,
+    'spreadsheet',
+    ['universal', 'chat', 'doc', 'sheet'],
+    'read_only',
+    ['sheets', 'tabs', 'excel', 'xlsx', 'list']
+  ),
+  adaptToolToCatalogEntry(
+    readSheetRangeTool,
+    'spreadsheet',
+    ['universal', 'chat', 'doc', 'sheet'],
+    'read_only',
+    ['sheet', 'range', 'cells', 'excel', 'xlsx']
+  ),
+  adaptToolToCatalogEntry(
+    calculateStatisticsTool,
+    'spreadsheet',
+    ['universal', 'chat', 'doc', 'sheet', 'slide'],
+    'read_only',
+    ['statistics', 'mean', 'median', 'stdev', 'sum', 'math']
+  ),
+  adaptToolToCatalogEntry(
+    multiSourceResearchTool,
+    'source_discovery',
+    ['universal', 'chat', 'doc', 'sheet', 'slide'],
+    'read_only',
+    ['research', 'sources', 'cross-reference']
+  ),
+  adaptToolToCatalogEntry(
+    factExtractionTool,
+    'source_reading',
+    ['universal', 'chat', 'doc', 'sheet', 'slide'],
+    'read_only',
+    ['facts', 'numbers', 'dates', 'extract']
+  ),
+];
+
+// Combine initial core tools, document workspace tools, spreadsheet tools, presentation tools, and auxiliary tools without duplicate IDs
 const seenToolIds = new Set<string>();
 export const TOOL_CATALOG: ToolCatalogEntry[] = [];
 for (const entry of [
   ...INITIAL_CATALOG_TOOLS,
+  ...UNIVERSAL_MEDIA_RESEARCH_CATALOG_TOOLS,
   ...DOCUMENT_WORKSPACE_TOOLS,
   ...SPREADSHEET_WORKSPACE_TOOLS,
   ...PRESENTATION_WORKSPACE_TOOLS,
   ...INTEGRATION_CATALOG_TOOLS,
+  ...AUXILIARY_CATALOG_TOOLS,
 ]) {
   if (!seenToolIds.has(entry.id)) {
     seenToolIds.add(entry.id);

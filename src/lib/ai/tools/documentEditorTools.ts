@@ -8,6 +8,8 @@ import { ToolDefinition, ToolExecutionContext, ToolResult } from './types';
 import { ActiveDocumentHeading } from '@/lib/types';
 import { editorRegistry } from '@/lib/editor/editorRegistry';
 import { searchProseMirrorDoc, findSectionByHeading } from '@/lib/editor/documentSearch';
+import { fetchAndVerifyRemoteImageAsDataUrl, resolveGeneratedImageAsset } from './imageGenTools';
+import { saveBinaryAsset } from '@/lib/core/workspaceCore';
 
 // Helper to strip HTML tags for plain text search
 function stripHtml(html: string): string {
@@ -1518,7 +1520,38 @@ export const insertDocumentImageTool: ToolDefinition = {
     const val = validateActiveDocumentForEdit(context);
     if (!val.ok) return { success: false, error: val.error, activitySummary: val.summary };
 
-    const url = String(args.url || '');
+    const rawUrl = String(args.url ?? args.src ?? args.imageUrl ?? '').trim();
+    let url = resolveGeneratedImageAsset(rawUrl);
+    if (!url || /^docium-embedded:\/\//i.test(url) || /^generated:/i.test(url)) {
+      return {
+        success: false,
+        error: `Image reference "${rawUrl}" could not be resolved. Pass a valid image URL, data URI, or call search_web_images / generate_image first.`,
+        activitySummary: 'Skipped invalid image URL',
+      };
+    }
+
+    if (/^https?:\/\//i.test(url) || /^\/api\/assets\//i.test(url)) {
+      const verified = await fetchAndVerifyRemoteImageAsDataUrl(url, context.abortSignal);
+      if (!verified.ok) {
+        return {
+          success: false,
+          error: `Image URL "${rawUrl}" failed validation or is unreachable (${verified.error}). Choose another verified image or use generate_image.`,
+          activitySummary: 'Skipped blocked or unreachable image URL',
+        };
+      }
+      if (/^\/api\/assets\/[a-zA-Z0-9_-]+$/i.test(url)) {
+        // Keep lightweight local workspace asset path as-is
+      } else if (verified.bytes) {
+        try {
+          url = saveBinaryAsset(verified.bytes, verified.mimeType).url;
+        } catch {
+          url = verified.dataUrl;
+        }
+      } else {
+        url = verified.dataUrl;
+      }
+    }
+
     const alt = args.alt ? String(args.alt) : undefined;
     const title = args.title ? String(args.title) : undefined;
     const actionId = generateActionId('act-img');
@@ -1526,7 +1559,7 @@ export const insertDocumentImageTool: ToolDefinition = {
       actionId,
       action: 'insert_document_image' as const,
       payload: { actionId, documentId: context.activeDocument?.id || context.workspaceId, url, alt, title },
-      summary: `Inserted image: ${title || alt || url.slice(0, 30)}`,
+      summary: `Inserted image: ${title || alt || rawUrl.slice(0, 30)}`,
     };
     if (context.onEditorAction) await context.onEditorAction(actionEvent);
     return { success: true, data: { url, alt, title, actionId }, editorAction: actionEvent, activitySummary: actionEvent.summary };

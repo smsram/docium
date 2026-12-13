@@ -791,12 +791,22 @@ export async function buildVectorPdf(
             const spans = collectSpansFromNodes(childBlock.content, { sizePt: 11, color: [23, 28, 25] });
             const lines = wrapSpansToLines(pdf, spans.length ? spans : [{ text: '', font: 'helvetica', style: 'normal', sizePt: 11, color: [23, 28, 25] }], widthMm);
             if (!markerDrawn && lines.length > 0) {
-              const firstLineH = Math.max(4.5, lines[0].maxSizePt * PT_TO_MM * 1.35);
+              const firstLineH = Math.max(4.4, lines[0].maxSizePt * PT_TO_MM * 1.32);
               ensureSpace(firstLineH);
-              pdf.setFont('helvetica', 'bold');
-              pdf.setFontSize(10.5);
+              const firstBaselineMm = cursorY + lines[0].maxSizePt * PT_TO_MM * 0.85;
+              pdf.setFillColor(36, 92, 69);
+              pdf.setDrawColor(36, 92, 69);
               pdf.setTextColor(36, 92, 69);
-              pdf.text(marker, baseX + listDepth * 5.5, cursorY + firstLineH * 0.65);
+              if (node.type === 'bulletList') {
+                const bx = baseX + listDepth * 5.5 + 1.6;
+                const by = firstBaselineMm - Math.min(lines[0].maxSizePt, 11) * PT_TO_MM * 0.3;
+                pdf.setLineWidth(0.22);
+                pdf.circle(bx, by, 0.72, listDepth % 2 === 0 ? 'F' : 'S');
+              } else {
+                pdf.setFont('helvetica', 'bold');
+                pdf.setFontSize(10.5);
+                pdf.text(marker, baseX + listDepth * 5.5, firstBaselineMm);
+              }
               markerDrawn = true;
             }
             renderLines(lines, {
@@ -1682,8 +1692,11 @@ async function imgElementToPngDataUrl(imgEl: HTMLImageElement): Promise<string |
         }
       }
     }
-    const resp = await fetch(src);
-    if (!resp.ok) return null;
+    let resp = await fetch(src).catch(() => null);
+    if ((!resp || !resp.ok) && /^https?:\/\//i.test(src)) {
+      resp = await fetch(`/api/assets/proxy?url=${encodeURIComponent(src)}`).catch(() => null);
+    }
+    if (!resp || !resp.ok) return null;
     const blob = await resp.blob();
     const objUrl = URL.createObjectURL(blob);
     try {
@@ -2011,18 +2024,20 @@ async function renderDomWorkspaceToPdf(
       }
     }
 
-    // 2. Snapshot List Markers (<ul>/<ol>)
+    // 2. Snapshot List Markers (<ul>/<ol>) aligned to the actual first text line rather than padded <p> top
     interface MarkerSnapshot {
       rect: DOMRect;
       kind: 'ol' | 'ul';
       label: string;
       depth: number;
       fontSizePx: number;
+      ascentPx: number;
       color: RgbaColor;
       rawFont: string;
     }
     const markerSnapshots: MarkerSnapshot[] = [];
     const listItems = Array.from(contentEl.querySelectorAll('li'));
+    const markerRange = document.createRange();
     for (const li of listItems) {
       if (isSkippedEl(li) || li.getAttribute('data-type') === 'taskItem') continue;
       const parentList = li.parentElement;
@@ -2030,10 +2045,30 @@ async function renderDomWorkspaceToPdf(
       const tag = parentList.tagName.toUpperCase();
       if (tag !== 'OL' && tag !== 'UL') continue;
 
-      // Measure first text/paragraph rect inside li
       const firstPara = li.querySelector('p') || li;
-      const r = firstPara.getBoundingClientRect();
-      if (r.width < 0.2 || r.height < 0.2) continue;
+      let r = firstPara.getBoundingClientRect();
+      let measureEl: Element = firstPara;
+
+      // Locate first visible character rect so bullet/number tracks the exact optical text baseline
+      const liWalker = document.createTreeWalker(firstPara, NodeFilter.SHOW_TEXT);
+      let firstTxt: Node | null;
+      while ((firstTxt = liWalker.nextNode())) {
+        const tNode = firstTxt as Text;
+        if (tNode.parentElement && isSkippedEl(tNode.parentElement)) continue;
+        const rawData = tNode.data || '';
+        const nonWsIdx = rawData.search(/[^\s\u200B]/);
+        if (nonWsIdx !== -1) {
+          markerRange.setStart(tNode, nonWsIdx);
+          markerRange.setEnd(tNode, Math.min(rawData.length, nonWsIdx + 1));
+          const charRects = Array.from(markerRange.getClientRects()).filter((cr) => cr.height > 0.5);
+          if (charRects.length > 0) {
+            r = charRects[0];
+            measureEl = tNode.parentElement || firstPara;
+            break;
+          }
+        }
+      }
+      if (r.width < 0.1 && r.height < 0.2) continue;
 
       let depth = 0;
       let ancestor = parentList.parentElement;
@@ -2042,7 +2077,10 @@ async function renderDomWorkspaceToPdf(
         ancestor = ancestor.parentElement;
       }
 
-      const cs = window.getComputedStyle(firstPara);
+      const cs = window.getComputedStyle(measureEl);
+      const fontSizePx = parseFloat(cs.fontSize || '14.67') || 14.67;
+      const fontCss = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}, "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
+      const ascentPx = getAscentPx(fontCss, fontSizePx);
       const siblings = Array.from(parentList.children).filter((c) => c.tagName === 'LI');
       const startAttr = tag === 'OL' ? parseInt(parentList.getAttribute('start') || '1', 10) || 1 : 1;
       const idx = siblings.indexOf(li);
@@ -2053,7 +2091,8 @@ async function renderDomWorkspaceToPdf(
         kind: tag === 'OL' ? 'ol' : 'ul',
         label,
         depth,
-        fontSizePx: parseFloat(cs.fontSize || '14.67') || 14.67,
+        fontSizePx,
+        ascentPx,
         color: parseCssColorRgba(cs.color) || { r: 23, g: 28, b: 25, a: 1 },
         rawFont: cs.fontFamily || 'Calibri',
       });
@@ -2119,10 +2158,16 @@ async function renderDomWorkspaceToPdf(
         const segments = splitTextByWinAnsi(lineStr);
 
         for (const seg of segments) {
-          const cleanSeg = seg.text.replace(/\u200B/g, '');
+          const rawSub = textNode.data.slice(line.start + seg.start, line.start + seg.end);
+          const leadTrim = rawSub.length - rawSub.replace(/^[\s\u200B]+/, '').length;
+          const trailTrim = rawSub.length - rawSub.replace(/[\s\u200B]+$/, '').length;
+          const trimmedStart = line.start + seg.start + leadTrim;
+          const trimmedEnd = line.start + seg.end - trailTrim;
+          if (trimmedStart >= trimmedEnd) continue;
+          const cleanSeg = textNode.data.slice(trimmedStart, trimmedEnd).replace(/\u200B/g, '');
           if (!cleanSeg.trim()) continue;
-          range.setStart(textNode, line.start + seg.start);
-          range.setEnd(textNode, line.start + seg.end);
+          range.setStart(textNode, trimmedStart);
+          range.setEnd(textNode, trimmedEnd);
           const segRect = range.getBoundingClientRect();
           if (segRect.width < 0.05 || segRect.height < 0.5) continue;
 
@@ -2319,8 +2364,9 @@ async function renderDomWorkspaceToPdf(
       for (const mk of markerSnapshots) {
         if (!inBand(mk.rect)) continue;
         const fPt = mk.fontSizePx * (72 / 96);
-        const yMidMm = toPdfY(mk.rect.top) + Math.min(mk.rect.height * pxToMmY * 0.48, fPt * PT_TO_MM * 0.45);
-        const yBaseMm = toPdfY(mk.rect.top) + Math.min(mk.rect.height * pxToMmY * 0.8, fPt * PT_TO_MM * 0.8);
+        const hMm = mk.rect.height * pxToMmY;
+        const yBaseMm = toPdfY(mk.rect.top) + Math.min(hMm * 0.84, mk.ascentPx * pxToMmY);
+        const yMidMm = yBaseMm - fPt * PT_TO_MM * 0.3;
         const xRightMm = toPdfX(mk.rect.left) - 1.8;
 
         if (mk.kind === 'ol') {
@@ -2359,15 +2405,24 @@ async function renderDomWorkspaceToPdf(
           pdf.setTextColor(run.color.r, run.color.g, run.color.b);
 
           const useSyntheticBold = Boolean(resolvedRunFont.needsSyntheticBold);
+          let appliedCharSpace = false;
           if (useSyntheticBold) {
             pdf.setDrawColor(run.color.r, run.color.g, run.color.b);
             pdf.setLineWidth(Math.max(0.11, run.fontSizePt * PT_TO_MM * 0.032));
             (pdf as any).internal?.write?.('2 Tr');
+          }
+          if (run.text.length > 1) {
             try {
-              const pdfW = pdf.getTextWidth(run.text);
-              if (run.text.length > 1 && wMm > pdfW + 0.15) {
-                const charDelta = Math.min(run.fontSizePt * PT_TO_MM * 0.08, (wMm - pdfW) / run.text.length);
+              const pdfW = pdf.getTextWidth(run.text) + (useSyntheticBold ? Math.max(0.06, run.fontSizePt * PT_TO_MM * 0.025) : 0);
+              if (pdfW > wMm + 0.08) {
+                const maxShrink = run.fontSizePt * PT_TO_MM * 0.055;
+                const charDelta = Math.max(-maxShrink, (wMm - pdfW) / (run.text.length - 1));
                 pdf.setCharSpace(charDelta);
+                appliedCharSpace = true;
+              } else if (useSyntheticBold && wMm > pdfW + 0.15) {
+                const charDelta = Math.min(run.fontSizePt * PT_TO_MM * 0.08, (wMm - pdfW) / (run.text.length - 1));
+                pdf.setCharSpace(charDelta);
+                appliedCharSpace = true;
               }
             } catch {
               // ignore charSpace calculation fallback
@@ -2381,12 +2436,14 @@ async function renderDomWorkspaceToPdf(
             pdf.text(run.text, xMm, baselineMm);
           }
 
-          if (useSyntheticBold) {
+          if (appliedCharSpace) {
             try {
               pdf.setCharSpace(0);
             } catch {
               // ignore
             }
+          }
+          if (useSyntheticBold) {
             (pdf as any).internal?.write?.('0 Tr');
           }
 

@@ -1,10 +1,31 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { connection, NextRequest, NextResponse } from 'next/server';
 import { getCurrentRevision } from '@/lib/core/sqliteDb';
 import { getStorageRootDir } from '@/lib/core/storagePaths';
 
 const INSTANCE_KEY = '__dociumServerInstanceId__';
 const STARTED_AT_KEY = '__dociumServerStartedAt__';
+let cachedAppVersion: string | null = null;
+
+function getAppVersion(): string {
+  if (cachedAppVersion) return cachedAppVersion;
+  try {
+    const pkgPath = path.join(process.cwd(), 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        cachedAppVersion = parsed.version.trim();
+        return cachedAppVersion;
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  cachedAppVersion = '0.1.0';
+  return cachedAppVersion;
+}
 
 function getInstanceIdentity(): { instanceId: string; startedAt: string } {
   const g = globalThis as unknown as Record<string, string | undefined>;
@@ -29,6 +50,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       app: 'docium',
+      version: getAppVersion(),
       instanceId,
       pid: process.pid,
       port: Number(process.env.DOCIUM_ACTIVE_PORT || process.env.PORT || 3000),

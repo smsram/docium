@@ -37,6 +37,16 @@ import {
 import { INITIAL_PROVIDER_CONFIGS, getChatVisionModels } from './ai/providers';
 import { normalizeWorkspaceItem, normalizeWorkspaceItems } from './itemNormalization';
 import { RICH_TEMPLATES } from './templatesCatalog';
+
+const DEFAULT_GENERAL_SETTINGS = {
+  defaultFormat: 'doc' as const,
+  defaultPageSize: 'A4' as const,
+  defaultOrientation: 'portrait' as const,
+  spellCheckByDefault: true,
+  currency: 'USD' as const,
+  autoUpdateEnabled: true,
+  autoApplyUpdates: true,
+};
 import {
   SAMPLE_DOCUMENTS,
   SAMPLE_SHEETS,
@@ -175,6 +185,8 @@ interface WorkspaceState {
     defaultOrientation: 'portrait' | 'landscape';
     spellCheckByDefault: boolean;
     currency: 'USD' | 'EUR' | 'GBP' | 'INR' | 'JPY';
+    autoUpdateEnabled: boolean;
+    autoApplyUpdates: boolean;
   };
   integrations: Record<
     string,
@@ -410,9 +422,6 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           ],
           sources: [],
           selectedTools: {
-            internetSearch: false,
-            imageSearch: false,
-            imageGeneration: false,
             diagramsAndGraphs: true,
             documentOperations: false,
           },
@@ -491,13 +500,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         compactMode: false,
         autoSaveInterval: 2,
       },
-      generalSettings: {
-        defaultFormat: 'doc',
-        defaultPageSize: 'A4',
-        defaultOrientation: 'portrait',
-        spellCheckByDefault: true,
-        currency: 'USD',
-      },
+      generalSettings: { ...DEFAULT_GENERAL_SETTINGS },
       integrations: {},
 
       // Initial Composer Draft
@@ -1495,14 +1498,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             messages: [],
             sources: [],
             selectedTools: {
-              internetSearch: Boolean(
-                state.providers?.brave?.apiKey ||
-                  state.providers?.tavily?.apiKey ||
-                  state.providers?.serper?.apiKey ||
-                  state.providers?.searxng?.baseUrl
-              ),
-              imageSearch: false,
-              imageGeneration: false,
+              ...(isSearchConfiguredInSettings(state.providers) ? { internetSearch: true } : {}),
+              ...(isImageGenConfiguredInSettings(state.providers, state.cloudflareConfig)
+                ? { imageGeneration: true }
+                : {}),
               diagramsAndGraphs: true,
               documentOperations: false,
             },
@@ -1545,14 +1544,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             : [],
           sources: [],
           selectedTools: {
-            internetSearch: Boolean(
-              state.providers?.brave?.apiKey ||
-              state.providers?.tavily?.apiKey ||
-              state.providers?.serper?.apiKey ||
-              state.providers?.searxng?.baseUrl
-            ),
-            imageSearch: false,
-            imageGeneration: false,
+            ...(isSearchConfiguredInSettings(state.providers) ? { internetSearch: true } : {}),
+            ...(isImageGenConfiguredInSettings(state.providers, state.cloudflareConfig)
+              ? { imageGeneration: true }
+              : {}),
             diagramsAndGraphs: true,
             documentOperations: true,
           },
@@ -1597,14 +1592,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             messages: [],
             sources: [],
             selectedTools: {
-              internetSearch: Boolean(
-                state.providers?.brave?.apiKey ||
-                  state.providers?.tavily?.apiKey ||
-                  state.providers?.serper?.apiKey ||
-                  state.providers?.searxng?.baseUrl
-              ),
-              imageSearch: false,
-              imageGeneration: false,
+              ...(isSearchConfiguredInSettings(state.providers) ? { internetSearch: true } : {}),
+              ...(isImageGenConfiguredInSettings(state.providers, state.cloudflareConfig)
+                ? { imageGeneration: true }
+                : {}),
               diagramsAndGraphs: true,
               documentOperations: false,
             },
@@ -1629,14 +1620,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           messages: state.itemConversations?.[documentId] || [],
           sources: [],
           selectedTools: {
-            internetSearch: Boolean(
-              state.providers?.brave?.apiKey ||
-              state.providers?.tavily?.apiKey ||
-              state.providers?.serper?.apiKey ||
-              state.providers?.searxng?.baseUrl
-            ),
-            imageSearch: false,
-            imageGeneration: false,
+            ...(isSearchConfiguredInSettings(state.providers) ? { internetSearch: true } : {}),
+            ...(isImageGenConfiguredInSettings(state.providers, state.cloudflareConfig)
+              ? { imageGeneration: true }
+              : {}),
             diagramsAndGraphs: true,
             documentOperations: true,
           },
@@ -1685,14 +1672,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             modelId: currentModelId,
           },
           selectedTools: lastConv ? { ...lastConv.selectedTools } : {
-            internetSearch: Boolean(
-              state.providers?.brave?.apiKey ||
-              state.providers?.tavily?.apiKey ||
-              state.providers?.serper?.apiKey ||
-              state.providers?.searxng?.baseUrl
-            ),
-            imageSearch: false,
-            imageGeneration: false,
+            ...(isSearchConfiguredInSettings(state.providers) ? { internetSearch: true } : {}),
+            ...(isImageGenConfiguredInSettings(state.providers, state.cloudflareConfig)
+              ? { imageGeneration: true }
+              : {}),
             diagramsAndGraphs: true,
             documentOperations: true,
           },
@@ -1737,14 +1720,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           messages: [],
           sources: [],
           selectedTools: {
-            internetSearch: Boolean(
-              state.providers?.brave?.apiKey ||
-                state.providers?.tavily?.apiKey ||
-                state.providers?.serper?.apiKey ||
-                state.providers?.searxng?.baseUrl
-            ),
-            imageSearch: false,
-            imageGeneration: false,
+            ...(isSearchConfiguredInSettings(state.providers) ? { internetSearch: true } : {}),
+            ...(isImageGenConfiguredInSettings(state.providers, state.cloudflareConfig)
+              ? { imageGeneration: true }
+              : {}),
             diagramsAndGraphs: true,
             documentOperations: false,
           },
@@ -2484,23 +2463,23 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           messages: initialAiMessages,
           sources: [],
           selectedTools: {
-            internetSearch:
-              isSearchConfiguredInSettings(get().providers) &&
-              (get().composerDraft?.enabledTools?.internetSearch ?? true),
-            imageSearch:
-              isSearchConfiguredInSettings(get().providers) &&
-              Boolean(get().composerDraft?.enabledTools?.imageSearch),
-            imageGeneration:
-              isImageGenConfiguredInSettings(get().providers, get().cloudflareConfig) &&
-              Boolean(get().composerDraft?.enabledTools?.imageGeneration),
+            ...(isSearchConfiguredInSettings(get().providers)
+              ? {
+                  internetSearch: get().composerDraft?.enabledTools?.internetSearch ?? true,
+                  imageSearch: get().composerDraft?.enabledTools?.imageSearch ?? true,
+                }
+              : {}),
+            ...(isImageGenConfiguredInSettings(get().providers, get().cloudflareConfig)
+              ? { imageGeneration: get().composerDraft?.enabledTools?.imageGeneration ?? true }
+              : {}),
             diagramsAndGraphs: get().composerDraft?.enabledTools?.diagramsAndGraphs ?? true,
             documentOperations: true,
-            github:
-              Boolean(get().integrations?.github?.connected) &&
-              (get().composerDraft?.enabledTools?.github ?? true),
-            gdrive:
-              Boolean(get().integrations?.gdrive?.connected) &&
-              (get().composerDraft?.enabledTools?.gdrive ?? true),
+            ...(get().integrations?.github?.connected
+              ? { github: get().composerDraft?.enabledTools?.github ?? true }
+              : {}),
+            ...(get().integrations?.gdrive?.connected
+              ? { gdrive: get().composerDraft?.enabledTools?.gdrive ?? true }
+              : {}),
           },
         };
 
@@ -2560,13 +2539,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
       updateGeneralSettings: (settings) => {
         set((state) => {
           const nextGeneral = {
-            ...(state.generalSettings || {
-              defaultFormat: 'doc',
-              defaultPageSize: 'A4',
-              defaultOrientation: 'portrait',
-              spellCheckByDefault: true,
-              currency: 'USD',
-            }),
+            ...DEFAULT_GENERAL_SETTINGS,
+            ...(state.generalSettings || {}),
             ...settings,
           };
           const shouldSyncDraftFormat =
@@ -2688,6 +2662,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         if (state.composerDraft && state.composerDraft.format === 'auto') {
           state.composerDraft.format = 'doc';
         }
+        state.generalSettings = {
+          ...DEFAULT_GENERAL_SETTINGS,
+          ...(state.generalSettings || {}),
+        };
 
         // 1. Normalize all persisted workspace item records at data boundary
         if (Array.isArray(state.documents)) {

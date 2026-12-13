@@ -18,6 +18,7 @@ import {
   Check,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { SoftwareUpdateCard } from '@/components/settings/SoftwareUpdateCard';
 
 export default function GeneralSettingsPage() {
   const {
@@ -306,6 +307,9 @@ export default function GeneralSettingsPage() {
           />
         </div>
       </div>
+
+      {/* Software Updates */}
+      <SoftwareUpdateCard onSaved={flashSaved} />
 
       {/* Backup & Local Storage Management */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">

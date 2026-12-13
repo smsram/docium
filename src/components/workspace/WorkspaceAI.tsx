@@ -365,37 +365,56 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
   const sessionToolsKey = `docium:session-tools:${workspaceId || 'global'}`;
 
   const readSessionTools = useCallback(() => {
+    let parsed: Record<string, unknown> | null = null;
     if (typeof window !== 'undefined') {
       try {
         const raw = window.sessionStorage.getItem(sessionToolsKey);
         if (raw) {
-          const parsed = JSON.parse(raw);
-          return {
-            internetSearch: isSearchConfigured && Boolean(parsed.internetSearch),
-            imageGeneration: isImageGenConfigured && Boolean(parsed.imageGeneration),
-            chartsAndData: parsed.chartsAndData !== undefined ? Boolean(parsed.chartsAndData) : true,
-            github:
-              isGithubConnected &&
-              (parsed.github !== undefined
-                ? Boolean(parsed.github)
-                : activeConversation?.selectedTools?.github ?? true),
-            gdrive:
-              isGdriveConnected &&
-              (parsed.gdrive !== undefined
-                ? Boolean(parsed.gdrive)
-                : activeConversation?.selectedTools?.gdrive ?? true),
-          };
+          parsed = JSON.parse(raw) as Record<string, unknown>;
         }
       } catch {
         // Ignore storage read errors
       }
     }
+
+    const convSel = activeConversation?.selectedTools;
+    const prefSearch =
+      typeof convSel?.internetSearch === 'boolean'
+        ? convSel.internetSearch
+        : typeof parsed?.internetSearch === 'boolean'
+          ? parsed.internetSearch
+          : true;
+    const prefImage =
+      typeof convSel?.imageGeneration === 'boolean'
+        ? convSel.imageGeneration
+        : typeof parsed?.imageGeneration === 'boolean'
+          ? parsed.imageGeneration
+          : true;
+    const prefCharts =
+      typeof convSel?.chartsAndData === 'boolean'
+        ? convSel.chartsAndData
+        : typeof parsed?.chartsAndData === 'boolean'
+          ? parsed.chartsAndData
+          : true;
+    const prefGithub =
+      typeof convSel?.github === 'boolean'
+        ? convSel.github
+        : typeof parsed?.github === 'boolean'
+          ? parsed.github
+          : true;
+    const prefGdrive =
+      typeof convSel?.gdrive === 'boolean'
+        ? convSel.gdrive
+        : typeof parsed?.gdrive === 'boolean'
+          ? parsed.gdrive
+          : true;
+
     return {
-      internetSearch: isSearchConfigured && (activeConversation?.selectedTools?.internetSearch ?? true),
-      imageGeneration: isImageGenConfigured && (activeConversation?.selectedTools?.imageGeneration ?? false),
-      chartsAndData: activeConversation?.selectedTools?.chartsAndData ?? true,
-      github: isGithubConnected && (activeConversation?.selectedTools?.github ?? true),
-      gdrive: isGdriveConnected && (activeConversation?.selectedTools?.gdrive ?? true),
+      internetSearch: isSearchConfigured && prefSearch,
+      imageGeneration: isImageGenConfigured && prefImage,
+      chartsAndData: prefCharts,
+      github: isGithubConnected && prefGithub,
+      gdrive: isGdriveConnected && prefGdrive,
     };
   }, [
     sessionToolsKey,
@@ -406,8 +425,12 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     isGdriveConnected,
   ]);
 
-  // Enabled tools state (persisted in sessionStorage and conversation store across page refreshes)
+  // Enabled tools state (re-synced automatically after SQLite backend hydration and settings updates)
   const [enabledTools, setEnabledTools] = useState(readSessionTools);
+
+  useEffect(() => {
+    setEnabledTools(readSessionTools());
+  }, [readSessionTools]);
 
   const effectiveEnabledTools = {
     internetSearch: isSearchConfigured && enabledTools.internetSearch,
@@ -437,7 +460,10 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
     setEnabledTools(next);
     if (typeof window !== 'undefined') {
       try {
-        window.sessionStorage.setItem(sessionToolsKey, JSON.stringify(next));
+        const raw = window.sessionStorage.getItem(sessionToolsKey);
+        const existing = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        // Only record explicit user toggles so other un-toggled tools keep their auto-enabled defaults
+        window.sessionStorage.setItem(sessionToolsKey, JSON.stringify({ ...existing, [toolKey]: val }));
       } catch {
         // Ignore storage write errors
       }
@@ -1253,7 +1279,7 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       : undefined;
     const searchFallbacks =
       effectiveEnabledTools.internetSearch && baseSearchConfig
-        ? (['brave', 'tavily', 'serper', 'searxng'] as const)
+        ? (['brave', 'tavily', 'serper', 'serpapi', 'exa', 'jina', 'searxng'] as const)
             .filter((pid) => pid !== baseSearchConfig.provider)
             .map((pid) => {
               const cfg = providers[pid];
@@ -1263,7 +1289,15 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
               if (pid === 'searxng' ? !base : !key) return null;
               return { provider: pid, apiKey: key, ...(base ? { baseUrl: base } : {}) };
             })
-            .filter((x): x is { provider: 'brave' | 'tavily' | 'serper' | 'searxng'; apiKey: string; baseUrl?: string } => Boolean(x))
+            .filter(
+              (
+                x
+              ): x is {
+                provider: 'brave' | 'tavily' | 'serper' | 'serpapi' | 'exa' | 'jina' | 'searxng';
+                apiKey: string;
+                baseUrl?: string;
+              } => Boolean(x)
+            )
         : [];
     const searchConfig = baseSearchConfig
       ? { ...baseSearchConfig, ...(searchFallbacks.length > 0 ? { fallbacks: searchFallbacks } : {}) }
@@ -1274,7 +1308,18 @@ export const WorkspaceAI = React.memo(function WorkspaceAI({
       : undefined;
     const imageGenFallbacks =
       effectiveEnabledTools.imageGeneration && baseImageGenConfig
-        ? (['cloudflare-flux', 'google-imagen', 'openai', 'stability', 'fal', 'replicate', 'together'] as const)
+        ? (
+            [
+              'cloudflare-flux',
+              'google-imagen',
+              'openai-images',
+              'bfl',
+              'stability',
+              'fal',
+              'replicate',
+              'together',
+            ] as const
+          )
             .filter((pid) => pid !== baseImageGenConfig.provider)
             .map((pid) => {
               const cfg = providers[pid];

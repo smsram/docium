@@ -615,6 +615,8 @@ export function SlideCardVisual({
         borderRadius: `${el.borderRadius ?? 14}px`,
         backdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
         WebkitBackdropFilter: el.backdropBlur ? `blur(${el.backdropBlur}px)` : undefined,
+        isolation: 'isolate',
+        transform: el.backdropBlur ? 'translateZ(0)' : undefined,
         boxShadow:
           el.shadow === 'none'
             ? 'none'
@@ -693,41 +695,97 @@ export function SlideCardVisual({
         const isBgImg = hasImg && card.imageLayout === 'background';
         const hasLeftAccent = accentPos === 'left' && !hasImg;
         const basePad = typeof el.padding === 'number' ? el.padding : null;
-        const padTop =
-          card.variant === 'pill'
-            ? 4
-            : basePad !== null
-            ? basePad
-            : isBgImg
-            ? 16
-            : hasImg
-            ? 13
-            : 16;
-        const padRight =
-          card.variant === 'pill'
+        const isPill = card.variant === 'pill';
+        const elW = typeof el.width === 'number' && el.width > 0 ? el.width : 30;
+        const elH = typeof el.height === 'number' && el.height > 0 ? el.height : 30;
+        const isNarrowW = !isPill && elW <= 14.5;
+        const isCompactH = !isPill && elH <= 19;
+        const isUltraCompactH = !isPill && elH <= 15.5;
+        const isCompactPill = isPill && elH <= 6.8;
+
+        const padTop = isPill
+          ? isCompactPill
+            ? 2
+            : 4
+          : isUltraCompactH
+          ? Math.min(basePad ?? 8, 7)
+          : isCompactH
+          ? Math.min(basePad ?? 11, 10)
+          : basePad !== null
+          ? basePad
+          : isBgImg
+          ? 16
+          : hasImg
+          ? 13
+          : 16;
+        const padRight = isPill
+          ? 14
+          : isNarrowW
+          ? basePad !== null
+            ? Math.min(basePad, 10)
+            : 10
+          : basePad !== null
+          ? Math.max(basePad, isCompactH ? 12 : 16)
+          : isBgImg
+          ? 20
+          : 18;
+        const padBottom = isPill
+          ? isCompactPill
+            ? 2
+            : 4
+          : isUltraCompactH
+          ? Math.min(basePad ?? 8, 7)
+          : isCompactH
+          ? Math.min(basePad ?? 11, 10)
+          : basePad !== null
+          ? basePad
+          : isBgImg
+          ? 18
+          : hasImg
+          ? 15
+          : 16;
+        const padLeft =
+          (isPill
             ? 14
+            : isNarrowW
+            ? basePad !== null
+              ? Math.min(basePad, 10)
+              : 10
             : basePad !== null
-            ? Math.max(basePad, 16)
+            ? Math.max(basePad, isCompactH ? 12 : 16)
             : isBgImg
             ? 20
-            : 18;
-        const padBottom =
-          card.variant === 'pill'
-            ? 4
-            : basePad !== null
-            ? basePad
-            : isBgImg
-            ? 18
-            : hasImg
-            ? 15
-            : 16;
-        const padLeft =
-          card.variant === 'pill'
-            ? 14
-            : (basePad !== null ? Math.max(basePad, 16) : isBgImg ? 20 : 18) + (hasLeftAccent ? 6 : 0);
+            : 18) + (hasLeftAccent ? 6 : 0);
+
+        const gapClass = isPill ? 'gap-0' : isCompactH ? 'gap-0.5' : 'gap-1.5';
+        const titleSize =
+          card.variant === 'kpi'
+            ? '13px'
+            : card.variant === 'quote'
+            ? '18px'
+            : isCompactPill
+            ? '11.5px'
+            : isPill
+            ? el.fontSize
+              ? `${el.fontSize}px`
+              : '14px'
+            : isUltraCompactH
+            ? '13px'
+            : isCompactH || isNarrowW
+            ? '13.5px'
+            : '15px';
+        const bodySize =
+          card.variant === 'kpi'
+            ? '11.5px'
+            : isUltraCompactH
+            ? '11px'
+            : isCompactH || isNarrowW
+            ? '11.5px'
+            : '12.5px';
 
         return (
           <div
+            data-morph-card-content="true"
             style={{
               boxSizing: 'border-box',
               paddingTop: `${padTop}px`,
@@ -737,14 +795,14 @@ export function SlideCardVisual({
             }}
             className={`relative z-10 flex-1 min-h-0 flex flex-col ${
               isBgImg ? 'justify-end' : 'justify-center'
-            } gap-1.5 ${alignClass}`}
+            } ${gapClass} ${alignClass}`}
           >
         {(card.eyebrow || (card.badge && card.variant !== 'kpi')) && (
-          <div className={`w-full flex items-center gap-2 ${align === 'center' ? 'justify-center' : 'justify-between'}`}>
+          <div className={`w-full min-w-0 flex items-center gap-1.5 ${align === 'center' ? 'justify-center' : 'justify-between'}`}>
             {card.eyebrow && (
               <span
                 style={{ color: accent }}
-                className="text-[10px] font-bold uppercase tracking-[0.12em] truncate"
+                className={`${isUltraCompactH ? 'text-[9.5px]' : 'text-[10px]'} font-bold uppercase tracking-[0.12em] leading-tight truncate`}
               >
                 {card.eyebrow}
               </span>
@@ -771,7 +829,7 @@ export function SlideCardVisual({
               fontFamily: resolveFontFamilyValue(el.fontFamily || theme.fontTitle),
               fontSize: `${el.fontSize || (card.variant === 'kpi' ? 34 : 26)}px`,
             }}
-            className="font-extrabold tracking-tight leading-none"
+            className="w-full min-w-0 font-extrabold tracking-tight leading-none"
           >
             {card.value}
           </div>
@@ -782,9 +840,11 @@ export function SlideCardVisual({
             style={{
               color: card.imageUrl && card.imageLayout === 'background' ? '#FFFFFF' : titleClr,
               fontFamily: resolveFontFamilyValue(el.fontFamily || theme.fontTitle),
-              fontSize: card.variant === 'kpi' ? '13px' : card.variant === 'quote' ? '18px' : '15px',
+              fontSize: titleSize,
             }}
-            className={`font-bold leading-snug ${card.variant === 'quote' ? 'italic font-semibold' : ''}`}
+            className={`w-full min-w-0 break-words font-bold ${
+              isUltraCompactH || isCompactH || isNarrowW ? 'leading-tight' : 'leading-snug'
+            } ${card.variant === 'quote' ? 'italic font-semibold' : ''}`}
           >
             {card.title}
           </div>
@@ -799,9 +859,11 @@ export function SlideCardVisual({
                   : card.variant === 'kpi'
                   ? mutedClr
                   : bodyClr,
-              fontSize: card.variant === 'kpi' ? '11.5px' : '12.5px',
+              fontSize: bodySize,
             }}
-            className="whitespace-pre-wrap leading-relaxed opacity-90 overflow-hidden"
+            className={`w-full min-w-0 break-words whitespace-pre-wrap ${
+              isUltraCompactH ? 'leading-tight' : isCompactH || isNarrowW ? 'leading-snug' : 'leading-relaxed'
+            } opacity-90 overflow-hidden`}
           >
             {card.body || el.content}
           </div>

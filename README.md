@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="#demo">Demo</a> •
   <a href="#desktop-app-windows-macos--linux">Desktop App</a> •
   <a href="#features--capabilities">Features</a> •
   <a href="#supported-ai-providers">AI Providers</a> •
@@ -24,6 +25,16 @@
 ## Overview
 
 **Docium** is a 100% open-source, Bring Your Own Key (BYOK) productivity suite that unifies paginated **Documents**, Excel-compatible **Spreadsheets**, motion-first **Presentations**, and an autonomous **AI Chat &amp; Agent** workspace — all backed by canonical local SQLite storage (`node:sqlite`), encrypted credential storage, read-only **GitHub** and **Google Drive** integrations, an external **MCP Server**, and a **CLI**.
+
+### <a id="demo"></a>60-Second Showcase
+
+<p align="center">
+  <video src="docs/media/docium-demo.mp4" controls width="100%"></video>
+</p>
+
+<p align="center">
+  <a href="docs/media/docium-demo.mp4"><strong>Watch the 60-second Docium launch walkthrough (MP4)</strong></a>
+</p>
 
 ---
 

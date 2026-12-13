@@ -90,5 +90,10 @@ begin
     end;
     Sleep(400);
   end;
+  if CurStep = ssPostInstall then
+  begin
+    { Mark Inno installation so live auto-updater selects the Inno silent installer path }
+    SaveStringToFile(ExpandConstant('{app}\.docium-installer-type'), 'windows-inno', False);
+  end;
 end;
 

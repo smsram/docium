@@ -360,8 +360,11 @@ async function resolveImageBytes(
       }
     }
 
-    const resp = await fetch(src);
-    if (!resp.ok) return null;
+    let resp = await fetch(src).catch(() => null);
+    if ((!resp || !resp.ok) && /^https?:\/\//i.test(src)) {
+      resp = await fetch(`/api/assets/proxy?url=${encodeURIComponent(src)}`).catch(() => null);
+    }
+    if (!resp || !resp.ok) return null;
     const contentType = (resp.headers.get('content-type') || 'image/png').toLowerCase();
     if (contentType.includes('svg') || contentType.includes('webp') || contentType.includes('avif')) {
       return await rasterizeImageViaDom(src, targetW, targetH);

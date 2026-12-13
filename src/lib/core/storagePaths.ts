@@ -81,6 +81,14 @@ export function getRuntimeMetaDir(): string {
   return path.join(xdgState, 'docium');
 }
 
+export function getUpdatesDir(): string {
+  return ensureDirExists(path.join(getRuntimeMetaDir(), 'updates'));
+}
+
+export function getUpdateStateFilePath(): string {
+  return path.join(getUpdatesDir(), 'update-state.json');
+}
+
 export function ensureDirExists(dirPath: string): string {
   if (!fs.existsSync(/*turbopackIgnore: true*/ dirPath)) {
     fs.mkdirSync(/*turbopackIgnore: true*/ dirPath, { recursive: true });

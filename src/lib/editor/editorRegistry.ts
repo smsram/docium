@@ -805,6 +805,12 @@ function applyPositionedContent(
   if (target.mode === 'error') {
     return { ok: false, error: target.error };
   }
+  const tryInsert = (chain: any) => {
+    const ok = chain.run();
+    if (!ok && target.mode !== 'replace') {
+      editor.chain().insertContentAt(editor.state.doc.content.size, safeContent).run();
+    }
+  };
   if (target.mode === 'replace') {
     editor
       .chain()
@@ -815,21 +821,21 @@ function applyPositionedContent(
     return { ok: true };
   }
   if (target.mode === 'insert') {
-    editor.chain().focus().insertContentAt(target.pos, safeContent).run();
+    tryInsert(editor.chain().focus().insertContentAt(target.pos, safeContent));
     return { ok: true };
   }
   if (target.mode === 'start') {
-    editor.chain().focus('start').insertContent(safeContent).run();
+    tryInsert(editor.chain().focus('start').insertContent(safeContent));
     return { ok: true };
   }
   if (target.mode === 'end' || (target.mode === 'cursor' && defaultFallbackPosition === 'end')) {
-    editor.chain().focus('end').insertContent(safeContent).run();
+    tryInsert(editor.chain().focus('end').insertContent(safeContent));
     return { ok: true };
   }
   if (!editor.state.selection.empty) {
-    editor.chain().focus().deleteSelection().insertContent(safeContent).run();
+    tryInsert(editor.chain().focus().deleteSelection().insertContent(safeContent));
   } else {
-    editor.chain().focus().insertContent(safeContent).run();
+    tryInsert(editor.chain().focus().insertContent(safeContent));
   }
   return { ok: true };
 }
@@ -1936,15 +1942,16 @@ export function executeEditorTransaction(
     }
 
     case 'insert_document_image': {
-      const url = String(payload.url || '');
-      const alt = payload.alt ? String(payload.alt) : undefined;
-      const title = payload.title ? String(payload.title) : undefined;
+      const url = String(payload.url || payload.src || payload.imageUrl || '').trim();
+      if (!url) {
+        return { success: false, error: 'Image URL is required.', documentId, action };
+      }
       const imageNode = {
         type: 'image',
         attrs: {
           src: url,
-          alt,
-          title,
+          ...(payload.alt ? { alt: String(payload.alt) } : {}),
+          ...(payload.title ? { title: String(payload.title) } : {}),
           ...(payload.width ? { width: Number(payload.width) } : {}),
           ...(payload.height ? { height: Number(payload.height) } : {}),
           ...(payload.alignment ? { alignment: String(payload.alignment) } : {}),
@@ -2570,33 +2577,73 @@ export function executeEditorTransaction(
 
     case 'replace_image': {
       const imgIdx = typeof payload.imageIndex === 'number' ? payload.imageIndex : -1;
-      const oldSrc = payload.oldSrc ? String(payload.oldSrc) : '';
-      const newSrc = String(payload.newSrc || '');
-      const alt = payload.alt !== undefined ? String(payload.alt) : undefined;
-      const title = payload.title !== undefined ? String(payload.title) : undefined;
-      let targetImgRange: { from: number; to: number; attrs: any } | null = null;
+      const decodeAttr = (s: string) =>
+        s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").trim();
+      const oldSrcRaw = payload.oldSrc ? decodeAttr(String(payload.oldSrc)) : '';
+      const oldSrcUnwrapped = oldSrcRaw.startsWith('/api/assets/proxy?url=')
+        ? (() => {
+            try {
+              return decodeURIComponent(oldSrcRaw.slice('/api/assets/proxy?url='.length));
+            } catch {
+              return oldSrcRaw;
+            }
+          })()
+        : oldSrcRaw;
+      const oldAltQuery = payload.oldAlt ? String(payload.oldAlt).trim().toLowerCase() : '';
+      const embOldMatch = oldSrcRaw.match(/^docium-embedded:\/\/image-(\d+)$/i);
+      const embTargetIdx = embOldMatch ? parseInt(embOldMatch[1], 10) : -1;
+
+      const incomingSrc = payload.newSrc ?? payload.url ?? payload.src ?? payload.imageUrl;
+      const hasNewSrc = incomingSrc !== undefined && String(incomingSrc).trim().length > 0;
+      const nextSrcRaw = hasNewSrc ? String(incomingSrc).trim() : '';
+
+      let targetImgNode: { pos: number; nodeSize: number; attrs: Record<string, any> } | null = null;
       let cImg = 0;
+      let embCounter = 0;
       editor.state.doc.descendants((node, pos) => {
-        if (targetImgRange) return;
+        if (targetImgNode) return;
         if (node.type?.name === 'image') {
-          if (imgIdx >= 0 && cImg === imgIdx) {
-            targetImgRange = { from: pos, to: pos + node.nodeSize, attrs: node.attrs };
-          } else if (oldSrc && node.attrs.src === oldSrc) {
-            targetImgRange = { from: pos, to: pos + node.nodeSize, attrs: node.attrs };
+          const nodeSrc = decodeAttr(String(node.attrs?.src || ''));
+          const isLargeDataUri = nodeSrc.startsWith('data:') && nodeSrc.length >= 256;
+          const matchesEmbedded = embTargetIdx >= 0 && isLargeDataUri && embCounter === embTargetIdx;
+          if (isLargeDataUri) embCounter++;
+
+          const matchesOldSrc =
+            Boolean(oldSrcRaw) &&
+            (nodeSrc === oldSrcRaw || nodeSrc === oldSrcUnwrapped);
+          const matchesOldAlt =
+            Boolean(oldAltQuery) &&
+            String(node.attrs?.alt || '').toLowerCase().includes(oldAltQuery);
+
+          if ((imgIdx >= 0 && cImg === imgIdx) || matchesOldSrc || matchesEmbedded || matchesOldAlt) {
+            targetImgNode = { pos, nodeSize: node.nodeSize, attrs: { ...(node.attrs || {}) } };
           }
           cImg++;
         }
       });
-      const imgInfo = targetImgRange as { from: number; to: number; attrs: any } | null;
-      if (imgInfo) {
-        const mergedAttrs = {
-          ...imgInfo.attrs,
-          src: newSrc,
-          alt: alt !== undefined ? alt : imgInfo.attrs.alt,
-          title: title !== undefined ? title : imgInfo.attrs.title,
+
+      const imgInfo = targetImgNode as { pos: number; nodeSize: number; attrs: Record<string, any> } | null;
+      if (!imgInfo) {
+        return {
+          success: false,
+          error: 'Target image was not found in the document. Check list_document_images for the valid imageIndex.',
+          documentId,
+          action,
         };
-        editor.chain().focus().deleteRange({ from: imgInfo.from, to: imgInfo.to }).setImage(mergedAttrs).run();
       }
+
+      const mergedAttrs = {
+        ...imgInfo.attrs,
+        src: hasNewSrc ? nextSrcRaw : imgInfo.attrs.src,
+        ...(payload.alt !== undefined ? { alt: String(payload.alt) } : {}),
+        ...(payload.title !== undefined ? { title: String(payload.title) } : {}),
+        ...(payload.caption !== undefined ? { caption: String(payload.caption) } : {}),
+        ...(payload.width !== undefined ? { width: Number(payload.width) } : {}),
+        ...(payload.height !== undefined ? { height: Number(payload.height) } : {}),
+        ...(payload.alignment !== undefined ? { alignment: String(payload.alignment) } : {}),
+      };
+      const tr = editor.state.tr.setNodeMarkup(imgInfo.pos, undefined, mergedAttrs);
+      editor.view.dispatch(tr);
       break;
     }
 

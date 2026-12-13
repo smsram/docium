@@ -917,7 +917,8 @@ export function getAnimationCssProps(
   durationMs = 500,
   delayMs = 0,
   motionX = 20,
-  motionY = 0
+  motionY = 0,
+  targetOpacity = 1
 ): { className: string; style: Record<string, string> } {
   let tx = '0px';
   let ty = '0px';
@@ -959,6 +960,7 @@ export function getAnimationCssProps(
       '--ppt-ty': ty,
       '--ppt-mdx': mDx,
       '--ppt-mdy': mDy,
+      '--ppt-end-opacity': String(targetOpacity ?? 1),
       animationDuration: `${Math.max(80, durationMs)}ms`,
       animationDelay: `${Math.max(0, delayMs)}ms`,
       animationFillMode: 'both',

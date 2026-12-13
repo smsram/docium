@@ -286,76 +286,120 @@ export async function POST(req: NextRequest) {
         ? body.searchConfig.apiKey
         : '';
 
+    const searchEnvMap: Record<string, string | undefined> = {
+      brave: process.env.BRAVE_API_KEY,
+      tavily: process.env.TAVILY_API_KEY,
+      serper: process.env.SERPER_API_KEY,
+      serpapi: process.env.SERPAPI_API_KEY,
+      exa: process.env.EXA_API_KEY,
+      jina: process.env.JINA_API_KEY,
+    };
+
     if (!searchApiKey && searchProvider) {
       searchApiKey = getProviderSecret(searchProvider);
     }
 
-    if (!searchApiKey) {
-      if (searchProvider === 'brave') searchApiKey = process.env.BRAVE_API_KEY || '';
-      else if (searchProvider === 'tavily') searchApiKey = process.env.TAVILY_API_KEY || '';
-      else if (searchProvider === 'serper') searchApiKey = process.env.SERPER_API_KEY || '';
-      else {
-        for (const pCandidate of ['tavily', 'brave', 'serper']) {
-          const sec = getProviderSecret(pCandidate);
+    if (!searchApiKey && searchProvider !== 'searxng') {
+      if (searchProvider && searchEnvMap[searchProvider]) {
+        searchApiKey = searchEnvMap[searchProvider] || '';
+      } else {
+        for (const pCandidate of ['tavily', 'brave', 'serper', 'serpapi', 'exa', 'jina'] as const) {
+          const sec = getProviderSecret(pCandidate) || searchEnvMap[pCandidate];
           if (sec) {
             searchProvider = pCandidate;
             searchApiKey = sec;
             break;
           }
         }
-        if (!searchApiKey) {
-          if (process.env.BRAVE_API_KEY) {
-            searchProvider = 'brave';
-            searchApiKey = process.env.BRAVE_API_KEY;
-          } else if (process.env.TAVILY_API_KEY) {
-            searchProvider = 'tavily';
-            searchApiKey = process.env.TAVILY_API_KEY;
-          } else if (process.env.SERPER_API_KEY) {
-            searchProvider = 'serper';
-            searchApiKey = process.env.SERPER_API_KEY;
-          }
-        }
       }
     }
 
-    const resolvedSearchConfig = {
-      provider: searchProvider,
-      apiKey: searchApiKey || '',
-      baseUrl: body.searchConfig?.baseUrl,
-      fallbacks: Array.isArray(body.searchConfig?.fallbacks) ? body.searchConfig.fallbacks : undefined,
-    };
+    const resolvedSearchFallbacks = Array.isArray(body.searchConfig?.fallbacks)
+      ? body.searchConfig.fallbacks
+          .map((fb: { provider?: string; apiKey?: string; baseUrl?: string }) => {
+            if (!fb?.provider) return null;
+            const rawKey =
+              fb.apiKey && !isMaskedSecret(fb.apiKey)
+                ? fb.apiKey
+                : getProviderSecret(fb.provider) || searchEnvMap[fb.provider] || '';
+            if (fb.provider !== 'searxng' && !rawKey) return null;
+            return {
+              provider: fb.provider,
+              apiKey: rawKey,
+              ...(fb.baseUrl ? { baseUrl: fb.baseUrl } : {}),
+            };
+          })
+          .filter(Boolean)
+      : undefined;
+
+    const resolvedSearchConfig =
+      searchProvider || searchApiKey || (resolvedSearchFallbacks && resolvedSearchFallbacks.length > 0)
+        ? {
+            provider: searchProvider,
+            apiKey: searchApiKey || '',
+            baseUrl: body.searchConfig?.baseUrl,
+            fallbacks: resolvedSearchFallbacks,
+          }
+        : undefined;
 
     const imageGenProvider = body.imageGenConfig?.provider;
     let imageGenApiKey =
       body.imageGenConfig?.apiKey && !isMaskedSecret(body.imageGenConfig.apiKey)
         ? body.imageGenConfig.apiKey
         : '';
+    const resolveImageSecretFor = (pid: string): string => {
+      const stored = getProviderSecret(pid);
+      if (stored) return stored;
+      if (pid === 'cloudflare-flux') {
+        return (
+          getCloudflareSecret().apiToken ||
+          getProviderSecret('cloudflare') ||
+          process.env.CLOUDFLARE_API_KEY ||
+          process.env.CLOUDFLARE_API_TOKEN ||
+          ''
+        );
+      }
+      if (pid === 'google-imagen') return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+      if (pid === 'openai' || pid === 'openai-images') return process.env.OPENAI_API_KEY || '';
+      if (pid === 'bfl') return process.env.BFL_API_KEY || '';
+      if (pid === 'stability') return process.env.STABILITY_API_KEY || '';
+      if (pid === 'fal') return process.env.FAL_KEY || process.env.FAL_API_KEY || '';
+      if (pid === 'replicate') return process.env.REPLICATE_API_TOKEN || '';
+      if (pid === 'together') return process.env.TOGETHER_API_KEY || '';
+      return '';
+    };
+
     if (!imageGenApiKey && imageGenProvider) {
-      imageGenApiKey = getProviderSecret(imageGenProvider);
-      if (!imageGenApiKey && imageGenProvider === 'cloudflare-flux') {
-        imageGenApiKey = getCloudflareSecret().apiToken || getProviderSecret('cloudflare');
-      }
-      if (!imageGenApiKey) {
-        if (imageGenProvider === 'cloudflare-flux') {
-          imageGenApiKey = process.env.CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || '';
-        } else if (imageGenProvider === 'google-imagen') {
-          imageGenApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
-        } else if (imageGenProvider === 'openai') {
-          imageGenApiKey = process.env.OPENAI_API_KEY || '';
-        } else if (imageGenProvider === 'stability') {
-          imageGenApiKey = process.env.STABILITY_API_KEY || '';
-        } else if (imageGenProvider === 'fal') {
-          imageGenApiKey = process.env.FAL_KEY || process.env.FAL_API_KEY || '';
-        } else if (imageGenProvider === 'replicate') {
-          imageGenApiKey = process.env.REPLICATE_API_TOKEN || '';
-        } else if (imageGenProvider === 'together') {
-          imageGenApiKey = process.env.TOGETHER_API_KEY || '';
-        }
-      }
+      imageGenApiKey = resolveImageSecretFor(imageGenProvider);
     }
     const imageGenAccountId =
       body.imageGenConfig?.accountId ||
-      (imageGenProvider === 'cloudflare-flux' ? process.env.CLOUDFLARE_ACCOUNT_ID || '' : '');
+      (imageGenProvider === 'cloudflare-flux'
+        ? getCloudflareSecret().accountId || process.env.CLOUDFLARE_ACCOUNT_ID || ''
+        : '');
+
+    const resolvedImageFallbacks = Array.isArray(body.imageGenConfig?.fallbacks)
+      ? body.imageGenConfig.fallbacks
+          .map((fb: { provider?: string; apiKey?: string; accountId?: string; model?: string; baseUrl?: string }) => {
+            if (!fb?.provider) return null;
+            const rawKey =
+              fb.apiKey && !isMaskedSecret(fb.apiKey) ? fb.apiKey : resolveImageSecretFor(fb.provider);
+            if (!rawKey) return null;
+            const accId =
+              fb.accountId ||
+              (fb.provider === 'cloudflare-flux'
+                ? getCloudflareSecret().accountId || process.env.CLOUDFLARE_ACCOUNT_ID || ''
+                : undefined);
+            return {
+              provider: fb.provider,
+              apiKey: rawKey,
+              ...(accId ? { accountId: accId } : {}),
+              ...(fb.model ? { model: fb.model } : {}),
+              ...(fb.baseUrl ? { baseUrl: fb.baseUrl } : {}),
+            };
+          })
+          .filter(Boolean)
+      : undefined;
 
     const resolvedImageGenConfig = imageGenProvider
       ? {
@@ -364,7 +408,7 @@ export async function POST(req: NextRequest) {
           accountId: imageGenAccountId,
           model: body.imageGenConfig?.model,
           baseUrl: body.imageGenConfig?.baseUrl,
-          fallbacks: Array.isArray(body.imageGenConfig?.fallbacks) ? body.imageGenConfig.fallbacks : undefined,
+          fallbacks: resolvedImageFallbacks,
         }
       : undefined;
 

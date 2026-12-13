@@ -25,9 +25,26 @@ function formatInline(text: string): string {
     return `\u0000LATEX${idx}\u0000`;
   };
 
+  // Stash Markdown images ![alt](url) before running link syntax replacement so they become <img> instead of !<a href>
+  const imageTokens: string[] = [];
+  const stashImage = (altText: string, rawSrc: string, titleText?: string) => {
+    const cleanSrc = rawSrc.replace(/^<|>$/g, '').trim();
+    if (!cleanSrc || /^(?:javascript|vbscript|docium-embedded):/i.test(cleanSrc)) {
+      return altText;
+    }
+    const idx = imageTokens.length;
+    imageTokens.push(
+      `<img src="${cleanSrc}" alt="${altText}"${titleText ? ` title="${titleText}"` : ''} />`
+    );
+    return `\u0000IMG${idx}\u0000`;
+  };
+
   let s = text
     .replace(/\\\(([\s\S]+?)\\\)/g, (_m, inner) => stashLatex(inner))
-    .replace(/(?<!\\)\$(?!\d+(?:[.,]\d+)?(?:\s|$|[.,;!?)]))([^$\n]+?)\$/g, (_m, inner) => stashLatex(inner));
+    .replace(/(?<!\\)\$(?!\d+(?:[.,]\d+)?(?:\s|$|[.,;!?)]))([^$\n]+?)\$/g, (_m, inner) => stashLatex(inner))
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+(?:&quot;|")([^"&]*)(?:&quot;|"))?\)/g, (_m, alt, src, title) =>
+      stashImage(alt, src, title)
+    );
 
   s = s
     .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -39,7 +56,9 @@ function formatInline(text: string): string {
     .replace(/~~(.*?)~~/g, '<s>$1</s>')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
 
-  return s.replace(/\u0000LATEX(\d+)\u0000/g, (_m, i) => latexTokens[Number(i)] || '');
+  return s
+    .replace(/\u0000IMG(\d+)\u0000/g, (_m, i) => imageTokens[Number(i)] || '')
+    .replace(/\u0000LATEX(\d+)\u0000/g, (_m, i) => latexTokens[Number(i)] || '');
 }
 
 /**
@@ -193,6 +212,22 @@ export function convertMarkdownToDocumentHtml(mdOrHtml: string): string {
       continue;
     }
 
+    // 4b. Standalone Markdown Image (![alt](url) or ![alt](url "title")) -> block <img>
+    const blockImgMatch = trimmed.match(/^!\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"([^"]*)")?\)$/);
+    if (blockImgMatch) {
+      const [, rawAlt, rawImgSrc, rawTitle] = blockImgMatch;
+      const cleanSrc = rawImgSrc.trim();
+      if (cleanSrc && !/^(?:javascript|vbscript|docium-embedded):/i.test(cleanSrc)) {
+        htmlParts.push(
+          `<img src="${escapeHtml(cleanSrc)}" alt="${escapeHtml(rawAlt)}"${
+            rawTitle ? ` title="${escapeHtml(rawTitle)}"` : ''
+          } />`
+        );
+      }
+      i++;
+      continue;
+    }
+
     // 5. Horizontal Rule (--- or *** or ___) -> real <hr>, NOT an unexpected page break!
     if (/^(\-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       htmlParts.push('<hr />');
@@ -336,6 +371,7 @@ export function convertMarkdownToDocumentHtml(mdOrHtml: string): string {
       !lines[i].trim().startsWith('~~~') &&
       !lines[i].trim().startsWith('>') &&
       !lines[i].trim().startsWith('|') &&
+      !/^!\[[^\]]*\]\([^)]+\)$/.test(lines[i].trim()) &&
       !/^[-*]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim()) &&
       !/^(\-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&

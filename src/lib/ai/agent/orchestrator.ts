@@ -864,7 +864,7 @@ export function isDocumentActionRequest(userPrompt: string): boolean {
 
   // 1. Direct placement, preparation, update, or creation intent on document/page
   if (
-    /\b(prepare|place|insert|add|put|write|append|prepend|type|include|draft|create|generate|populate|update|modify|edit|fill|build|compile|compose|produce|summarize|outline|design|construct|craft|format|style)\b[\s\S]*?\b(page|document|doc|content|section|paragraph|heading|table|list|text|intro|introduction|report|here|editor|summary|overview|about|guide|article|essay|spec|specification|models)\b/i.test(clean)
+    /\b(prepare|place|insert|add|put|write|append|prepend|type|include|draft|create|generate|populate|update|modify|edit|fill|build|compile|compose|produce|summarize|outline|design|construct|craft|format|style)\b[\s\S]*?\b(page|document|doc|content|section|paragraph|heading|table|list|text|intro|introduction|report|here|editor|summary|overview|about|guide|article|essay|spec|specification|models|image|images|picture|pictures|photo|photos|illustration|illustrations|figure|figures|diagram|diagrams|chart|charts|logo)\b/i.test(clean)
   ) {
     return true;
   }
@@ -1032,8 +1032,8 @@ export function shouldEnableToolsForPrompt(
     return true;
   }
 
-  // If user explicitly enabled internet search or image gen and asks an open research question
-  if (enabledTools?.internetSearch && /\b(who is|what happened|when did|where is|latest|current)\b/i.test(clean)) {
+  // If user explicitly enabled internet search or image generation, always expose relevant tools for non-greeting prompts
+  if (enabledTools?.internetSearch || enabledTools?.imageGeneration) {
     return true;
   }
 
@@ -1548,6 +1548,13 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
         summary: action.summary,
       });
     },
+    enabledTools: {
+      internetSearch: Boolean(enabledTools?.internetSearch),
+      imageGeneration: Boolean(enabledTools?.imageGeneration),
+      chartsAndData: enabledTools?.chartsAndData !== false,
+      github: Boolean(enabledTools?.github),
+      gdrive: Boolean(enabledTools?.gdrive),
+    },
     apiKeys: {
       tavily:
         enabledTools?.internetSearch && params.searchConfig?.provider === 'tavily'
@@ -1567,6 +1574,30 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
           : enabledTools?.internetSearch
             ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'serper')?.apiKey || process.env.SERPER_API_KEY || ''
             : '',
+      serpapi:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'serpapi'
+          ? params.searchConfig.apiKey || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'serpapi')?.apiKey || process.env.SERPAPI_API_KEY || ''
+            : '',
+      exa:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'exa'
+          ? params.searchConfig.apiKey || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'exa')?.apiKey || process.env.EXA_API_KEY || ''
+            : '',
+      jina:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'jina'
+          ? params.searchConfig.apiKey || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'jina')?.apiKey || process.env.JINA_API_KEY || ''
+            : '',
+      searxngBaseUrl:
+        enabledTools?.internetSearch && params.searchConfig?.provider === 'searxng'
+          ? params.searchConfig.baseUrl || ''
+          : enabledTools?.internetSearch
+            ? params.searchConfig?.fallbacks?.find((f) => f.provider === 'searxng')?.baseUrl || ''
+            : '',
       ...(enabledTools?.imageGeneration && params.imageGenConfig?.provider && params.imageGenConfig?.apiKey
         ? { [params.imageGenConfig.provider]: params.imageGenConfig.apiKey }
         : {}),
@@ -1582,13 +1613,19 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
         : {}),
     },
     searchProvider: enabledTools?.internetSearch
-      ? (params.searchConfig?.provider as 'tavily' | 'brave' | 'serper' | 'searxng') ||
+      ? (params.searchConfig?.provider as 'tavily' | 'brave' | 'serper' | 'serpapi' | 'exa' | 'jina' | 'searxng') ||
         (process.env.BRAVE_API_KEY
           ? 'brave'
           : process.env.TAVILY_API_KEY
           ? 'tavily'
           : process.env.SERPER_API_KEY
           ? 'serper'
+          : process.env.SERPAPI_API_KEY
+          ? 'serpapi'
+          : process.env.EXA_API_KEY
+          ? 'exa'
+          : process.env.JINA_API_KEY
+          ? 'jina'
           : undefined)
       : undefined,
     searchFallbacks: enabledTools?.internetSearch ? params.searchConfig?.fallbacks : undefined,
@@ -1656,10 +1693,18 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     if (enabledTools?.internetSearch) {
       activeLoadedToolIds.add('web_search');
       activeLoadedToolIds.add('search_web_images');
+      activeLoadedToolIds.add('open_web_page');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
     }
+    if (enabledTools?.chartsAndData !== false) {
+      activeLoadedToolIds.add('create_bar_chart');
+      activeLoadedToolIds.add('create_line_chart');
+      activeLoadedToolIds.add('create_pie_chart');
+      activeLoadedToolIds.add('generate_chart_from_data');
+    }
+    activeLoadedToolIds.add('calculate');
   }
 
   // In Document workspaces, preload a lean core set (~24 tools) + intent-matched clusters
@@ -1677,12 +1722,15 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'replace_section',
       'delete_content',
       'clear_current_page',
-      // Structural composition (headings, paragraphs, lists, appending)
+      // Structural composition (headings, paragraphs, lists, appending, images)
       'insert_heading',
       'insert_paragraph',
       'insert_list',
       'append_content',
       'prepend_content',
+      'insert_image',
+      'list_document_images',
+      'replace_image',
       // Formatting
       'apply_text_formatting',
       'set_line_spacing',
@@ -1690,12 +1738,18 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'set_font_size',
       'format_all_headings',
       'verify_document_state',
+      'calculate',
       // Scratchpad memory — always available so the model can track multi-step progress
       'get_task_scratchpad',
       'update_task_scratchpad',
     ];
     for (const id of coreDocTools) {
       activeLoadedToolIds.add(id);
+    }
+    if (/\b(bookmark|bookmarks|rename|document\s*title)\b/i.test(userPrompt)) {
+      activeLoadedToolIds.add('insert_bookmark');
+      activeLoadedToolIds.add('rename_document');
+      activeLoadedToolIds.add('rename_current_document');
     }
 
     // Conditionally load specialized clusters only when prompt intent matches
@@ -1765,6 +1819,13 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('insert_diagram');
       activeLoadedToolIds.add('insert_chart');
     }
+    if (/\b(image|images|picture|pictures|photo|photos|illustration|illustrations|figure|figures|logo|visual|visuals|embed|broken)\b/i.test(userPrompt) || hasImageAttachments) {
+      activeLoadedToolIds.add('insert_image');
+      activeLoadedToolIds.add('list_document_images');
+      activeLoadedToolIds.add('replace_image');
+      activeLoadedToolIds.add('resize_image');
+      activeLoadedToolIds.add('inspect_source_image');
+    }
     if (/\b(resize|scale|rescale|shrink|enlarge|width|height|bigger|smaller|dimensions?|size\s+of)\b/i.test(userPrompt)) {
       activeLoadedToolIds.add('get_document_structure');
       activeLoadedToolIds.add('resize_element');
@@ -1773,19 +1834,17 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('resize_text_box');
     }
     if (
-      hasAttachments &&
-      /\b(image|images|diagram|diagrams|figure|chart|visual|screenshot|picture|page\s*\d+)\b/i.test(userPrompt)
+      /\b(image|images|artifact|artifacts|diagram|diagrams|figure|chart|visual|screenshot|picture|photo|photos|broken|page\s*\d+)\b/i.test(
+        userPrompt
+      )
     ) {
       activeLoadedToolIds.add('inspect_source_image');
     }
-    // Web search: load ONLY when Internet Search tool is enabled and prompt involves research or creation
-    if (
-      enabledTools?.internetSearch &&
-      (/\b(search|find|look up|research|latest|recent|current|news|update|google|web|internet|until now|as of|today)\b/i.test(userPrompt) ||
-        /\b(prepare|create|write|draft|generate|make)\b.*\b(document|report|article|paper|post|content)\b/i.test(userPrompt))
-    ) {
+    // Web search: always load whenever Internet Search is enabled
+    if (enabledTools?.internetSearch) {
       activeLoadedToolIds.add('web_search');
       activeLoadedToolIds.add('search_web_images');
+      activeLoadedToolIds.add('open_web_page');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
@@ -1802,6 +1861,9 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('search_pdf_content');
       if (hasSpreadsheetAttachments) {
         activeLoadedToolIds.add('read_sheet_cells');
+        activeLoadedToolIds.add('list_sheets');
+        activeLoadedToolIds.add('read_sheet_range');
+        activeLoadedToolIds.add('calculate_statistics');
       }
       if (hasPresentationAttachments) {
         activeLoadedToolIds.add('read_presentation_slide');
@@ -1841,6 +1903,8 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'find_and_replace_in_sheet',
       'remove_duplicates',
       'export_workbook',
+      'calculate',
+      'calculate_statistics',
       'get_task_scratchpad',
       'update_task_scratchpad',
     ];
@@ -1854,11 +1918,14 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       activeLoadedToolIds.add('read_source_content');
       activeLoadedToolIds.add('read_pdf_page');
       activeLoadedToolIds.add('read_sheet_cells');
+      activeLoadedToolIds.add('list_sheets');
+      activeLoadedToolIds.add('read_sheet_range');
       activeLoadedToolIds.add('inspect_source_image');
     }
     if (enabledTools?.internetSearch) {
       activeLoadedToolIds.add('web_search');
       activeLoadedToolIds.add('search_web_images');
+      activeLoadedToolIds.add('open_web_page');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
@@ -1919,6 +1986,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     if (enabledTools?.internetSearch) {
       activeLoadedToolIds.add('web_search');
       activeLoadedToolIds.add('search_web_images');
+      activeLoadedToolIds.add('open_web_page');
     }
     if (enabledTools?.imageGeneration) {
       activeLoadedToolIds.add('generate_image');
@@ -1927,7 +1995,13 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
   }
 
   // Proactively preload image/style/spreadsheet/presentation source tools when relevant
-  if (hasImageAttachments || hasPresentationAttachments) {
+  if (
+    hasImageAttachments ||
+    hasPresentationAttachments ||
+    /\b(read|inspect|analyze|check|view|see|list|broken|find)\b[\s\S]*?\b(image|images|artifact|artifacts|photo|photos|picture|pictures|screenshot)\b/i.test(
+      userPrompt
+    )
+  ) {
     activeLoadedToolIds.add('inspect_source_image');
     activeLoadedToolIds.add('list_sources');
     activeLoadedToolIds.add('get_source_details');
@@ -1964,6 +2038,11 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     }
   }
 
+  if (enabledTools?.internetSearch) {
+    activeLoadedToolIds.add('web_search');
+    activeLoadedToolIds.add('search_web_images');
+    activeLoadedToolIds.add('open_web_page');
+  }
   if (enabledTools?.imageGeneration) {
     activeLoadedToolIds.add('generate_image');
   }
@@ -1982,7 +2061,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
   toolExecutionContext.onLoadTools = (toolIds: string[]) => {
     for (const id of toolIds) {
       if (id === 'generate_image' && !enabledTools?.imageGeneration) continue;
-      if ((id === 'web_search' || id === 'search_web_images') && !enabledTools?.internetSearch) continue;
+      if ((id === 'web_search' || id === 'search_web_images' || id === 'open_web_page') && !enabledTools?.internetSearch) continue;
       if (id.startsWith('github_') && !enabledTools?.github) continue;
       if (id.startsWith('gdrive_') && !enabledTools?.gdrive) continue;
       activeLoadedToolIds.add(id);
@@ -2138,14 +2217,18 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
   const liveResearchNeeded = isLiveResearchRequired(userPrompt);
   const searchProvider = params.searchConfig?.provider || toolExecutionContext.searchProvider;
   const searchApiKey =
-    (searchProvider && toolExecutionContext.apiKeys?.[searchProvider as 'tavily' | 'brave' | 'serper']) ||
+    (searchProvider && toolExecutionContext.apiKeys?.[searchProvider]) ||
     params.searchConfig?.apiKey ||
     toolExecutionContext.apiKeys?.brave ||
     toolExecutionContext.apiKeys?.tavily ||
-    toolExecutionContext.apiKeys?.serper;
+    toolExecutionContext.apiKeys?.serper ||
+    toolExecutionContext.apiKeys?.serpapi ||
+    toolExecutionContext.apiKeys?.exa ||
+    toolExecutionContext.apiKeys?.jina;
   const isSearchConfigured =
     Boolean(searchApiKey && searchApiKey.trim()) ||
-    (searchProvider === 'searxng' && Boolean(params.searchConfig?.baseUrl?.trim()));
+    ((searchProvider === 'searxng' || Boolean(toolExecutionContext.apiKeys?.searxngBaseUrl)) &&
+      Boolean((params.searchConfig?.baseUrl || toolExecutionContext.apiKeys?.searxngBaseUrl || '').trim()));
   const isSearchEnabled = Boolean(enabledTools?.internetSearch);
 
   let preSearchedEvidence = '';
@@ -2163,6 +2246,16 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       const searchRes = await executeTool('web_search', { query: searchQuery }, toolExecutionContext);
 
       if (searchRes.success && searchRes.data) {
+        if (searchRes.structuredBlock) {
+          structuredBlocks.push(searchRes.structuredBlock);
+          yield createSSEEvent({ type: 'block', block: searchRes.structuredBlock });
+        }
+        if (Array.isArray(searchRes.structuredBlocks)) {
+          for (const blk of searchRes.structuredBlocks) {
+            structuredBlocks.push(blk);
+            yield createSSEEvent({ type: 'block', block: blk });
+          }
+        }
         const rawResults = (searchRes.data as { results?: unknown[] }).results;
         searchAct.status = 'completed';
         searchAct.safeSummary = searchRes.activitySummary || `Found ${rawResults?.length || 0} results`;
@@ -2856,7 +2949,7 @@ Execute the slide tool calls now for: "${userPrompt.slice(0, 600)}" /no_think`,
             role: 'user',
             content: isFormatOrReplaceOnly
               ? `/no_think\n[SYSTEM ACTION ENFORCEMENT] Immediately invoke the required document formatting/editing tool right now (e.g., "set_line_spacing", "set_font_family", "set_font_size", "set_text_alignment", "apply_text_formatting", "replace_text", or "delete_content") so the change is applied to the document page. Request: "${userPrompt}" /no_think`
-              : `/no_think\n[SYSTEM ACTION ENFORCEMENT] Do NOT output prose or thinking. Immediately invoke "insert_text" right now with the complete, well-structured Markdown document (including # headings, paragraphs, markdown tables, and bullet lists), plus any "insert_chart" and styling tools ("format_all_headings", "set_font_family", "set_line_spacing") to fulfill: "${userPrompt}" /no_think`,
+              : `/no_think\n[SYSTEM ACTION ENFORCEMENT] Do NOT output prose or thinking. Immediately invoke "insert_text" (and/or "insert_image" if placing photos/illustrations from search_web_images or generate_image) right now with the complete, well-structured content, plus any "insert_chart" and styling tools ("format_all_headings", "set_font_family", "set_line_spacing") to fulfill: "${userPrompt}" /no_think`,
           });
           continue;
         }

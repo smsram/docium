@@ -25,6 +25,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Sync release version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          node -e "const fs = require('fs'); const p = JSON.parse(fs.readFileSync('package.json','utf8')); p.version = process.argv[1]; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');" $ver
+
       - name: Typecheck
         run: npx tsc --noEmit
 
@@ -43,7 +50,12 @@ jobs:
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc .\installer\docium.iss
+          $argsList = @(".\installer\docium.iss")
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+            $argsList = @("/DMyAppVersion=$ver", ".\installer\docium.iss")
+          }
+          & $iscc @argsList
 
       - name: Create Portable Zip
         shell: pwsh
@@ -69,6 +81,13 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Sync release version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          node -e "const fs = require('fs'); const p = JSON.parse(fs.readFileSync('package.json','utf8')); p.version = process.argv[1]; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');" "${TAG_VER}"
 
       - name: Type check & build Next.js standalone
         run: npx tsc --noEmit && npm run build
@@ -97,6 +116,7 @@ jobs:
             cp -R public/. "${APP_RES}/public/"
             cp -R launcher/. "${APP_RES}/launcher/"
             cp package.json "${APP_RES}/"
+            printf "macos-app" > "${APP_RES}/.docium-installer-type"
 
             if [ -f installer/docium-icon.png ]; then
               for SZ in 16 32 128 256 512; do
@@ -133,7 +153,7 @@ jobs:
           #!/bin/bash
           DIR="$(cd "$(dirname "$0")/../Resources/app" && pwd)"
           export NODE_ENV=production
-          exec "${DIR}/runtime/bin/node" "${DIR}/launcher/server-wrapper.mjs"
+          exec "${DIR}/runtime/bin/node" "${DIR}/launcher/server-wrapper.mjs" "$@"
           LAUNCHER
             chmod +x "${APP_DIR}/Contents/MacOS/Docium"
 
@@ -164,6 +184,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Sync release version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          node -e "const fs = require('fs'); const p = JSON.parse(fs.readFileSync('package.json','utf8')); p.version = process.argv[1]; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');" "${TAG_VER}"
+
       - name: Type check & build Next.js standalone
         run: npx tsc --noEmit && npm run build
 
@@ -183,13 +210,14 @@ jobs:
           cp -R public/. "${STAGE}/public/"
           cp -R launcher/. "${STAGE}/launcher/"
           cp package.json "${STAGE}/"
+          printf "linux-tarball" > "${STAGE}/.docium-installer-type"
           if [ -f installer/docium-icon.png ]; then cp installer/docium-icon.png "${STAGE}/docium-icon.png"; fi
 
           cat > "${STAGE}/docium.sh" << 'SH'
           #!/bin/bash
           DIR="$(cd "$(dirname "$0")" && pwd)"
           export NODE_ENV=production
-          exec "${DIR}/runtime/bin/node" "${DIR}/launcher/server-wrapper.mjs"
+          exec "${DIR}/runtime/bin/node" "${DIR}/launcher/server-wrapper.mjs" "$@"
           SH
           chmod +x "${STAGE}/docium.sh"
 
@@ -231,6 +259,14 @@ jobs:
         with:
           path: all-artifacts
           merge-multiple: true
+
+      - name: Generate SHA-256 Checksums
+        shell: bash
+        run: |
+          cd all-artifacts
+          rm -f checksums.txt
+          sha256sum * > checksums.txt
+          cat checksums.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

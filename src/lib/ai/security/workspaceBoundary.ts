@@ -103,9 +103,25 @@ export function assertWorkspaceBoundary(
     return;
   }
 
+  // 1b. Workspace-agnostic safe image/artifact references (local binary assets, embedded doc image indices, artifact IDs, web image URLs)
+  if (
+    /^\/api\/assets\//i.test(rawTarget) ||
+    /^asset-[a-f0-9]+$/i.test(rawTarget) ||
+    /^(?:doc-image-\d+|artifact-\d+|artifacts|docimg-[a-z0-9-]+|gen-[a-z0-9-]+|webimg-[a-z0-9-]+)$/i.test(rawTarget) ||
+    /^generated:/i.test(rawTarget) ||
+    /^docium-embedded:/i.test(rawTarget) ||
+    /^data:image\//i.test(rawTarget) ||
+    /^https?:\/\//i.test(rawTarget) ||
+    /^\d+$/.test(rawTarget)
+  ) {
+    return;
+  }
+
   // 2. Check if the target is in the permitted sources attached to THIS workspace
   const isAttachedToCurrent = (context.attachedSources || []).some(
-    (s) => s.id.toLowerCase() === targetLower || s.title.toLowerCase() === targetLower
+    (s) =>
+      String(s?.id || '').toLowerCase() === targetLower ||
+      String(s?.title || '').toLowerCase() === targetLower
   );
   if (isAttachedToCurrent) {
     return;
@@ -113,7 +129,9 @@ export function assertWorkspaceBoundary(
 
   // 3. Check if the target is in the workspace files of THIS workspace
   const isCurrentWorkspaceFile = (context.workspaceFiles || []).some(
-    (wf) => wf.id.toLowerCase() === targetLower || wf.title.toLowerCase() === targetLower
+    (wf) =>
+      String(wf?.id || '').toLowerCase() === targetLower ||
+      String(wf?.title || '').toLowerCase() === targetLower
   );
   if (isCurrentWorkspaceFile) {
     return;
@@ -121,7 +139,9 @@ export function assertWorkspaceBoundary(
 
   // 4. Check if the target is in current conversation attachments
   const isConversationAttachment = (context.attachments || []).some(
-    (att) => att.name.toLowerCase() === targetLower || att.url?.toLowerCase() === targetLower
+    (att) =>
+      String(att?.name || '').toLowerCase() === targetLower ||
+      String(att?.url || '').toLowerCase() === targetLower
   );
   if (isConversationAttachment) {
     return;
@@ -158,14 +178,20 @@ export function assertWorkspaceBoundary(
     const store = useWorkspaceStore.getState();
     if (store) {
       const allOtherDocs = [
-        ...(store.documents || []).filter((d) => d.id.toLowerCase() !== activeWs && d.id.toLowerCase() !== activeDocId),
-        ...(store.sheets || []).filter((s) => s.id.toLowerCase() !== activeWs),
-        ...(store.slides || []).filter((sl) => sl.id.toLowerCase() !== activeWs),
-        ...(store.pdfs || []).filter((p) => p.id.toLowerCase() !== activeWs),
+        ...(store.documents || []).filter(
+          (d) =>
+            String(d?.id || '').toLowerCase() !== activeWs &&
+            String(d?.id || '').toLowerCase() !== activeDocId
+        ),
+        ...(store.sheets || []).filter((s) => String(s?.id || '').toLowerCase() !== activeWs),
+        ...(store.slides || []).filter((sl) => String(sl?.id || '').toLowerCase() !== activeWs),
+        ...(store.pdfs || []).filter((p) => String(p?.id || '').toLowerCase() !== activeWs),
       ];
 
       const matchesOtherWorkspace = allOtherDocs.some(
-        (doc) => doc.id.toLowerCase() === targetLower || (doc.title && doc.title.toLowerCase() === targetLower)
+        (doc) =>
+          String(doc?.id || '').toLowerCase() === targetLower ||
+          (doc?.title && String(doc.title).toLowerCase() === targetLower)
       );
 
       if (matchesOtherWorkspace) {

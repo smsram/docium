@@ -518,15 +518,27 @@ export const insertCellImageTool: ToolCatalogEntry = {
     if (genResolved !== src) {
       src = genResolved;
     }
-    if (!src.startsWith('data:image/') && !src.startsWith('http')) {
+    if (!src.startsWith('data:image/') && !src.startsWith('http') && !src.startsWith('/api/assets/')) {
       const matched = (context.attachedSources || []).find(
         (s) => s.id === sourceId || s.title.toLowerCase().includes(sourceId.toLowerCase())
       );
       if (matched?.sourceUrl) src = matched.sourceUrl;
     }
-    if (/^https?:\/\//i.test(src)) {
+    if (!src || /^docium-embedded:\/\//i.test(src) || /^generated:/i.test(src)) {
+      return {
+        success: false,
+        error: `Image reference "${String(args.src || '')}" could not be resolved. Pass a valid image URL, data URI, or use search_web_images / generate_image.`,
+      };
+    }
+    if (/^https?:\/\//i.test(src) || /^\/api\/assets\//i.test(src)) {
       const fetched = await fetchAndVerifyRemoteImageAsDataUrl(src, context.abortSignal);
-      if (fetched.ok) src = fetched.dataUrl;
+      if (!fetched.ok) {
+        return {
+          success: false,
+          error: `Image URL "${src}" failed validation or is unreachable (${fetched.error}). Use another verified image or generate_image instead.`,
+        };
+      }
+      src = fetched.dataUrl;
     }
     return dispatchSheetAction('insert_cell_image', { ...args, src }, context);
   },

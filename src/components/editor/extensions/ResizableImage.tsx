@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Image from '@tiptap/extension-image';
 import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
@@ -35,6 +35,26 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
   const height = node.attrs.height ? Number(node.attrs.height) : undefined;
   const alignment = (node.attrs.alignment || 'center') as ImageAlignMode;
   const caption = String(node.attrs.caption || '');
+
+  const normalizedSrc = src.trim();
+  const isUnresolvedScheme =
+    !normalizedSrc ||
+    normalizedSrc.startsWith('docium-embedded://') ||
+    normalizedSrc.startsWith('generated:');
+  const isRemoteHttpSrc = /^https?:\/\//i.test(normalizedSrc);
+  const initialDisplaySrc = isUnresolvedScheme
+    ? ''
+    : isRemoteHttpSrc
+      ? `/api/assets/proxy?url=${encodeURIComponent(normalizedSrc)}`
+      : normalizedSrc;
+
+  const [displaySrc, setDisplaySrc] = useState(initialDisplaySrc);
+  const [triedDirectFallback, setTriedDirectFallback] = useState(false);
+
+  useEffect(() => {
+    setDisplaySrc(initialDisplaySrc);
+    setTriedDirectFallback(false);
+  }, [initialDisplaySrc]);
 
   const getMaxPageHeightPx = (): number => {
     const paperContent = imgRef.current?.closest('.docium-paper-content') as HTMLElement | null;
@@ -215,7 +235,7 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
 
     try {
       setCropError(null);
-      if (src.startsWith('data:') || src.startsWith('blob:')) {
+      if (displaySrc.startsWith('data:') || displaySrc.startsWith('blob:') || displaySrc.startsWith('/')) {
         doCanvasCrop(imgEl);
         return;
       }
@@ -224,7 +244,7 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
       await new Promise<void>((resolve, reject) => {
         corsImg.onload = () => resolve();
         corsImg.onerror = () => reject(new Error('CORS blocked image export'));
-        corsImg.src = src;
+        corsImg.src = displaySrc;
       });
       doCanvasCrop(corsImg);
     } catch {
@@ -351,13 +371,20 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           ref={imgRef}
-          src={src}
+          src={displaySrc || normalizedSrc}
           alt={alt}
           title={title}
+          referrerPolicy="no-referrer"
           onLoad={(e) => {
             const imgEl = e.currentTarget;
             if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
               setNaturalAspect(imgEl.naturalWidth / imgEl.naturalHeight);
+            }
+          }}
+          onError={() => {
+            if (isRemoteHttpSrc && !triedDirectFallback) {
+              setTriedDirectFallback(true);
+              setDisplaySrc(normalizedSrc);
             }
           }}
           style={{
@@ -479,8 +506,9 @@ function ResizableImageView({ node, updateAttributes, deleteNode, selected }: No
                 <div ref={cropWrapRef} className="relative inline-block overflow-hidden">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={src}
+                    src={displaySrc}
                     alt="Crop preview"
+                    referrerPolicy="no-referrer"
                     draggable={false}
                     className="max-h-72 max-w-full block select-none"
                   />

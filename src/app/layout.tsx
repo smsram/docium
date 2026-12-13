@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { Geist, Geist_Mono, Inter } from 'next/font/google';
 import './globals.css';
 import { ThemeSync } from '@/components/ui/ThemeSync';
+import { AutoUpdateManager } from '@/components/ui/AutoUpdateManager';
 import { NavigationProgressBar } from '@/components/ui/NavigationProgressBar';
 import { AppDialogProvider } from '@/components/ui/AppDialog';
 
@@ -75,6 +76,7 @@ export default function RootLayout({
           <ThemeSync />
           <Suspense fallback={null}>
             <NavigationProgressBar />
+            <AutoUpdateManager />
           </Suspense>
           {children}
         </AppDialogProvider>

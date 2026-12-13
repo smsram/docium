@@ -11,6 +11,8 @@ import {
   executeWithCloudflarePairRotation,
   executeWithKeyRotation,
 } from '../credentials';
+import { validateUrl } from '../security/ssrfGuard';
+import { readBinaryAsset, saveBinaryAsset } from '@/lib/core/workspaceCore';
 
 function extractCloudflareErrorMessage(json: any, status: number): string {
   const firstErr = json?.errors?.[0];
@@ -45,11 +47,20 @@ export function resolveGeneratedImageAsset(urlOrRef: string): string {
   const map = getGeneratedImageMap();
   const trimmed = (urlOrRef || '').trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('generated:')) {
-    const key = trimmed.slice('generated:'.length);
+  if (/^generated:\s*/i.test(trimmed)) {
+    const key = trimmed.replace(/^generated:\s*/i, '').trim();
     return map.get(key) || trimmed;
   }
   return map.get(trimmed) || trimmed;
+}
+
+/**
+ * Replaces any `generated:<id>` asset references inside Markdown/HTML strings
+ * with their resolved URLs or local `/api/assets/<id>` paths.
+ */
+export function resolveGeneratedAssetRefsInText(content: string): string {
+  if (!content || !content.includes('generated:')) return content;
+  return content.replace(/generated:\s*[a-zA-Z0-9_-]+/g, (ref) => resolveGeneratedImageAsset(ref));
 }
 
 export function sniffImageMimeFromBuffer(buf: Buffer, headerMime?: string): string | null {
@@ -76,59 +87,130 @@ export function sniffImageMimeFromBuffer(buf: Buffer, headerMime?: string): stri
 }
 
 /**
- * Downloads an external HTTP(S) image URL on the server, verifies it is a genuine image binary
- * (never an HTML webpage, 403 blocker, or corrupted payload), and converts it to a clean data URI
- * so slides render reliably in the browser and export natively to PPTX/HTML/PDF.
+ * Resolves a local `/api/assets/<assetId>` path or downloads an external HTTP(S) image URL on the server,
+ * retrying across Referer policies, verifying genuine image magic bytes, and returning a clean data URI + Buffer.
  */
 export async function fetchAndVerifyRemoteImageAsDataUrl(
   rawUrl: string,
   signal?: AbortSignal
-): Promise<{ ok: true; dataUrl: string; mimeType: string } | { ok: false; error: string }> {
-  const url = rawUrl.trim();
+): Promise<{ ok: true; dataUrl: string; mimeType: string; bytes?: Buffer } | { ok: false; error: string }> {
+  const url = (rawUrl || '').trim();
   if (url.startsWith('data:image/')) {
-    return { ok: true, dataUrl: url, mimeType: url.match(/^data:(image\/[^;]+)/)?.[1] || 'image/png' };
+    const match = url.match(/^data:(image\/[a-zA-Z0-9.+_-]+);base64,([\s\S]+)$/);
+    return {
+      ok: true,
+      dataUrl: url,
+      mimeType: match?.[1] || 'image/png',
+      ...(match?.[2] ? { bytes: Buffer.from(match[2].replace(/\s+/g, ''), 'base64') } : {}),
+    };
   }
-  if (!/^https?:\/\//i.test(url)) {
-    return { ok: false, error: `Unsupported image URL scheme: "${url.slice(0, 48)}".` };
+
+  // Handle canonical Docium binary assets stored locally
+  const localAssetMatch = url.match(/^\/api\/assets\/([a-zA-Z0-9_-]+)$/);
+  if (localAssetMatch) {
+    const asset = readBinaryAsset(localAssetMatch[1]);
+    if (asset && asset.bytes.length > 0 && asset.mime.startsWith('image/')) {
+      return {
+        ok: true,
+        dataUrl: `data:${asset.mime};base64,${asset.bytes.toString('base64')}`,
+        mimeType: asset.mime,
+        bytes: asset.bytes,
+      };
+    }
+    return { ok: false, error: `Stored workspace image asset "${localAssetMatch[1]}" was not found.` };
   }
+
+  // Unwrap local proxy URL if passed accidentally
+  if (url.startsWith('/api/assets/proxy?url=')) {
+    try {
+      const inner = decodeURIComponent(url.slice('/api/assets/proxy?url='.length));
+      if (/^https?:\/\//i.test(inner)) {
+        return fetchAndVerifyRemoteImageAsDataUrl(inner, signal);
+      }
+    } catch {
+      return { ok: false, error: 'Malformed proxy image URL.' };
+    }
+  }
+
+  const validation = validateUrl(url);
+  if (!validation.valid || !validation.sanitizedUrl) {
+    return { ok: false, error: validation.reason || `Unsupported image URL: "${url.slice(0, 60)}".` };
+  }
+
+  const targetUrl = validation.sanitizedUrl;
+  const targetOrigin = new URL(targetUrl).origin;
+  const makeSignal = () =>
+    signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000);
+
+  const browserHeaders: Record<string, string> = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    Accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+  };
 
   try {
-    const res = await fetch(url, {
+    let res = await fetch(targetUrl, {
       redirect: 'follow',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8',
-      },
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
+      headers: { ...browserHeaders, Referer: `${targetOrigin}/` },
+      signal: makeSignal(),
     });
 
+    if (res.status === 401 || res.status === 403 || res.status === 406) {
+      res = await fetch(targetUrl, {
+        redirect: 'follow',
+        headers: browserHeaders,
+        signal: makeSignal(),
+      });
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      res = await fetch(targetUrl, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'Docium/1.0', Accept: '*/*' },
+        signal: makeSignal(),
+      });
+    }
+
     if (!res.ok) {
-      return { ok: false, error: `Remote image URL returned HTTP ${res.status}.` };
+      return { ok: false, error: `External image URL returned HTTP ${res.status}.` };
+    }
+
+    if (res.url) {
+      const redirCheck = validateUrl(res.url);
+      if (!redirCheck.valid) {
+        return { ok: false, error: 'External image redirected to a blocked destination.' };
+      }
     }
 
     const headerCt = (res.headers.get('content-type') || '').toLowerCase();
     if (headerCt.includes('text/html') || headerCt.includes('application/json')) {
-      return { ok: false, error: `URL returned ${headerCt} instead of an image binary. Use a direct image URL or generate_image.` };
+      return {
+        ok: false,
+        error: `URL returned ${headerCt} instead of an image binary. Use another verified image URL or generate_image.`,
+      };
     }
 
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length === 0) {
-      return { ok: false, error: 'Remote image URL returned an empty body.' };
+      return { ok: false, error: 'External image URL returned an empty body.' };
     }
-    if (buf.length > 7 * 1024 * 1024) {
-      return { ok: false, error: 'Remote image exceeds 7MB limit.' };
+    if (buf.length > 8 * 1024 * 1024) {
+      return { ok: false, error: 'External image exceeds 8MB limit.' };
     }
 
     const sniffed = sniffImageMimeFromBuffer(buf, headerCt);
     if (!sniffed) {
-      return { ok: false, error: 'Downloaded content is not a valid image file (failed binary header verification).' };
+      return {
+        ok: false,
+        error: 'Downloaded content is not a valid image file (failed binary header verification).',
+      };
     }
 
-    // Store in global asset cache too so subsequent slide renders can reuse it cleanly
     const dataUrl = `data:${sniffed};base64,${buf.toString('base64')}`;
-    return { ok: true, dataUrl, mimeType: sniffed };
+    return { ok: true, dataUrl, mimeType: sniffed, bytes: buf };
   } catch (err: any) {
-    return { ok: false, error: err?.message || 'Failed to download remote image.' };
+    return { ok: false, error: err?.message || 'Failed to download external image.' };
   }
 }
 
@@ -638,6 +720,19 @@ export const generateImageTool: ToolDefinition = {
           success: false,
           error: attemptErrors.join(' | ') || 'Image generation failed across all configured providers.',
         };
+      }
+
+      // Persist generated image to canonical local asset storage so Docs, Slides, Artifacts,
+      // and follow-up turns never depend on huge inline base64 strings or expiring remote URLs.
+      const cachedCheck = await fetchAndVerifyRemoteImageAsDataUrl(resolvedUrl, context.abortSignal);
+      if (cachedCheck.ok && cachedCheck.bytes) {
+        try {
+          resolvedUrl = saveBinaryAsset(cachedCheck.bytes, cachedCheck.mimeType).url;
+        } catch {
+          resolvedUrl = cachedCheck.dataUrl || resolvedUrl;
+        }
+      } else if (cachedCheck.ok && cachedCheck.dataUrl) {
+        resolvedUrl = cachedCheck.dataUrl;
       }
 
       const imageId = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;

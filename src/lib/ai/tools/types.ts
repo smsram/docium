@@ -54,6 +54,13 @@ export interface ToolExecutionContext {
     github?: boolean;
     gdrive?: boolean;
   };
+  enabledTools?: {
+    internetSearch?: boolean;
+    imageGeneration?: boolean;
+    chartsAndData?: boolean;
+    github?: boolean;
+    gdrive?: boolean;
+  };
   requestId?: string;
   toolCallId?: string;
   abortSignal?: AbortSignal;

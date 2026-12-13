@@ -667,6 +667,14 @@ export function validateActionAgainstActiveDoc(
     return { ok: true };
   }
 
+  if (action === 'replace_image') {
+    const imgCount = (html.match(/<img\b/gi) || []).length;
+    if (imgCount === 0) {
+      return { ok: false, error: `No embedded images found in document. ${suggestNearbyHints(html)}` };
+    }
+    return { ok: true };
+  }
+
   if (
     action === 'resize_image' ||
     action === 'resize_shape' ||
@@ -998,6 +1006,42 @@ export function applyEditorActionToShadowDocHtml(
     } else {
       updateCounts(html.replace(/<a[^>]*>([\s\S]*?)<\/a>/gi, '$1'));
     }
+    return;
+  }
+
+  if (action === 'replace_image') {
+    const imgIdx = typeof payload.imageIndex === 'number' ? payload.imageIndex : -1;
+    const oldSrc = payload.oldSrc ? String(payload.oldSrc).trim() : '';
+    const incomingSrc = payload.newSrc ?? payload.url ?? payload.src ?? payload.imageUrl;
+    const nextSrc = incomingSrc !== undefined && String(incomingSrc).trim() ? String(incomingSrc).trim() : '';
+    let count = 0;
+    const updated = html.replace(/<img\b([^>]*)>/gi, (full, attrs) => {
+      const srcMatch = attrs.match(/\bsrc=["']([^"']*)["']/i);
+      const curSrc = srcMatch?.[1] || '';
+      const isMatch = (imgIdx >= 0 && count === imgIdx) || (oldSrc && curSrc === oldSrc);
+      count++;
+      if (!isMatch) return full;
+      let nextAttrs = attrs;
+      if (nextSrc) {
+        nextAttrs = /\bsrc=/i.test(nextAttrs)
+          ? nextAttrs.replace(/\bsrc=["'][^"']*["']/i, `src="${escapeAttr(nextSrc)}"`)
+          : ` src="${escapeAttr(nextSrc)}"${nextAttrs}`;
+      }
+      if (payload.alt !== undefined) {
+        const altVal = escapeAttr(String(payload.alt));
+        nextAttrs = /\balt=/i.test(nextAttrs)
+          ? nextAttrs.replace(/\balt=["'][^"']*["']/i, `alt="${altVal}"`)
+          : `${nextAttrs} alt="${altVal}"`;
+      }
+      if (payload.title !== undefined) {
+        const tVal = escapeAttr(String(payload.title));
+        nextAttrs = /\btitle=/i.test(nextAttrs)
+          ? nextAttrs.replace(/\btitle=["'][^"']*["']/i, `title="${tVal}"`)
+          : `${nextAttrs} title="${tVal}"`;
+      }
+      return `<img${nextAttrs}>`;
+    });
+    updateCounts(updated);
     return;
   }
 

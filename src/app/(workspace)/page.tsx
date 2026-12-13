@@ -163,6 +163,29 @@ export default function AiCreationHomepage() {
   // Provider Availability Checks (strictly gated by Settings credentials)
   const isSearchProviderConfigured = isSearchConfiguredInSettings(providers);
   const isImageGenProviderConfigured = isImageGenConfiguredInSettings(providers, cloudflareConfig);
+  const userToggledSearchRef = useRef(false);
+  const userToggledImageRef = useRef(false);
+
+  // Auto-enable Web Search and Image Gen on Home when configured providers finish hydrating (unless toggled off manually)
+  useEffect(() => {
+    setLocalEnabledTools((prev) => {
+      let nextSearch = prev.internetSearch;
+      let nextImage = prev.imageGeneration;
+      if (isSearchProviderConfigured && !userToggledSearchRef.current && !prev.internetSearch) {
+        nextSearch = true;
+      }
+      if (isImageGenProviderConfigured && !userToggledImageRef.current && !prev.imageGeneration) {
+        nextImage = true;
+      }
+      if (nextSearch === prev.internetSearch && nextImage === prev.imageGeneration) return prev;
+      return {
+        ...prev,
+        internetSearch: nextSearch,
+        imageSearch: nextSearch,
+        imageGeneration: nextImage,
+      };
+    });
+  }, [isSearchProviderConfigured, isImageGenProviderConfigured]);
 
   // Local open-source rendering engine for diagrams and charts (Mermaid & SVG) is always installed!
   const isDiagramsEngineAvailable = true;
@@ -188,12 +211,14 @@ export default function AiCreationHomepage() {
       description: isSearchProviderConfigured
         ? 'Searches the web in real time (and automatically includes web images when supported by your selected Search API).'
         : 'Requires an active search provider. Configure in AI Settings.',
-      onToggle: (checked: boolean) =>
+      onToggle: (checked: boolean) => {
+        userToggledSearchRef.current = true;
         setLocalEnabledTools((prev) => ({
           ...prev,
           internetSearch: checked,
           imageSearch: checked,
-        })),
+        }));
+      },
     },
     {
       id: 'imageGeneration' as const,
@@ -204,11 +229,13 @@ export default function AiCreationHomepage() {
       description: isImageGenProviderConfigured
         ? 'Synthesizes custom AI illustrations, mock-ups, and visual assets for the workspace.'
         : 'Requires an image generation provider. Configure in AI Settings.',
-      onToggle: (checked: boolean) =>
+      onToggle: (checked: boolean) => {
+        userToggledImageRef.current = true;
         setLocalEnabledTools((prev) => ({
           ...prev,
           imageGeneration: checked,
-        })),
+        }));
+      },
     },
     {
       id: 'diagramsAndGraphs' as const,

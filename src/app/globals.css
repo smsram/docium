@@ -936,28 +936,28 @@ html[data-compact="true"] .docium-ribbon {
 }
 
 /* Entrance Keyframes */
-@keyframes pptAppear { from { opacity: 0; } to { opacity: 1; } }
-@keyframes pptFade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes pptFlyIn { from { opacity: 0; transform: translate3d(var(--ppt-tx, 0px), var(--ppt-ty, 60px), 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
-@keyframes pptFloatIn { from { opacity: 0; transform: translate3d(0, 32px, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
-@keyframes pptSplit { from { clip-path: inset(0 50% 0 50%); opacity: 0.4; } to { clip-path: inset(0 0 0 0); opacity: 1; } }
+@keyframes pptAppear { from { opacity: 0; } to { opacity: var(--ppt-end-opacity, 1); } }
+@keyframes pptFade { from { opacity: 0; } to { opacity: var(--ppt-end-opacity, 1); } }
+@keyframes pptFlyIn { from { opacity: 0; transform: translate3d(var(--ppt-tx, 0px), var(--ppt-ty, 60px), 0); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0); } }
+@keyframes pptFloatIn { from { opacity: 0; transform: translate3d(0, 32px, 0) scale(0.98); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes pptSplit { from { clip-path: inset(0 50% 0 50%); opacity: 0.4; } to { clip-path: inset(0 0 0 0); opacity: var(--ppt-end-opacity, 1); } }
 @keyframes pptWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
-@keyframes pptShapeReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.4; } to { clip-path: circle(100% at 50% 50%); opacity: 1; } }
-@keyframes pptWheel { from { opacity: 0; transform: rotate(-90deg) scale(0.8); } to { opacity: 1; transform: rotate(0deg) scale(1); } }
-@keyframes pptRandomBars { 0% { opacity: 0; filter: blur(4px); transform: scaleY(0.2); } 100% { opacity: 1; filter: none; transform: scaleY(1); } }
-@keyframes pptGrowTurn { from { opacity: 0; transform: scale(0.35) rotate(-110deg); } to { opacity: 1; transform: scale(1) rotate(0deg); } }
-@keyframes pptZoomIn { from { opacity: 0; transform: scale(0.45); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptSwivel { from { opacity: 0; transform: perspective(600px) rotateY(90deg); } to { opacity: 1; transform: perspective(600px) rotateY(0deg); } }
+@keyframes pptShapeReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.4; } to { clip-path: circle(100% at 50% 50%); opacity: var(--ppt-end-opacity, 1); } }
+@keyframes pptWheel { from { opacity: 0; transform: translate3d(0, 0, 0) rotate(-90deg) scale(0.8); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) rotate(0deg) scale(1); } }
+@keyframes pptRandomBars { 0% { opacity: 0; filter: blur(4px); transform: translate3d(0, 0, 0) scaleY(0.2); } 100% { opacity: var(--ppt-end-opacity, 1); filter: none; transform: translate3d(0, 0, 0) scaleY(1); } }
+@keyframes pptGrowTurn { from { opacity: 0; transform: translate3d(0, 0, 0) scale(0.35) rotate(-110deg); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scale(1) rotate(0deg); } }
+@keyframes pptZoomIn { from { opacity: 0; transform: translate3d(0, 0, 0) scale(0.45); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes pptSwivel { from { opacity: 0; transform: perspective(600px) translate3d(0, 0, 0) rotateY(90deg); } to { opacity: var(--ppt-end-opacity, 1); transform: perspective(600px) translate3d(0, 0, 0) rotateY(0deg); } }
 @keyframes pptBounce {
-  0% { opacity: 0; transform: translateY(-90px); }
-  50% { opacity: 1; transform: translateY(10px); }
-  70% { transform: translateY(-14px); }
-  85% { transform: translateY(5px); }
-  100% { opacity: 1; transform: translateY(0); }
+  0% { opacity: 0; transform: translate3d(0, -90px, 0); }
+  50% { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 10px, 0); }
+  70% { transform: translate3d(0, -14px, 0); }
+  85% { transform: translate3d(0, 5px, 0); }
+  100% { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0); }
 }
-@keyframes pptExpand { from { opacity: 0; transform: scaleX(0.2); } to { opacity: 1; transform: scaleX(1); } }
-@keyframes pptRiseUp { from { opacity: 0; transform: translateY(48px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes pptDrop { from { opacity: 0; transform: translateY(-48px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes pptExpand { from { opacity: 0; transform: translate3d(0, 0, 0) scaleX(0.2); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scaleX(1); } }
+@keyframes pptRiseUp { from { opacity: 0; transform: translate3d(0, 48px, 0); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0); } }
+@keyframes pptDrop { from { opacity: 0; transform: translate3d(0, -48px, 0); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0); } }
 
 /* Emphasis Keyframes */
 @keyframes pptPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.09); } }

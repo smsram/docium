@@ -278,7 +278,14 @@ function applyServerStateToStore(serverState: ServerStatePayload) {
     for (const k of SETTING_KEYS) {
       if (k === 'providers') continue;
       if (k in settings && settings[k] !== undefined) {
-        patch[k] = settings[k];
+        if (k === 'generalSettings' && settings.generalSettings && typeof settings.generalSettings === 'object') {
+          patch[k] = {
+            ...cur.generalSettings,
+            ...(settings.generalSettings as Record<string, unknown>),
+          };
+        } else {
+          patch[k] = settings[k];
+        }
       }
     }
 

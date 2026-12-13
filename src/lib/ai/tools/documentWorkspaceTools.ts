@@ -459,8 +459,89 @@ export const insertTableTool: ToolCatalogEntry = {
   },
 };
 
-import { fetchAndVerifyRemoteImageAsDataUrl, resolveGeneratedImageAsset } from './imageGenTools';
+import {
+  fetchAndVerifyRemoteImageAsDataUrl,
+  resolveGeneratedAssetRefsInText,
+  resolveGeneratedImageAsset,
+} from './imageGenTools';
 import { getOriginalFile } from '@/lib/storage/sourceStorage';
+import { getAuthoritativeState, saveBinaryAsset } from '@/lib/core/workspaceCore';
+
+interface ParsedDocumentImgTag {
+  index: number;
+  src: string;
+  alt: string;
+  title: string;
+  width?: number;
+  height?: number;
+}
+
+function decodeHtmlAttrValue(v: string): string {
+  return (v || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+function extractDocumentImageTags(html: string): ParsedDocumentImgTag[] {
+  const tags = Array.from((html || '').matchAll(/<img\b([^>]*)>/gi));
+  return tags.map((m, index) => {
+    const attrs = m[1] || '';
+    const readAttr = (name: string) => {
+      const am = attrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
+      return decodeHtmlAttrValue(am?.[1] ?? am?.[2] ?? am?.[3] ?? '');
+    };
+    const wRaw = readAttr('width');
+    const hRaw = readAttr('height');
+    return {
+      index,
+      src: readAttr('src'),
+      alt: readAttr('alt'),
+      title: readAttr('title'),
+      ...(wRaw && Number.isFinite(Number(wRaw)) ? { width: Number(wRaw) } : {}),
+      ...(hRaw && Number.isFinite(Number(hRaw)) ? { height: Number(hRaw) } : {}),
+    };
+  });
+}
+
+async function checkDocumentImageHealth(
+  img: ParsedDocumentImgTag,
+  docId: string | undefined,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; reason?: string }> {
+  const src = (img.src || '').trim();
+  if (!src) return { ok: false, reason: 'Empty image src attribute.' };
+  if (/^generated:/i.test(src)) {
+    return { ok: false, reason: `Unresolved generated asset reference "${src}".` };
+  }
+  const embMatch = src.match(/^docium-embedded:\/\/image-(\d+)$/i);
+  if (embMatch) {
+    if (!docId) return { ok: false, reason: 'Unresolved embedded image placeholder.' };
+    try {
+      const persisted = getAuthoritativeState().items?.documents?.find((d) => d.id === docId);
+      const persistedHtml = typeof persisted?.content === 'string' ? persisted.content : '';
+      const largeMatches = persistedHtml
+        ? Array.from(persistedHtml.matchAll(/\bsrc=(["'])(data:[^"']{256,})\1/gi))
+        : [];
+      const realData = largeMatches[parseInt(embMatch[1], 10)]?.[2];
+      if (!realData) {
+        return { ok: false, reason: `Embedded image #${embMatch[1]} missing from saved document.` };
+      }
+      const res = await fetchAndVerifyRemoteImageAsDataUrl(realData, signal);
+      return res.ok ? { ok: true } : { ok: false, reason: res.error };
+    } catch {
+      return { ok: false, reason: 'Failed to verify embedded image data.' };
+    }
+  }
+  if (/^docium-embedded:\/\//i.test(src)) {
+    return { ok: false, reason: `Unresolved embedded placeholder "${src}".` };
+  }
+  const verified = await fetchAndVerifyRemoteImageAsDataUrl(src, signal);
+  return verified.ok ? { ok: true } : { ok: false, reason: verified.error };
+}
 
 function resolveImageForDocumentInsertion(
   rawUrl: string,
@@ -482,9 +563,12 @@ function resolveImageForDocumentInsertion(
     // 1. Check current turn attachments
     for (const att of context.attachments || []) {
       const attId = ((att as any).id || '').trim();
+      const lowerName = (att.name || '').toLowerCase();
+      const lowerStripped = stripped.toLowerCase();
       if (
-        att.name?.toLowerCase() === stripped.toLowerCase() ||
-        (attId && attId.toLowerCase() === stripped.toLowerCase()) ||
+        lowerName === lowerStripped ||
+        (lowerStripped.length > 2 && lowerName.includes(lowerStripped)) ||
+        (attId && attId.toLowerCase() === lowerStripped) ||
         att.url === cand
       ) {
         if (att.dataUrl && /^data:image\//i.test(att.dataUrl)) return att.dataUrl;
@@ -498,6 +582,7 @@ function resolveImageForDocumentInsertion(
         s.id === cand ||
         s.id === stripped ||
         s.title.toLowerCase() === stripped.toLowerCase() ||
+        (stripped.length > 2 && s.title.toLowerCase().includes(stripped.toLowerCase())) ||
         s.sourceUrl === cand
     );
     if (matchedSrc) {
@@ -561,7 +646,15 @@ export const insertImageTool: ToolCatalogEntry = {
       url: {
         type: 'string',
         description:
-          'Generated assetRef (`generated:...`), valid image URL / data URI, or attached image source ID / filename.',
+          'Generated assetRef (`generated:...`), verified image URL (`/api/assets/...` or `https://...`), data URI, or attached image source ID/filename.',
+      },
+      src: {
+        type: 'string',
+        description: 'Alias for url: generated assetRef (`generated:...`), image URL, or data URI.',
+      },
+      imageUrl: {
+        type: 'string',
+        description: 'Alias for url when passing a search_web_images result.',
       },
       sourceId: {
         type: 'string',
@@ -569,50 +662,74 @@ export const insertImageTool: ToolCatalogEntry = {
       },
       alt: { type: 'string', description: 'Accessible alternative text.' },
       title: { type: 'string', description: 'Image title / caption tooltip.' },
+      caption: { type: 'string', description: 'Optional visible figure caption below the image.' },
       width: { type: 'number', description: 'Optional display width in px.' },
-      alignment: { type: 'string', enum: ['left', 'center', 'right'], description: 'Alignment.' },
+      height: { type: 'number', description: 'Optional display height in px.' },
+      alignment: { type: 'string', enum: ['left', 'center', 'right', 'float-left', 'float-right'], description: 'Alignment.' },
       ...UNIVERSAL_ANCHOR_PROPERTIES,
     },
-    required: ['url'],
   },
   execute: async (args, context) => {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
-    const rawUrl = String(args.url || '').trim();
-    const rawSourceId = String(args.sourceId || '').trim();
+    const rawUrl = String(args.url ?? args.src ?? args.imageUrl ?? args.image_url ?? args.assetRef ?? '').trim();
+    const rawSourceId = String(args.sourceId ?? args.source_id ?? args.attachmentId ?? '').trim();
     let url = resolveImageForDocumentInsertion(rawUrl, rawSourceId, context);
-    if (!url) {
+    if (!url || /^docium-embedded:\/\//i.test(url) || /^generated:/i.test(url)) {
       return {
         success: false,
         error:
-          'Could not resolve a valid image URL or attached image binary. Pass a valid data URL, HTTP URL, generated assetRef, or attached image source ID/filename.',
+          'Could not resolve a valid image URL or attached image binary. Pass a valid data URL, HTTP URL, generated assetRef (`generated:...`), `/api/assets/...` URL, or attached image source ID/filename.',
       };
     }
 
-    if (/^https?:\/\//i.test(url)) {
+    if (/^https?:\/\//i.test(url) || /^\/api\/assets\//i.test(url)) {
       const verified = await fetchAndVerifyRemoteImageAsDataUrl(url, context.abortSignal);
-      if (verified.ok) {
+      if (!verified.ok) {
+        return {
+          success: false,
+          error: `Image URL "${rawUrl || url}" failed validation or is unreachable (${verified.error}). Call search_web_images for another verified image or use generate_image instead.`,
+        };
+      }
+      if (/^\/api\/assets\/[a-zA-Z0-9_-]+$/i.test(url)) {
+        // Keep lightweight local workspace asset path as-is
+      } else if (verified.bytes) {
+        try {
+          url = saveBinaryAsset(verified.bytes, verified.mimeType).url;
+        } catch {
+          url = verified.dataUrl;
+        }
+      } else {
         url = verified.dataUrl;
       }
     }
 
     const res = await editorRegistry.executeAction(
       'insert_document_image',
-      { url, alt: args.alt, title: args.title, width: args.width, alignment: args.alignment, ...pickAnchorPayload(args) },
+      {
+        url,
+        alt: args.alt,
+        title: args.title,
+        caption: args.caption,
+        width: args.width,
+        height: args.height,
+        alignment: args.alignment,
+        ...pickAnchorPayload(args),
+      },
       val.docId
     );
     if (!res.success) return { success: false, error: res.error || 'Failed to insert image.' };
     const isRemoteInput = /^https?:\/\//i.test(rawUrl);
     return {
       success: true,
-      data: { url: rawUrl.startsWith('generated:') ? rawUrl : 'embedded-image', alt: args.alt, title: args.title },
+      data: { url: rawUrl.startsWith('generated:') || url.startsWith('/api/assets/') ? url : 'embedded-image', alt: args.alt, title: args.title },
       ...(isRemoteInput
         ? {
             structuredBlock: {
               type: 'image' as const,
               image: {
                 id: `docimg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                url: rawUrl,
+                url,
                 prompt: String(args.title || args.alt || 'Web image'),
                 aspectRatio: '16:9' as const,
                 provider: 'Web Image',
@@ -835,7 +952,7 @@ export const appendContentTool: ToolCatalogEntry = {
   execute: async (args, context) => {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
-    const content = String(args.content || '').trim();
+    const content = resolveGeneratedAssetRefsInText(String(args.content || '').trim());
     if (!content) return { success: false, error: 'Content cannot be empty.' };
 
     const res = await editorRegistry.executeAction(
@@ -867,7 +984,7 @@ export const prependContentTool: ToolCatalogEntry = {
   execute: async (args, context) => {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
-    const content = String(args.content || '').trim();
+    const content = resolveGeneratedAssetRefsInText(String(args.content || '').trim());
     if (!content) return { success: false, error: 'Content cannot be empty.' };
 
     const res = await editorRegistry.executeAction('prepend_to_document', { content }, val.docId);
@@ -1970,35 +2087,138 @@ export const replaceImageTool: ToolCatalogEntry = {
   id: 'replace_image',
   name: 'replace_image',
   label: 'Replace Image',
-  description: 'Replace an embedded image source, alt text, or caption.',
+  description:
+    'Replace an embedded or broken image source (`newSrc`/`url`/`src`/`sourceId`), alt text, or caption by `imageIndex`, `oldSrc`, `oldAlt`, or `replaceBroken: true`.',
   category: 'media_management',
   workspace: ['doc'],
   risk: 'modifying',
   availability: 'implemented',
+  aliases: ['fix broken image', 'swap document image', 'update image source', 'replace broken image'],
+  keywords: ['replace', 'image', 'broken', 'fix', 'swap', 'alt', 'src', 'url'],
   parameters: {
     type: 'object',
     properties: {
-      imageIndex: { type: 'number', description: 'Index of image to replace.' },
-      oldSrc: { type: 'string', description: 'Existing image src.' },
-      newSrc: { type: 'string', description: 'New image src URL.' },
+      imageIndex: { type: 'number', description: 'Zero-based index of the image to replace (from list_document_images).' },
+      oldSrc: { type: 'string', description: 'Existing image src URL to replace.' },
+      oldAlt: { type: 'string', description: 'Existing image alt text (or substring) to match when index/oldSrc is unknown.' },
+      replaceBroken: { type: 'boolean', description: 'If true (or if omitted without index/oldSrc), automatically targets the first broken image.' },
+      newSrc: { type: 'string', description: 'New verified image URL (`/api/assets/...` or `https://...`), `generated:...`, or data URI.' },
+      url: { type: 'string', description: 'Alias for newSrc.' },
+      src: { type: 'string', description: 'Alias for newSrc.' },
+      imageUrl: { type: 'string', description: 'Alias for newSrc.' },
+      sourceId: { type: 'string', description: 'Optional attached source ID or filename to replace the image with.' },
       alt: { type: 'string', description: 'Updated alt text.' },
       title: { type: 'string', description: 'Updated title.' },
+      caption: { type: 'string', description: 'Updated caption.' },
+      width: { type: 'number', description: 'Optional width in px.' },
+      height: { type: 'number', description: 'Optional height in px.' },
+      alignment: { type: 'string', enum: ['left', 'center', 'right', 'float-left', 'float-right'] },
     },
-    required: ['newSrc'],
+    required: [],
   },
   execute: async (args, context) => {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
 
-    const res = await editorRegistry.executeAction('replace_image', {
-      imageIndex: args.imageIndex,
-      oldSrc: args.oldSrc,
-      newSrc: args.newSrc,
-      alt: args.alt,
-      title: args.title,
-    }, val.docId);
+    const rawNewSrc = String(args.newSrc ?? args.url ?? args.src ?? args.imageUrl ?? args.newUrl ?? args.assetRef ?? '').trim();
+    const rawSourceId = String(args.sourceId ?? args.source_id ?? args.attachmentId ?? '').trim();
+    let resolvedNewSrc: string | undefined = undefined;
+
+    if (rawNewSrc || rawSourceId) {
+      const cand = resolveImageForDocumentInsertion(rawNewSrc, rawSourceId, context);
+      if (!cand || /^docium-embedded:\/\//i.test(cand) || /^generated:/i.test(cand)) {
+        return {
+          success: false,
+          error: `Could not resolve replacement image "${rawNewSrc || rawSourceId}". Pass a verified imageUrl from search_web_images, a generated assetRef, or a valid attached sourceId.`,
+        };
+      }
+      let nextUrl = cand;
+      if (/^https?:\/\//i.test(nextUrl) || /^\/api\/assets\//i.test(nextUrl)) {
+        const verified = await fetchAndVerifyRemoteImageAsDataUrl(nextUrl, context.abortSignal);
+        if (!verified.ok) {
+          return {
+            success: false,
+            error: `Replacement image URL "${rawNewSrc || nextUrl}" is blocked or unreachable (${verified.error}). Choose another image URL.`,
+          };
+        }
+        if (/^\/api\/assets\/[a-zA-Z0-9_-]+$/i.test(nextUrl)) {
+          // keep local asset URL
+        } else if (verified.bytes) {
+          try {
+            nextUrl = saveBinaryAsset(verified.bytes, verified.mimeType).url;
+          } catch {
+            nextUrl = verified.dataUrl;
+          }
+        } else {
+          nextUrl = verified.dataUrl;
+        }
+      }
+      resolvedNewSrc = nextUrl;
+    }
+
+    if (
+      resolvedNewSrc === undefined &&
+      args.alt === undefined &&
+      args.title === undefined &&
+      args.caption === undefined &&
+      args.width === undefined &&
+      args.height === undefined &&
+      args.alignment === undefined
+    ) {
+      return {
+        success: false,
+        error: 'Provide newSrc (or url/src/sourceId) or image metadata (alt/title/caption/width/alignment) to update.',
+      };
+    }
+
+    let targetImageIndex = typeof args.imageIndex === 'number' ? args.imageIndex : undefined;
+    let targetOldSrc = args.oldSrc ? String(args.oldSrc).trim() : undefined;
+    const oldAlt = args.oldAlt ? String(args.oldAlt).trim() : undefined;
+
+    if (targetImageIndex === undefined && !targetOldSrc && !oldAlt) {
+      // Automatically detect the first broken image if replacing without explicit index/oldSrc
+      const docImgs = extractDocumentImageTags(context.activeDocument?.content || '');
+      if (docImgs.length === 0) {
+        return { success: false, error: 'No images found in the active document.' };
+      }
+      const statuses = await Promise.all(
+        docImgs.map((img) => checkDocumentImageHealth(img, val.docId, context.abortSignal))
+      );
+      const firstBrokenIdx = statuses.findIndex((s) => !s.ok);
+      if (args.replaceBroken && firstBrokenIdx === -1) {
+        return { success: false, error: 'No broken images were detected in the active document.' };
+      }
+      targetImageIndex = firstBrokenIdx !== -1 ? firstBrokenIdx : 0;
+    }
+
+    const res = await editorRegistry.executeAction(
+      'replace_image',
+      {
+        ...(targetImageIndex !== undefined ? { imageIndex: targetImageIndex } : {}),
+        ...(targetOldSrc ? { oldSrc: targetOldSrc } : {}),
+        ...(oldAlt ? { oldAlt } : {}),
+        ...(resolvedNewSrc !== undefined ? { newSrc: resolvedNewSrc } : {}),
+        ...(args.alt !== undefined ? { alt: args.alt } : {}),
+        ...(args.title !== undefined ? { title: args.title } : {}),
+        ...(args.caption !== undefined ? { caption: args.caption } : {}),
+        ...(args.width !== undefined ? { width: args.width } : {}),
+        ...(args.height !== undefined ? { height: args.height } : {}),
+        ...(args.alignment !== undefined ? { alignment: args.alignment } : {}),
+      },
+      val.docId
+    );
     if (!res.success) return { success: false, error: res.error || 'Failed to replace image.' };
-    return { success: true, data: { newSrc: args.newSrc }, activitySummary: 'Replaced embedded image' };
+    return {
+      success: true,
+      data: {
+        imageIndex: targetImageIndex,
+        ...(resolvedNewSrc ? { newSrc: resolvedNewSrc } : {}),
+      },
+      activitySummary:
+        resolvedNewSrc !== undefined
+          ? `Replaced image${targetImageIndex !== undefined ? ` #${targetImageIndex}` : ''}`
+          : 'Updated image metadata',
+    };
   },
 };
 
@@ -3628,28 +3848,63 @@ export const listDocumentImagesTool: ToolCatalogEntry = {
   id: 'list_document_images',
   name: 'list_document_images',
   label: 'List Document Images',
-  description: 'List all images embedded in the document with their index, source, and alt text.',
+  description:
+    'List all images embedded in the document with their index, src, alt text, inspectId (for inspect_source_image), and live reachability/health status to locate broken images.',
   category: 'media_management',
   workspace: ['doc'],
   risk: 'read_only',
   availability: 'implemented',
-  parameters: { type: 'object', properties: {} },
-  execute: async (_args, context) => {
+  aliases: ['find broken images', 'check broken images', 'list embedded images', 'inspect document images'],
+  keywords: ['image', 'images', 'broken', 'missing', 'list', 'find', 'check', 'audit', 'media'],
+  parameters: {
+    type: 'object',
+    properties: {
+      onlyBroken: {
+        type: 'boolean',
+        description: 'If true, returns only images that failed validation or are broken/unreachable.',
+      },
+    },
+  },
+  execute: async (args, context) => {
     const doc = context.activeDocument;
     if (!doc) return { success: false, error: 'No active document loaded.' };
-    const content = doc.content || '';
-    const imgMatches = Array.from(content.matchAll(/<img[^>]+src="([^">]+)"(?:[^>]*alt="([^">]*)")?/gi));
+    const extracted = extractDocumentImageTags(doc.content || '');
+    const healthChecks = await Promise.all(
+      extracted.map((img) => checkDocumentImageHealth(img, doc.id, context.abortSignal))
+    );
 
-    const images = imgMatches.map((m, idx) => ({
-      index: idx,
-      src: m[1],
-      alt: m[2] || '',
-    }));
+    const audited = extracted.map((img, idx) => {
+      const h = healthChecks[idx];
+      return {
+        index: img.index,
+        inspectId: `doc-image-${img.index}`,
+        src: img.src,
+        alt: img.alt,
+        title: img.title,
+        status: h.ok ? ('ok' as const) : ('broken' as const),
+        isBroken: !h.ok,
+        ...(h.reason ? { reason: h.reason } : {}),
+      };
+    });
+
+    const brokenImages = audited.filter((i) => i.isBroken);
+    const brokenIndices = brokenImages.map((i) => i.index);
+    const returned = args.onlyBroken ? brokenImages : audited;
 
     return {
       success: true,
-      data: { images, count: images.length },
-      activitySummary: `Found ${images.length} images in document`,
+      data: {
+        count: audited.length,
+        okCount: audited.length - brokenImages.length,
+        brokenCount: brokenImages.length,
+        brokenIndices,
+        brokenImages,
+        images: returned,
+      },
+      activitySummary:
+        brokenImages.length > 0
+          ? `Found ${audited.length} images in document (${brokenImages.length} broken at index ${brokenIndices.join(', ')})`
+          : `Found ${audited.length} healthy images in document`,
     };
   },
 };

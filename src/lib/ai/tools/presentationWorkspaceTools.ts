@@ -175,7 +175,7 @@ async function resolveImageForSlide(
         return { ok: true, dataUrl: matchedSrc.sourceUrl };
       }
       const embUrl = matchedSrc.extractedImages?.find((img) =>
-        /^(?:data:image\/|https?:\/\/)/i.test(img.url || '')
+        /^(?:data:image\/|https?:\/\/|\/api\/assets\/)/i.test(img.url || '')
       )?.url;
       if (embUrl) {
         if (embUrl.startsWith('data:image/')) return { ok: true, dataUrl: embUrl };
@@ -204,8 +204,8 @@ async function resolveImageForSlide(
       return { ok: true, dataUrl: `data:${mime};base64,${directStored.buffer.toString('base64')}` };
     }
 
-    // 6. Remote HTTP(S) image URL — verify binary image header and convert to data URI so it never renders broken/corrupted!
-    if (/^https?:\/\//i.test(cand)) {
+    // 6. Local workspace asset or remote HTTP(S) image URL — verify binary image header and convert to data URI so it never renders broken/corrupted!
+    if (/^(?:https?:\/\/|\/api\/assets\/)/i.test(cand)) {
       const verified = await fetchAndVerifyRemoteImageAsDataUrl(cand, context.abortSignal);
       if (verified.ok) {
         return { ok: true, dataUrl: verified.dataUrl };

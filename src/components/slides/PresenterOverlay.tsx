@@ -191,7 +191,7 @@ function buildVirtualSceneSlide(baseSlide: SlidePage, stateIdx: number, docTheme
         return {
           ...stripped,
           width: isAct ? 22 : 20.5,
-          height: isAct ? 14.8 : 13.8,
+          height: isAct ? 15.8 : 14.8,
           borderColor: isAct ? accent : `${accent}66`,
           borderWidth: isAct ? 2 : 1.2,
           opacity: isAct ? 1 : 0.86,
@@ -418,10 +418,24 @@ export function RenderSlideStage({
       const opChanged = Math.abs(fromOp - toOp) > 0.01;
       const morphDur = Math.max(460, transDur);
       const morphEasing = 'cubic-bezier(0.22, 1, 0.36, 1)';
+      const isTextLayoutEl =
+        toEl.type === 'text' ||
+        toEl.type === 'title' ||
+        toEl.type === 'subtitle' ||
+        toEl.type === 'equation' ||
+        toEl.type === 'code';
+      const fromTextSig = fromEl.cardData
+        ? `${fromEl.cardData.variant || ''}|${fromEl.cardData.eyebrow || ''}|${fromEl.cardData.title || ''}|${fromEl.cardData.body || ''}`
+        : (fromEl.content || '').trim();
+      const toTextSig = toEl.cardData
+        ? `${toEl.cardData.variant || ''}|${toEl.cardData.eyebrow || ''}|${toEl.cardData.title || ''}|${toEl.cardData.body || ''}`
+        : (toEl.content || '').trim();
+      const contentChanged = fromTextSig !== toTextSig;
+      const widthDelta = Math.abs(fromEl.width - toEl.width);
 
-      if (sizeChanged) {
-        // Animate actual layout geometry (left/top/width/height) instead of FLIP scale(sx, sy)
-        // so card borders, corner radii, images, and typography never distort or snap on finish.
+      // Text-based elements NEVER animate layout width/height so words never auto-wrap mid-animation
+      // or jump at animation end; they keep toEl's exact placed box and move purely via GPU transform.
+      if (sizeChanged && !isTextLayoutEl) {
         const fromFrame: Keyframe = {
           left: `${fromEl.x}%`,
           top: `${fromEl.y}%`,
@@ -449,14 +463,31 @@ export function RenderSlideStage({
             fill: 'backwards',
           })
         );
-      } else if (posChanged || rotChanged || opChanged) {
+
+        // When a card changes size significantly or swaps copy/variant, smoothly reveal settled text
+        // instead of wrapping text line-by-line on every intermediate width frame.
+        const cardContentNode = node.querySelector<HTMLElement>('[data-morph-card-content="true"]');
+        if (cardContentNode && toOp > 0.05 && (widthDelta > 3 || contentChanged)) {
+          anims.push(
+            cardContentNode.animate(
+              [{ opacity: 0 }, { opacity: 0, offset: 0.34 }, { opacity: 1 }],
+              {
+                duration: morphDur,
+                easing: morphEasing,
+                fill: 'backwards',
+              }
+            )
+          );
+        }
+      } else if (posChanged || rotChanged || opChanged || contentChanged) {
+        const startOp = isTextLayoutEl && contentChanged && toOp > 0.05 ? Math.min(fromOp, 0.08) : fromOp;
         anims.push(
           node.animate(
             [
               {
                 transform: `${persp}translate3d(${dxPx}px, ${dyPx}px, 0) rotate(${fromRot}deg)${rot3dFrom}`,
                 transformOrigin: 'center center',
-                opacity: fromOp,
+                opacity: startOp,
               },
               {
                 transform: `${persp}translate3d(0px, 0px, 0) rotate(${toRot}deg)${rot3dTo}`,
@@ -557,14 +588,16 @@ export function RenderSlideStage({
       );
     }
 
-    // Smoothly fade in unmatched visible elements during object Morph (skipping opacity-0 ghosts)
+    // Smoothly fade in unmatched visible elements during object Morph (skipping ghosts and elements
+    // already driven by CSS entrance animations so transforms never fight or snap on finish)
     const enterNodes = stageEl.querySelectorAll<HTMLElement>('[data-morph-enter="true"]');
     enterNodes.forEach((node, idx) => {
-      if (node.dataset.morphGhost === 'true') return;
+      if (node.dataset.morphGhost === 'true' || node.dataset.hasEntranceAnim === 'true') return;
+      const targetOp = Number(node.dataset.targetOpacity ?? '1');
       const anim = node.animate(
         [
           { opacity: 0, transform: 'translate3d(0, 14px, 0) scale(0.98)' },
-          { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+          { opacity: Number.isFinite(targetOp) ? targetOp : 1, transform: 'translate3d(0, 0, 0) scale(1)' },
         ],
         {
           duration: Math.max(360, Math.round(transDur * 0.72)),
@@ -667,12 +700,13 @@ export function RenderSlideStage({
         style={{ background: isContentPush ? 'transparent' : bg }}
         className="absolute inset-0 z-[2] overflow-hidden"
       >
-        <div ref={canonicalWrapRef} className="absolute inset-0">
+        <div ref={canonicalWrapRef} className="absolute inset-0 overflow-hidden">
           <div
             style={{
               width: `${canonicalW}px`,
               height: `${canonicalH}px`,
-              zoom: stageScale,
+              transform: `scale(${stageScale})`,
+              transformOrigin: 'top left',
               WebkitFontSmoothing: 'antialiased',
               MozOsxFontSmoothing: 'grayscale',
             }}
@@ -728,6 +762,7 @@ export function RenderSlideStage({
 
           // Zero-conflict guarantee: actively morphed elements use WAAPI Morph instead of conflicting CSS entrance keyframes
           const suppressEntranceCss = isMorphMatched && anim?.category === 'entrance';
+          const targetOpacity = el.opacity ?? 1;
           const animProps =
             anim && isTriggered && !suppressEntranceCss && !isGhost
               ? getAnimationCssProps(
@@ -736,7 +771,8 @@ export function RenderSlideStage({
                   anim.durationMs,
                   anim.delayMs,
                   anim.motionX,
-                  anim.motionY
+                  anim.motionY,
+                  targetOpacity
                 )
               : null;
 
@@ -771,6 +807,8 @@ export function RenderSlideStage({
               data-morph-id={isMorphMatched ? el.morphId : undefined}
               data-morph-enter={isMorphEnter ? 'true' : undefined}
               data-morph-ghost={isGhost ? 'true' : undefined}
+              data-has-entrance-anim={Boolean(animProps && isEntrance) ? 'true' : undefined}
+              data-target-opacity={String(el.opacity ?? 1)}
               onClick={
                 isJumpClickable
                   ? (e) => {
@@ -791,10 +829,10 @@ export function RenderSlideStage({
                 height: `${el.height}%`,
                 zIndex: el.zIndex ?? 1,
                 opacity: el.opacity ?? 1,
-                // Keep uniform GPU compositing & identical font antialiasing before, during, and after animations
+                // Keep uniform GPU compositing & identical transform grammar before, during, and after animations
                 transform: hasLiveObjectMorph
                   ? elTransformParts.length
-                    ? elTransformParts.join(' ')
+                    ? `${has3dRot ? `perspective(${el.perspective || 900}px) ` : ''}translate3d(0, 0, 0) ${elTransformParts.filter((p) => !p.startsWith('perspective(')).join(' ')}`
                     : 'translate3d(0, 0, 0)'
                   : 'translate3d(0, 0, 0)',
                 backfaceVisibility: 'hidden',

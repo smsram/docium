@@ -36,6 +36,7 @@ $DestLauncher = Join-Path $OutDir "launcher"
 New-Item -ItemType Directory -Force -Path $DestLauncher | Out-Null
 Copy-Item -Path (Join-Path $Root "launcher\server-wrapper.mjs") -Destination $DestLauncher -Force
 Copy-Item -Path (Join-Path $Root "LICENSE") -Destination $OutDir -Force
+[System.IO.File]::WriteAllText((Join-Path $OutDir ".docium-installer-type"), "windows-portable", [System.Text.UTF8Encoding]::new($false))
 
 $IconPath = Join-Path $Root "installer\docium.ico"
 if (Test-Path $IconPath) {

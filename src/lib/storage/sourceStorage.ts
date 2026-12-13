@@ -192,8 +192,8 @@ export function getOriginalFile(
           const meta: StoredFileMetadata = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ candidateMetaPath, 'utf-8'));
           if (
             meta.workspaceId === workspaceId &&
-            (meta.sourceId.toLowerCase() === target.toLowerCase() ||
-              meta.filename.toLowerCase() === target.toLowerCase())
+            (String(meta.sourceId || '').toLowerCase() === target.toLowerCase() ||
+              String(meta.filename || '').toLowerCase() === target.toLowerCase())
           ) {
             const binPath = candidateMetaPath.replace(/\.meta\.json$/, '.bin');
             if (fs.existsSync(/*turbopackIgnore: true*/ binPath)) {
