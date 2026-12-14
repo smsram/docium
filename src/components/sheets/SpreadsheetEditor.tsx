@@ -1712,6 +1712,20 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
               updateSheetData(doc.id, currentSheet.id, { charts });
               pulseSaved();
             }}
+            onUpdateFloatingElement={(elementId, patch) => {
+              pushUndoSnapshot();
+              const floatingElements = (currentSheet.floatingElements || []).map((el) =>
+                el.id === elementId ? { ...el, ...patch } : el
+              );
+              updateSheetData(doc.id, currentSheet.id, { floatingElements });
+              pulseSaved();
+            }}
+            onDeleteFloatingElement={(elementId) => {
+              pushUndoSnapshot();
+              const floatingElements = (currentSheet.floatingElements || []).filter((el) => el.id !== elementId);
+              updateSheetData(doc.id, currentSheet.id, { floatingElements });
+              pulseSaved();
+            }}
             onExpandGrid={(addRows, addCols) => {
               pushUndoSnapshot();
               updateSheetData(doc.id, currentSheet.id, {
@@ -1798,18 +1812,42 @@ export function SpreadsheetEditor({ sheetDocId, showBackToHome = false }: Spread
           getActiveDocumentContext={() => {
             const overview = sheetRegistry.summarizeActiveWorkbook(doc.id);
             const liveSheetsPayload = doc.sheets.map((s) => {
-              const cellsSummary: Record<string, { v: string; d: string; f?: string }> = {};
-              const entries = Object.entries(s.cells).slice(0, 600);
+              const cellsSummary: Record<string, { v: string; d: string; f?: string; style?: Record<string, unknown> }> = {};
+              const entries = Object.entries(s.cells).slice(0, 4000);
               for (const [k, c] of entries) {
-                if (!c.value && !c.image && !c.sparkline) continue;
+                if (!c.value && !c.image && !c.sparkline && !c.bg && !c.bold) continue;
                 const evalV = evaluatedMap.get(`${s.id}::${k}`) ?? c.value ?? '';
+                const { value: _val, format: _fmt, ...restStyle } = c;
+                const hasStyle = Object.keys(restStyle).length > 0;
                 cellsSummary[k] = {
                   v: c.image ? '[image]' : c.sparkline ? `[sparkline:${c.sparkline.range}]` : c.value || '',
                   d: c.image ? '[image]' : formatCellValue(evalV, c),
                   ...(c.format && c.format !== 'general' ? { f: c.format } : {}),
+                  ...(hasStyle ? { style: restStyle } : {}),
                 };
               }
-              return { id: s.id, name: s.name, rowCount: s.rowCount, colCount: s.colCount, cells: cellsSummary };
+              return {
+                id: s.id,
+                name: s.name,
+                rowCount: s.rowCount,
+                colCount: s.colCount,
+                colProps: s.colProps,
+                rowProps: s.rowProps,
+                frozenPanes: s.frozenPanes,
+                conditionalFormats: s.conditionalFormats,
+                mergedRanges: s.mergedRanges,
+                charts: s.charts,
+                floatingElements: s.floatingElements,
+                namedRanges: s.namedRanges,
+                autoFilterRange: s.autoFilterRange,
+                activeFilters: s.activeFilters,
+                gridlinesVisible: s.gridlinesVisible,
+                headingsVisible: s.headingsVisible,
+                protected: s.protected,
+                tabColor: s.tabColor,
+                hidden: s.hidden,
+                cells: cellsSummary,
+              };
             });
             return {
               id: doc.id,

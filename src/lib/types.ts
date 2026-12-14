@@ -351,6 +351,7 @@ export interface SheetChart {
   type: 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
   title: string;
   dataRange: string;      // e.g. "A1:E5"
+  anchorCell?: string;    // optional top-left anchor cell e.g. "H6"
   x?: number;             // px offset on grid
   y?: number;             // px offset on grid
   width?: number;         // px width
@@ -358,6 +359,45 @@ export interface SheetChart {
   showLegend?: boolean;
   showDataLabels?: boolean;
   palette?: string;
+}
+
+export type SheetFloatingElementKind = 'text_box' | 'callout' | 'kpi_card' | 'shape' | 'image';
+
+export type SheetFloatingShapeKind =
+  | 'rectangle'
+  | 'rounded'
+  | 'pill'
+  | 'circle'
+  | 'diamond'
+  | 'arrow_right'
+  | 'banner'
+  | 'badge';
+
+export interface SheetFloatingElement {
+  id: string;
+  kind: SheetFloatingElementKind;
+  shape?: SheetFloatingShapeKind;
+  title?: string;
+  text?: string;
+  subtitle?: string;
+  src?: string;
+  alt?: string;
+  fit?: 'contain' | 'cover';
+  anchorCell?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bg?: string;
+  color?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  borderRadius?: number;
+  fontSize?: number;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+  opacity?: number;
+  zIndex?: number;
 }
 
 export interface SheetData {
@@ -373,6 +413,7 @@ export interface SheetData {
   conditionalFormats?: ConditionalFormat[];
   mergedRanges?: string[];               // e.g. ["A1:C1", "D2:E3"]
   charts?: SheetChart[];
+  floatingElements?: SheetFloatingElement[];
   namedRanges?: Record<string, string>;  // e.g. { "Revenue": "B2:E2" }
   autoFilterRange?: string;              // e.g. "A1:F1"
   activeFilters?: Record<string, string[]>; // col letter -> allowed display values

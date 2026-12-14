@@ -532,7 +532,12 @@ export async function validateCloudflarePayload(payload: Record<string, unknown>
             };
           }
 
-          imageMimeTypes.push(mimeType);
+          const actualMime = val.mimeType || mimeType;
+          if (actualMime !== mimeType && typeof part.image_url === 'object' && part.image_url) {
+            (part.image_url as { url?: string }).url = `data:${actualMime};base64,${base64Data}`;
+          }
+
+          imageMimeTypes.push(actualMime);
           totalBase64Length += base64Data.length;
         }
       }

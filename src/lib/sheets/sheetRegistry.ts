@@ -6,11 +6,15 @@ import {
   EditorActionResult,
   SheetChart,
   SheetData,
+  SheetFloatingElement,
+  SheetFloatingElementKind,
+  SheetFloatingShapeKind,
   SpreadsheetItem,
 } from '@/lib/types';
 import {
   colIndexToLetter,
   colLetterToIndex,
+  computeNonOverlappingFloatingPosition,
   expandRangeCoords,
   formatCoord,
   formatRange,
@@ -18,6 +22,7 @@ import {
   normalizeRange,
   parseCoord,
   parseRange,
+  resolveCellPixelPosition,
 } from './cellUtils';
 import { evaluateWorkbook } from './formulaEngine';
 import { extractNumericValue, formatCellValue } from './numberFormat';
@@ -28,95 +33,213 @@ export interface SheetLiveHooks {
   onExport?: (format: 'xlsx' | 'csv' | 'tsv' | 'html') => void;
 }
 
-class SpreadsheetEditorRegistry {
-  private hooks = new Map<string, SheetLiveHooks>();
-  private batchDepth = new Map<string, number>();
-  private batchSnapshotTaken = new Map<string, boolean>();
+export interface SheetStoreMutator {
+  updateSpreadsheet: (sheetDocId: string, updates: Partial<SpreadsheetItem>) => void;
+  updateSheetData: (sheetDocId: string, sheetId: string, updates: Partial<SheetData>) => void;
+  updateSheetCells: (sheetDocId: string, sheetId: string, updates: Record<string, Partial<CellData> | null>) => void;
+  addSheetTab: (sheetDocId: string, name: string) => string;
+  renameSheetTab: (sheetDocId: string, sheetId: string, name: string) => void;
+  duplicateSheetTab: (sheetDocId: string, sheetId: string) => void;
+  deleteSheetTab: (sheetDocId: string, sheetId: string) => void;
+  setSheetTabColor: (sheetDocId: string, sheetId: string, color?: string) => void;
+}
 
-  public register(sheetDocId: string, hooks: SheetLiveHooks) {
-    this.hooks.set(sheetDocId, hooks);
-  }
+function createShadowSheetMutator(
+  initialDoc: SpreadsheetItem,
+  onCommitDoc: (nextDoc: SpreadsheetItem) => void
+): { getDoc: () => SpreadsheetItem; mutator: SheetStoreMutator } {
+  let liveDoc: SpreadsheetItem = {
+    ...initialDoc,
+    sheets: initialDoc.sheets.map((s) => ({ ...s, cells: { ...s.cells } })),
+  };
+  const commit = (next: SpreadsheetItem) => {
+    liveDoc = { ...next, updatedAt: new Date().toISOString() };
+    onCommitDoc(liveDoc);
+  };
+  const mutator: SheetStoreMutator = {
+    updateSpreadsheet: (_id, updates) => {
+      commit({ ...liveDoc, ...updates });
+    },
+    updateSheetData: (_id, sheetId, updates) => {
+      commit({
+        ...liveDoc,
+        sheets: liveDoc.sheets.map((s) => (s.id === sheetId ? { ...s, ...updates } : s)),
+      });
+    },
+    updateSheetCells: (_id, sheetId, updates) => {
+      commit({
+        ...liveDoc,
+        sheets: liveDoc.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const nextCells = { ...s.cells };
+          for (const [coord, patch] of Object.entries(updates)) {
+            if (patch === null) {
+              delete nextCells[coord];
+            } else {
+              const existing = nextCells[coord] || { value: '' };
+              nextCells[coord] = { ...existing, ...patch };
+            }
+          }
+          return { ...s, cells: nextCells };
+        }),
+      });
+    },
+    addSheetTab: (_id, name) => {
+      const newTabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      commit({
+        ...liveDoc,
+        sheets: [
+          ...liveDoc.sheets,
+          { id: newTabId, name, rowCount: 100, colCount: 26, gridlinesVisible: true, headingsVisible: true, cells: {} },
+        ],
+        activeSheetId: newTabId,
+      });
+      return newTabId;
+    },
+    renameSheetTab: (_id, sheetId, name) => {
+      commit({
+        ...liveDoc,
+        sheets: liveDoc.sheets.map((s) => (s.id === sheetId ? { ...s, name } : s)),
+      });
+    },
+    duplicateSheetTab: (_id, sheetId) => {
+      const src = liveDoc.sheets.find((s) => s.id === sheetId);
+      if (!src) return;
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const copy: SheetData = JSON.parse(JSON.stringify(src));
+      copy.id = newId;
+      copy.name = `${src.name} (Copy)`;
+      commit({
+        ...liveDoc,
+        sheets: [...liveDoc.sheets, copy],
+        activeSheetId: newId,
+      });
+    },
+    deleteSheetTab: (_id, sheetId) => {
+      if (liveDoc.sheets.length <= 1) return;
+      const remaining = liveDoc.sheets.filter((s) => s.id !== sheetId);
+      const nextActive = liveDoc.activeSheetId === sheetId ? remaining[0]?.id || '' : liveDoc.activeSheetId;
+      commit({
+        ...liveDoc,
+        sheets: remaining,
+        activeSheetId: nextActive,
+      });
+    },
+    setSheetTabColor: (_id, sheetId, color) => {
+      commit({
+        ...liveDoc,
+        sheets: liveDoc.sheets.map((s) => (s.id === sheetId ? { ...s, tabColor: color } : s)),
+      });
+    },
+  };
+  return { getDoc: () => liveDoc, mutator };
+}
 
-  public unregister(sheetDocId: string) {
-    this.hooks.delete(sheetDocId);
-  }
+function clampNumber(val: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
 
-  public getHooks(sheetDocId: string): SheetLiveHooks | undefined {
-    return this.hooks.get(sheetDocId);
-  }
-
-  /**
-   * Begins an AI or multi-step batch so all subsequent mutations collapse into ONE undo unit.
-   */
-  public beginAiBatch(sheetDocId: string) {
-    const cur = this.batchDepth.get(sheetDocId) || 0;
-    if (cur === 0) {
-      this.batchSnapshotTaken.set(sheetDocId, false);
-    }
-    this.batchDepth.set(sheetDocId, cur + 1);
-  }
-
-  public endAiBatch(sheetDocId: string) {
-    const cur = this.batchDepth.get(sheetDocId) || 0;
-    if (cur <= 1) {
-      this.batchDepth.delete(sheetDocId);
-      this.batchSnapshotTaken.delete(sheetDocId);
-    } else {
-      this.batchDepth.set(sheetDocId, cur - 1);
-    }
-  }
-
-  private captureBeforeMutation(sheetDocId: string, hook?: SheetLiveHooks) {
-    const depth = this.batchDepth.get(sheetDocId) || 0;
-    if (depth > 0) {
-      if (!this.batchSnapshotTaken.get(sheetDocId)) {
-        this.batchSnapshotTaken.set(sheetDocId, true);
-        hook?.onBeforeMutation?.();
-      }
-      return;
-    }
-    hook?.onBeforeMutation?.();
-  }
-
-  public executeSheetAction(
-    action: string,
-    payload: Record<string, unknown>,
-    sheetDocId: string
-  ): EditorActionResult {
-    const store = useWorkspaceStore.getState();
-    const doc = store.sheets.find((s) => s.id === sheetDocId);
-    if (!doc) {
-      return { success: false, error: `Active spreadsheet "${sheetDocId}" not found.` };
-    }
-
-    const hook = this.hooks.get(sheetDocId);
-    const wrappedHook: SheetLiveHooks | undefined = hook
-      ? {
-          ...hook,
-          onBeforeMutation: () => this.captureBeforeMutation(sheetDocId, hook),
+export function summarizeWorkbookDoc(doc: SpreadsheetItem) {
+  const evalMap = evaluateWorkbook({ sheets: doc.sheets, activeSheetId: doc.activeSheetId, namedRanges: doc.namedRanges });
+  return {
+    title: doc.title,
+    activeSheetId: doc.activeSheetId,
+    namedRanges: doc.namedRanges || {},
+    sheets: doc.sheets.map((s) => {
+      let populated = 0;
+      let formulas = 0;
+      const sampleHeaders: Record<string, string> = {};
+      for (const [k, c] of Object.entries(s.cells)) {
+        if (c.value) populated++;
+        if (c.value?.startsWith('=')) formulas++;
+        if (/^[A-Z]+1$/.test(k) && c.value) {
+          sampleHeaders[k] = formatCellValue(evalMap.get(`${s.id}::${k}`) ?? c.value, c);
         }
-      : undefined;
-    const targetSheetName = typeof payload.sheetName === 'string' ? payload.sheetName.trim() : '';
-    const sheet =
-      (targetSheetName
-        ? doc.sheets.find((s) => s.name.toLowerCase() === targetSheetName.toLowerCase() || s.id === targetSheetName)
-        : undefined) ||
-      doc.sheets.find((s) => s.id === doc.activeSheetId) ||
-      doc.sheets[0];
+      }
+      return {
+        id: s.id,
+        name: s.name,
+        rowCount: s.rowCount,
+        colCount: s.colCount,
+        populatedCells: populated,
+        formulaCount: formulas,
+        charts: (s.charts || []).length,
+        chartItems: (s.charts || []).map((c) => ({
+          id: c.id,
+          type: c.type,
+          title: c.title,
+          dataRange: c.dataRange,
+          anchorCell: c.anchorCell,
+          x: c.x,
+          y: c.y,
+          width: c.width,
+          height: c.height,
+        })),
+        floatingElements: (s.floatingElements || []).length,
+        floatingItems: (s.floatingElements || []).map((el) => ({
+          id: el.id,
+          kind: el.kind,
+          title: el.title,
+          anchorCell: el.anchorCell,
+          x: el.x,
+          y: el.y,
+          width: el.width,
+          height: el.height,
+        })),
+        frozenPanes: s.frozenPanes,
+        autoFilterRange: s.autoFilterRange,
+        protected: Boolean(s.protected),
+        row1Headers: sampleHeaders,
+      };
+    }),
+  };
+}
 
-    if (!sheet && action !== 'manage_sheet_tabs') {
-      return { success: false, error: 'No active worksheet found.' };
-    }
+export function executeSheetActionWithMutator(
+  doc: SpreadsheetItem,
+  action: string,
+  payload: Record<string, unknown>,
+  store: SheetStoreMutator,
+  hook?: SheetLiveHooks
+): EditorActionResult {
+  const targetSheetName = typeof payload.sheetName === 'string' ? payload.sheetName.trim() : '';
+  const sheet =
+    (targetSheetName
+      ? doc.sheets.find((s) => s.name.toLowerCase() === targetSheetName.toLowerCase() || s.id === targetSheetName)
+      : undefined) ||
+    doc.sheets.find((s) => s.id === doc.activeSheetId) ||
+    doc.sheets[0];
 
-    const notifyMutated = () => {
-      wrappedHook?.onAfterMutation?.();
-    };
-    const beforeMutate = () => {
-      wrappedHook?.onBeforeMutation?.();
-    };
+  if (!sheet && action !== 'manage_sheet_tabs' && action !== 'rename_spreadsheet' && action !== 'rename_workbook') {
+    return { success: false, error: 'No active worksheet found.' };
+  }
 
-    try {
-      switch (action) {
+  const notifyMutated = () => {
+    hook?.onAfterMutation?.();
+  };
+  const beforeMutate = () => {
+    hook?.onBeforeMutation?.();
+  };
+
+  try {
+    switch (action) {
+      case 'rename_spreadsheet':
+      case 'rename_workbook': {
+        const nextTitle = String(payload.title || payload.newTitle || '').trim();
+        if (!nextTitle) {
+          return { success: false, error: 'A non-empty workbook title is required.' };
+        }
+        beforeMutate();
+        store.updateSpreadsheet(doc.id, { title: nextTitle });
+        notifyMutated();
+        return {
+          success: true,
+          summary: `Renamed workbook to "${nextTitle}".`,
+          data: { title: nextTitle },
+        };
+      }
         case 'set_sheet_cells': {
           beforeMutate();
           const updates: Record<string, Partial<CellData> | null> = {};
@@ -552,26 +675,236 @@ class SpreadsheetEditorRegistry {
         case 'insert_sheet_chart': {
           beforeMutate();
           if (payload.deleteChartId) {
-            const charts = (sheet.charts || []).filter((c) => c.id !== payload.deleteChartId);
+            const targetId = String(payload.deleteChartId).trim();
+            const existingCharts = sheet.charts || [];
+            const charts = existingCharts.filter((c) => c.id !== targetId);
+            if (charts.length === existingCharts.length) {
+              return { success: false, error: `Chart "${targetId}" was not found on "${sheet.name}".` };
+            }
             store.updateSheetData(doc.id, sheet.id, { charts });
-            return { success: true, summary: 'Removed chart from sheet.' };
+            notifyMutated();
+            return { success: true, summary: `Removed chart "${targetId}" from "${sheet.name}".`, data: { deletedChartId: targetId } };
           }
+
+          if (payload.updateChartId) {
+            const targetId = String(payload.updateChartId).trim();
+            const existingCharts = sheet.charts || [];
+            const idx = existingCharts.findIndex((c) => c.id === targetId);
+            if (idx === -1) {
+              return { success: false, error: `Chart "${targetId}" was not found on "${sheet.name}".` };
+            }
+            const prev = existingCharts[idx];
+            const anchorCell = typeof payload.anchorCell === 'string' && payload.anchorCell.trim()
+              ? payload.anchorCell.trim().toUpperCase()
+              : undefined;
+            const anchorPos = anchorCell ? resolveCellPixelPosition(sheet, anchorCell) : null;
+            if (anchorCell && !anchorPos) {
+              return { success: false, error: `Invalid anchorCell coordinate "${anchorCell}".` };
+            }
+            const nextWidth = payload.width !== undefined ? clampNumber(payload.width, prev.width ?? 460, 200, 1400) : prev.width;
+            const nextHeight = payload.height !== undefined ? clampNumber(payload.height, prev.height ?? 310, 140, 900) : prev.height;
+            const nextX = typeof payload.x === 'number'
+              ? Math.max(0, Math.round(payload.x))
+              : anchorPos
+                ? anchorPos.x
+                : prev.x;
+            const nextY = typeof payload.y === 'number'
+              ? Math.max(0, Math.round(payload.y))
+              : anchorPos
+                ? anchorPos.y
+                : prev.y;
+            const updated: SheetChart = {
+              ...prev,
+              ...(payload.chartType ? { type: payload.chartType as SheetChart['type'] } : {}),
+              ...(payload.title !== undefined ? { title: String(payload.title) } : {}),
+              ...(payload.dataRange ? { dataRange: String(payload.dataRange).toUpperCase() } : {}),
+              ...(payload.palette ? { palette: String(payload.palette) } : {}),
+              ...(typeof payload.showLegend === 'boolean' ? { showLegend: payload.showLegend } : {}),
+              ...(typeof payload.showDataLabels === 'boolean' ? { showDataLabels: payload.showDataLabels } : {}),
+              ...(anchorCell ? { anchorCell } : {}),
+              x: nextX,
+              y: nextY,
+              width: nextWidth,
+              height: nextHeight,
+            };
+            const charts = existingCharts.map((c, i) => (i === idx ? updated : c));
+            store.updateSheetData(doc.id, sheet.id, { charts });
+            notifyMutated();
+            return {
+              success: true,
+              summary: `Updated chart "${updated.title}" (${updated.id}) to (${updated.x}, ${updated.y}, ${updated.width}x${updated.height}).`,
+              data: { chart: updated },
+            };
+          }
+
+          const width = clampNumber(payload.width, 460, 200, 1400);
+          const height = clampNumber(payload.height, 310, 140, 900);
+          const anchorCell = typeof payload.anchorCell === 'string' && payload.anchorCell.trim()
+            ? payload.anchorCell.trim().toUpperCase()
+            : undefined;
+          const anchorPos = anchorCell ? resolveCellPixelPosition(sheet, anchorCell) : null;
+          if (anchorCell && !anchorPos) {
+            return { success: false, error: `Invalid anchorCell coordinate "${anchorCell}".` };
+          }
+          const autoPos =
+            typeof payload.x === 'number' && typeof payload.y === 'number'
+              ? null
+              : anchorPos || computeNonOverlappingFloatingPosition(sheet, width, height);
+          const x = typeof payload.x === 'number' ? Math.max(0, Math.round(payload.x)) : (autoPos?.x ?? 420);
+          const y = typeof payload.y === 'number' ? Math.max(0, Math.round(payload.y)) : (autoPos?.y ?? 60);
+
           const chart: SheetChart = {
-            id: `sc-${Date.now()}`,
+            id: typeof payload.chartId === 'string' && payload.chartId.trim()
+              ? payload.chartId.trim()
+              : `sc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             type: (payload.chartType as SheetChart['type']) || 'column',
             title: String(payload.title || 'Worksheet Chart'),
             dataRange: String(payload.dataRange || 'A1:E6').toUpperCase(),
             palette: String(payload.palette || 'forest'),
             showLegend: payload.showLegend !== false,
             showDataLabels: Boolean(payload.showDataLabels),
-            x: typeof payload.x === 'number' ? payload.x : 420,
-            y: typeof payload.y === 'number' ? payload.y : 60 + ((sheet.charts?.length || 0) * 40),
-            width: typeof payload.width === 'number' ? payload.width : 460,
-            height: typeof payload.height === 'number' ? payload.height : 310,
+            ...(anchorCell ? { anchorCell } : {}),
+            x,
+            y,
+            width,
+            height,
           };
           store.updateSheetData(doc.id, sheet.id, { charts: [...(sheet.charts || []), chart] });
           notifyMutated();
-          return { success: true, summary: `Inserted ${chart.type} chart "${chart.title}" for range ${chart.dataRange}.` };
+          return {
+            success: true,
+            summary: `Inserted ${chart.type} chart "${chart.title}" at ${anchorCell ? `${anchorCell} ` : ''}(${x}, ${y}, ${width}x${height}).`,
+            data: { chart },
+          };
+        }
+
+        case 'insert_sheet_floating_element': {
+          beforeMutate();
+          const existing = sheet.floatingElements || [];
+          if (payload.deleteElementId) {
+            const targetId = String(payload.deleteElementId).trim();
+            const remaining = existing.filter((el) => el.id !== targetId);
+            if (remaining.length === existing.length) {
+              return { success: false, error: `Floating element "${targetId}" was not found on "${sheet.name}".` };
+            }
+            store.updateSheetData(doc.id, sheet.id, { floatingElements: remaining });
+            notifyMutated();
+            return {
+              success: true,
+              summary: `Deleted floating element "${targetId}" from "${sheet.name}".`,
+              data: { deletedElementId: targetId },
+            };
+          }
+
+          if (payload.updateElementId) {
+            const targetId = String(payload.updateElementId).trim();
+            const idx = existing.findIndex((el) => el.id === targetId);
+            if (idx === -1) {
+              return { success: false, error: `Floating element "${targetId}" was not found on "${sheet.name}".` };
+            }
+            const prev = existing[idx];
+            const anchorCell = typeof payload.anchorCell === 'string' && payload.anchorCell.trim()
+              ? payload.anchorCell.trim().toUpperCase()
+              : undefined;
+            const anchorPos = anchorCell ? resolveCellPixelPosition(sheet, anchorCell) : null;
+            if (anchorCell && !anchorPos) {
+              return { success: false, error: `Invalid anchorCell coordinate "${anchorCell}".` };
+            }
+            const width = payload.width !== undefined ? clampNumber(payload.width, prev.width, 80, 1400) : prev.width;
+            const height = payload.height !== undefined ? clampNumber(payload.height, prev.height, 40, 900) : prev.height;
+            const x = typeof payload.x === 'number' ? Math.max(0, Math.round(payload.x)) : (anchorPos ? anchorPos.x : prev.x);
+            const y = typeof payload.y === 'number' ? Math.max(0, Math.round(payload.y)) : (anchorPos ? anchorPos.y : prev.y);
+            const updated: SheetFloatingElement = {
+              ...prev,
+              ...(payload.kind ? { kind: payload.kind as SheetFloatingElementKind } : {}),
+              ...(payload.shape ? { shape: payload.shape as SheetFloatingShapeKind } : {}),
+              ...(payload.title !== undefined ? { title: String(payload.title) } : {}),
+              ...(payload.text !== undefined ? { text: String(payload.text) } : {}),
+              ...(payload.subtitle !== undefined ? { subtitle: String(payload.subtitle) } : {}),
+              ...(payload.src !== undefined ? { src: String(payload.src) } : {}),
+              ...(payload.alt !== undefined ? { alt: String(payload.alt) } : {}),
+              ...(payload.fit === 'cover' || payload.fit === 'contain' ? { fit: payload.fit } : {}),
+              ...(payload.bg !== undefined ? { bg: String(payload.bg) } : {}),
+              ...(payload.color !== undefined ? { color: String(payload.color) } : {}),
+              ...(payload.borderColor !== undefined ? { borderColor: String(payload.borderColor) } : {}),
+              ...(payload.borderWidth !== undefined ? { borderWidth: Number(payload.borderWidth) } : {}),
+              ...(payload.borderRadius !== undefined ? { borderRadius: Number(payload.borderRadius) } : {}),
+              ...(payload.fontSize !== undefined ? { fontSize: Number(payload.fontSize) } : {}),
+              ...(typeof payload.bold === 'boolean' ? { bold: payload.bold } : {}),
+              ...(payload.align === 'left' || payload.align === 'center' || payload.align === 'right' ? { align: payload.align } : {}),
+              ...(typeof payload.opacity === 'number' ? { opacity: Math.max(0.1, Math.min(1, payload.opacity)) } : {}),
+              ...(typeof payload.zIndex === 'number' ? { zIndex: Math.round(payload.zIndex) } : {}),
+              ...(anchorCell ? { anchorCell } : {}),
+              x,
+              y,
+              width,
+              height,
+            };
+            store.updateSheetData(doc.id, sheet.id, {
+              floatingElements: existing.map((el, i) => (i === idx ? updated : el)),
+            });
+            notifyMutated();
+            return {
+              success: true,
+              summary: `Updated floating ${updated.kind} "${updated.title || updated.id}" at (${x}, ${y}, ${width}x${height}).`,
+              data: { floatingElement: updated },
+            };
+          }
+
+          const kind = (String(payload.kind || 'callout') as SheetFloatingElementKind);
+          const defaultW = kind === 'kpi_card' ? 240 : kind === 'image' ? 320 : 280;
+          const defaultH = kind === 'kpi_card' ? 116 : kind === 'image' ? 200 : 140;
+          const width = clampNumber(payload.width, defaultW, 80, 1400);
+          const height = clampNumber(payload.height, defaultH, 40, 900);
+          const anchorCell = typeof payload.anchorCell === 'string' && payload.anchorCell.trim()
+            ? payload.anchorCell.trim().toUpperCase()
+            : undefined;
+          const anchorPos = anchorCell ? resolveCellPixelPosition(sheet, anchorCell) : null;
+          if (anchorCell && !anchorPos) {
+            return { success: false, error: `Invalid anchorCell coordinate "${anchorCell}".` };
+          }
+          const autoPos =
+            typeof payload.x === 'number' && typeof payload.y === 'number'
+              ? null
+              : anchorPos || computeNonOverlappingFloatingPosition(sheet, width, height);
+          const x = typeof payload.x === 'number' ? Math.max(0, Math.round(payload.x)) : (autoPos?.x ?? 420);
+          const y = typeof payload.y === 'number' ? Math.max(0, Math.round(payload.y)) : (autoPos?.y ?? 60);
+
+          const element: SheetFloatingElement = {
+            id: typeof payload.elementId === 'string' && payload.elementId.trim()
+              ? payload.elementId.trim()
+              : `sf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind,
+            ...(payload.shape ? { shape: payload.shape as SheetFloatingShapeKind } : {}),
+            ...(payload.title !== undefined ? { title: String(payload.title) } : {}),
+            ...(payload.text !== undefined ? { text: String(payload.text) } : {}),
+            ...(payload.subtitle !== undefined ? { subtitle: String(payload.subtitle) } : {}),
+            ...(payload.src !== undefined ? { src: String(payload.src) } : {}),
+            ...(payload.alt !== undefined ? { alt: String(payload.alt) } : {}),
+            ...(payload.fit === 'cover' || payload.fit === 'contain' ? { fit: payload.fit } : {}),
+            ...(anchorCell ? { anchorCell } : {}),
+            x,
+            y,
+            width,
+            height,
+            ...(payload.bg !== undefined ? { bg: String(payload.bg) } : {}),
+            ...(payload.color !== undefined ? { color: String(payload.color) } : {}),
+            ...(payload.borderColor !== undefined ? { borderColor: String(payload.borderColor) } : {}),
+            ...(payload.borderWidth !== undefined ? { borderWidth: Number(payload.borderWidth) } : {}),
+            ...(payload.borderRadius !== undefined ? { borderRadius: Number(payload.borderRadius) } : {}),
+            ...(payload.fontSize !== undefined ? { fontSize: Number(payload.fontSize) } : {}),
+            ...(typeof payload.bold === 'boolean' ? { bold: payload.bold } : {}),
+            ...(payload.align === 'left' || payload.align === 'center' || payload.align === 'right' ? { align: payload.align } : {}),
+            ...(typeof payload.opacity === 'number' ? { opacity: Math.max(0.1, Math.min(1, payload.opacity)) } : {}),
+            ...(typeof payload.zIndex === 'number' ? { zIndex: Math.round(payload.zIndex) } : {}),
+          };
+          store.updateSheetData(doc.id, sheet.id, { floatingElements: [...existing, element] });
+          notifyMutated();
+          return {
+            success: true,
+            summary: `Inserted floating ${kind} "${element.title || element.text?.slice(0, 30) || element.id}" at ${anchorCell ? `${anchorCell} ` : ''}(${x}, ${y}, ${width}x${height}).`,
+            data: { floatingElement: element },
+          };
         }
 
         case 'insert_cell_image': {
@@ -780,43 +1113,96 @@ class SpreadsheetEditorRegistry {
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to apply spreadsheet edit.' };
     }
+}
+
+export function executeSheetActionOnDoc(
+  doc: SpreadsheetItem,
+  action: string,
+  payload: Record<string, unknown>,
+  onCommitDoc: (nextDoc: SpreadsheetItem) => void,
+  hook?: SheetLiveHooks
+): EditorActionResult {
+  const { mutator } = createShadowSheetMutator(doc, onCommitDoc);
+  return executeSheetActionWithMutator(doc, action, payload, mutator, hook);
+}
+
+class SpreadsheetEditorRegistry {
+  private hooks = new Map<string, SheetLiveHooks>();
+  private batchDepth = new Map<string, number>();
+  private batchSnapshotTaken = new Map<string, boolean>();
+
+  public register(sheetDocId: string, hooks: SheetLiveHooks) {
+    this.hooks.set(sheetDocId, hooks);
+  }
+
+  public unregister(sheetDocId: string) {
+    this.hooks.delete(sheetDocId);
+  }
+
+  public getHooks(sheetDocId: string): SheetLiveHooks | undefined {
+    return this.hooks.get(sheetDocId);
+  }
+
+  /**
+   * Begins an AI or multi-step batch so all subsequent mutations collapse into ONE undo unit.
+   */
+  public beginAiBatch(sheetDocId: string) {
+    const cur = this.batchDepth.get(sheetDocId) || 0;
+    if (cur === 0) {
+      this.batchSnapshotTaken.set(sheetDocId, false);
+    }
+    this.batchDepth.set(sheetDocId, cur + 1);
+  }
+
+  public endAiBatch(sheetDocId: string) {
+    const cur = this.batchDepth.get(sheetDocId) || 0;
+    if (cur <= 1) {
+      this.batchDepth.delete(sheetDocId);
+      this.batchSnapshotTaken.delete(sheetDocId);
+    } else {
+      this.batchDepth.set(sheetDocId, cur - 1);
+    }
+  }
+
+  private captureBeforeMutation(sheetDocId: string, hook?: SheetLiveHooks) {
+    const depth = this.batchDepth.get(sheetDocId) || 0;
+    if (depth > 0) {
+      if (!this.batchSnapshotTaken.get(sheetDocId)) {
+        this.batchSnapshotTaken.set(sheetDocId, true);
+        hook?.onBeforeMutation?.();
+      }
+      return;
+    }
+    hook?.onBeforeMutation?.();
+  }
+
+  public executeSheetAction(
+    action: string,
+    payload: Record<string, unknown>,
+    sheetDocId: string
+  ): EditorActionResult {
+    const store = useWorkspaceStore.getState();
+    const doc = store.sheets.find((s) => s.id === sheetDocId);
+    if (!doc) {
+      return { success: false, error: `Active spreadsheet "${sheetDocId}" not found.` };
+    }
+
+    const hook = this.hooks.get(sheetDocId);
+    const wrappedHook: SheetLiveHooks | undefined = hook
+      ? {
+          ...hook,
+          onBeforeMutation: () => this.captureBeforeMutation(sheetDocId, hook),
+        }
+      : undefined;
+
+    return executeSheetActionWithMutator(doc, action, payload, store, wrappedHook);
   }
 
   public summarizeActiveWorkbook(sheetDocId: string) {
     const store = useWorkspaceStore.getState();
     const doc = store.sheets.find((s) => s.id === sheetDocId);
     if (!doc) return null;
-    const evalMap = evaluateWorkbook({ sheets: doc.sheets, activeSheetId: doc.activeSheetId, namedRanges: doc.namedRanges });
-    return {
-      title: doc.title,
-      activeSheetId: doc.activeSheetId,
-      namedRanges: doc.namedRanges || {},
-      sheets: doc.sheets.map((s) => {
-        let populated = 0;
-        let formulas = 0;
-        const sampleHeaders: Record<string, string> = {};
-        for (const [k, c] of Object.entries(s.cells)) {
-          if (c.value) populated++;
-          if (c.value?.startsWith('=')) formulas++;
-          if (/^[A-Z]+1$/.test(k) && c.value) {
-            sampleHeaders[k] = formatCellValue(evalMap.get(`${s.id}::${k}`) ?? c.value, c);
-          }
-        }
-        return {
-          id: s.id,
-          name: s.name,
-          rowCount: s.rowCount,
-          colCount: s.colCount,
-          populatedCells: populated,
-          formulaCount: formulas,
-          charts: (s.charts || []).length,
-          frozenPanes: s.frozenPanes,
-          autoFilterRange: s.autoFilterRange,
-          protected: Boolean(s.protected),
-          row1Headers: sampleHeaders,
-        };
-      }),
-    };
+    return summarizeWorkbookDoc(doc);
   }
 }
 

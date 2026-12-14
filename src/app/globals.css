@@ -944,7 +944,7 @@ html[data-compact="true"] .docium-ribbon {
 @keyframes pptWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @keyframes pptShapeReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.4; } to { clip-path: circle(100% at 50% 50%); opacity: var(--ppt-end-opacity, 1); } }
 @keyframes pptWheel { from { opacity: 0; transform: translate3d(0, 0, 0) rotate(-90deg) scale(0.8); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) rotate(0deg) scale(1); } }
-@keyframes pptRandomBars { 0% { opacity: 0; filter: blur(4px); transform: translate3d(0, 0, 0) scaleY(0.2); } 100% { opacity: var(--ppt-end-opacity, 1); filter: none; transform: translate3d(0, 0, 0) scaleY(1); } }
+@keyframes pptRandomBars { 0% { opacity: 0; transform: translate3d(0, 0, 0) scaleY(0.2); } 100% { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scaleY(1); } }
 @keyframes pptGrowTurn { from { opacity: 0; transform: translate3d(0, 0, 0) scale(0.35) rotate(-110deg); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scale(1) rotate(0deg); } }
 @keyframes pptZoomIn { from { opacity: 0; transform: translate3d(0, 0, 0) scale(0.45); } to { opacity: var(--ppt-end-opacity, 1); transform: translate3d(0, 0, 0) scale(1); } }
 @keyframes pptSwivel { from { opacity: 0; transform: perspective(600px) translate3d(0, 0, 0) rotateY(90deg); } to { opacity: var(--ppt-end-opacity, 1); transform: perspective(600px) translate3d(0, 0, 0) rotateY(0deg); } }
@@ -1046,20 +1046,20 @@ html[data-compact="true"] .docium-ribbon {
 .ppt-anim-path_arc { animation-name: pptMotionArc; animation-timing-function: ease-in-out; }
 .ppt-anim-path_loop { animation-name: pptMotionLoop; animation-timing-function: ease-in-out; }
 
-/* Slide Transitions */
-@keyframes pptTransPush { from { opacity: 0.3; transform: translateX(100%); } to { opacity: 1; transform: translateX(0); } }
-@keyframes pptTransWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
-@keyframes pptTransSplit { from { clip-path: inset(0 50% 0 50%); } to { clip-path: inset(0 0 0 0); } }
-@keyframes pptTransReveal { from { opacity: 0; transform: scale(1.06); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptTransCover { from { transform: translateX(65%); opacity: 0.5; } to { transform: translateX(0); opacity: 1; } }
-@keyframes pptTransFlash { 0% { filter: brightness(2.6); opacity: 0; } 50% { filter: brightness(1.8); opacity: 1; } 100% { filter: brightness(1); opacity: 1; } }
-@keyframes pptTransFlip { from { opacity: 0; transform: perspective(1200px) rotateY(-85deg); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg); } }
-@keyframes pptTransCube { from { opacity: 0; transform: perspective(1200px) rotateY(65deg) scale(0.92); } to { opacity: 1; transform: perspective(1200px) rotateY(0deg) scale(1); } }
-@keyframes pptTransZoom { from { opacity: 0; transform: scale(0.75); } to { opacity: 1; transform: scale(1); } }
-@keyframes pptTransMorph { from { opacity: 0.4; filter: blur(4px); transform: translate3d(0, 0, 0) scale(0.97); } to { opacity: 1; filter: none; transform: translate3d(0, 0, 0) scale(1); } }
-@keyframes pptTransCircularReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.7; } to { clip-path: circle(145% at 50% 50%); opacity: 1; } }
-@keyframes pptTransCurtain { 0% { clip-path: inset(0 50% 0 50%); opacity: 0.4; transform: scale(1.03); } 100% { clip-path: inset(0 0 0 0); opacity: 1; transform: scale(1); } }
-@keyframes pptTransDoor { 0% { opacity: 0; transform: perspective(1400px) rotateY(-68deg) scale(0.92); transform-origin: left center; } 100% { opacity: 1; transform: perspective(1400px) rotateY(0deg) scale(1); transform-origin: left center; } }
+/* Slide Transitions — uniform GPU translate3d without costly fullscreen blur filter swaps */
+@keyframes pptTransPush { from { opacity: 0.35; transform: translate3d(100%, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+@keyframes pptTransWipe { from { clip-path: inset(0 100% 0 0); transform: translate3d(0, 0, 0); } to { clip-path: inset(0 0 0 0); transform: translate3d(0, 0, 0); } }
+@keyframes pptTransSplit { from { clip-path: inset(0 50% 0 50%); transform: translate3d(0, 0, 0); } to { clip-path: inset(0 0 0 0); transform: translate3d(0, 0, 0); } }
+@keyframes pptTransReveal { from { opacity: 0; transform: translate3d(0, 0, 0) scale(1.04); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes pptTransCover { from { transform: translate3d(65%, 0, 0); opacity: 0.5; } to { transform: translate3d(0, 0, 0); opacity: 1; } }
+@keyframes pptTransFlash { 0% { opacity: 0; } 50% { opacity: 0.9; } 100% { opacity: 1; } }
+@keyframes pptTransFlip { from { opacity: 0; transform: perspective(1200px) translate3d(0, 0, 0) rotateY(-85deg); } to { opacity: 1; transform: perspective(1200px) translate3d(0, 0, 0) rotateY(0deg); } }
+@keyframes pptTransCube { from { opacity: 0; transform: perspective(1200px) translate3d(0, 0, 0) rotateY(65deg) scale(0.92); } to { opacity: 1; transform: perspective(1200px) translate3d(0, 0, 0) rotateY(0deg) scale(1); } }
+@keyframes pptTransZoom { from { opacity: 0; transform: translate3d(0, 0, 0) scale(0.75); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes pptTransMorph { from { opacity: 0.35; transform: translate3d(0, 0, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes pptTransCircularReveal { from { clip-path: circle(0% at 50% 50%); opacity: 0.7; transform: translate3d(0, 0, 0); } to { clip-path: circle(145% at 50% 50%); opacity: 1; transform: translate3d(0, 0, 0); } }
+@keyframes pptTransCurtain { 0% { clip-path: inset(0 50% 0 50%); opacity: 0.4; transform: translate3d(0, 0, 0) scale(1.03); } 100% { clip-path: inset(0 0 0 0); opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes pptTransDoor { 0% { opacity: 0; transform: perspective(1400px) translate3d(0, 0, 0) rotateY(-68deg) scale(0.92); transform-origin: left center; } 100% { opacity: 1; transform: perspective(1400px) translate3d(0, 0, 0) rotateY(0deg) scale(1); transform-origin: left center; } }
 
 .ppt-trans-cut { animation: pptAppear 120ms steps(1, end) both; }
 .ppt-trans-fade, .ppt-trans-dissolve { animation: pptFade var(--ppt-trans-dur, 500ms) ease-out both; }

@@ -1,4 +1,4 @@
-import { extractPdfDocument, optimizeImageBufferForVision } from '../pdf/pdfService';
+import { extractPdfDocument, optimizeImageBufferForVision, detectImageMimeFromBuffer } from '../pdf/pdfService';
 import {
   parseSpreadsheetBuffer,
   parsePresentationBuffer,
@@ -541,8 +541,10 @@ export async function parseUploadedFile(
     const arrayBuf = await file.arrayBuffer();
     const rawBuf = Buffer.from(arrayBuf);
     const cleanExt = ext.toLowerCase();
+    const sniffedMime = detectImageMimeFromBuffer(rawBuf);
     const declaredMime =
-      file.type && file.type !== 'application/octet-stream'
+      sniffedMime ||
+      (file.type && file.type !== 'application/octet-stream'
         ? file.type
         : cleanExt === 'png'
         ? 'image/png'
@@ -550,7 +552,7 @@ export async function parseUploadedFile(
         ? 'image/webp'
         : cleanExt === 'svg'
         ? 'image/svg+xml'
-        : 'image/jpeg';
+        : 'image/jpeg');
 
     const opt = await optimizeImageBufferForVision(rawBuf, declaredMime, { maxDimension: 1568, maxBytes: 900 * 1024 });
     const mime = opt.mimeType || declaredMime;

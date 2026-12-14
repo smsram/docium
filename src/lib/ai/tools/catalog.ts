@@ -26,7 +26,7 @@ import { getAllIndexedImages, getIndexedImageById } from '../images/imageUnderst
 import { getOriginalFile } from '@/lib/storage/sourceStorage';
 import { executeVisionInspection, VisionImageInput } from '../vision/visionRunner';
 import { normalizeBase64DataUrl } from '../adapters/cloudflare';
-import { extractPdfDocument, renderPdfPageToImage, isPdfBuffer } from '../pdf/pdfService';
+import { extractPdfDocument, renderPdfPageToImage, isPdfBuffer, detectImageMimeFromBuffer } from '../pdf/pdfService';
 import {
   querySpreadsheetBuffer,
   parsePresentationBuffer,
@@ -1289,7 +1289,8 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
           continue;
         }
 
-        const mime = storedFile.mimeType || 'image/jpeg';
+        const sniffedMime = detectImageMimeFromBuffer(storedFile.buffer);
+        const mime = sniffedMime || storedFile.mimeType || 'image/jpeg';
         const rawDataUrl = `data:${mime};base64,${storedFile.buffer.toString('base64')}`;
         const dataUrl = normalizeBase64DataUrl(rawDataUrl) || rawDataUrl;
         resolvedImages.push({
@@ -1393,7 +1394,8 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
             getOriginalFile(context.workspaceId, source.id) ||
             getOriginalFile(context.workspaceId, sTitle);
           if (fromStore) {
-            dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
+            const actualStoreMime = detectImageMimeFromBuffer(fromStore.buffer) || fromStore.mimeType || 'image/png';
+            dataUrl = `data:${actualStoreMime};base64,${fromStore.buffer.toString('base64')}`;
           }
         } else if (!dataUrl || !String(dataUrl).startsWith('data:image/')) {
           if (dataUrl && /^(\/api\/assets\/|https?:\/\/)/i.test(String(dataUrl))) {
@@ -1402,14 +1404,20 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
           } else {
             const fromStore = getOriginalFile(context.workspaceId, source.id) || getOriginalFile(context.workspaceId, sTitle);
             if (fromStore) {
-              dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
+              const actualStoreMime = detectImageMimeFromBuffer(fromStore.buffer) || fromStore.mimeType || 'image/png';
+              dataUrl = `data:${actualStoreMime};base64,${fromStore.buffer.toString('base64')}`;
             }
           }
         }
 
-        const normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
+        let normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
         if (normalized) {
-          const mime = source.mimeType || (normalized.match(/^data:([^;]+);/)?.[1] || 'image/jpeg');
+          const b64Part = normalized.match(/^data:([^;]+);base64,([\s\S]+)$/);
+          const sniffedFromData = b64Part ? detectImageMimeFromBuffer(Buffer.from(b64Part[2], 'base64')) : null;
+          const mime = sniffedFromData || b64Part?.[1] || source.mimeType || 'image/png';
+          if (sniffedFromData && b64Part && sniffedFromData !== b64Part[1]) {
+            normalized = `data:${sniffedFromData};base64,${b64Part[2]}`;
+          }
           resolvedImages.push({
             sourceId: source.id,
             filename: sTitle,
@@ -1446,12 +1454,18 @@ export const inspectSourceImageTool: ToolCatalogEntry = {
             getOriginalFile(context.workspaceId, String(dataUrl)) ||
             getOriginalFile(context.workspaceId, (attachment as any).id || attachment.name || '');
           if (fromStore) {
-            dataUrl = `data:${fromStore.mimeType};base64,${fromStore.buffer.toString('base64')}`;
+            const actualStoreMime = detectImageMimeFromBuffer(fromStore.buffer) || fromStore.mimeType || 'image/png';
+            dataUrl = `data:${actualStoreMime};base64,${fromStore.buffer.toString('base64')}`;
           }
         }
-        const normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
+        let normalized = dataUrl ? normalizeBase64DataUrl(String(dataUrl)) : null;
         if (normalized) {
-          const mime = attachment.type || (normalized.match(/^data:([^;]+);/)?.[1] || 'image/jpeg');
+          const b64Part = normalized.match(/^data:([^;]+);base64,([\s\S]+)$/);
+          const sniffedFromData = b64Part ? detectImageMimeFromBuffer(Buffer.from(b64Part[2], 'base64')) : null;
+          const mime = sniffedFromData || b64Part?.[1] || attachment.type || 'image/png';
+          if (sniffedFromData && b64Part && sniffedFromData !== b64Part[1]) {
+            normalized = `data:${sniffedFromData};base64,${b64Part[2]}`;
+          }
           resolvedImages.push({
             sourceId: (attachment as any).id || attachment.name || 'attachment',
             filename: attachment.name || 'attachment',

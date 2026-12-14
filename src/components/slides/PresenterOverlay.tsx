@@ -289,14 +289,13 @@ export function RenderSlideStage({
     isDualPush && (activeTransition?.contentOnly ?? slidesShareBackground(prevSlide, slide))
   );
 
-  // Canonical stage scaling: keep stage wrapper mounted cleanly across transitions
-  // and pass explicit stageScale to SlideThumbnailPreview to prevent frame-0 top-left flash.
+  // Canonical stage scaling: attach canonicalWrapRef on the persistent outer stage wrapper
+  // so ResizeObserver/stageScale NEVER resets across slide or animation transitions.
   const canonicalW = doc.aspectRatio === '4:3' ? 800 : 960;
   const canonicalH = doc.aspectRatio === '4:3' ? 600 : doc.aspectRatio === '16:10' ? 600 : 540;
-  const canonicalWrapRef = useRef<HTMLDivElement>(null);
   const [stageScale, setStageScale] = useState(canonicalW / 960);
   useLayoutEffect(() => {
-    const el = canonicalWrapRef.current;
+    const el = stageNodeRef.current;
     if (!el) return;
     const update = () => {
       const w = el.clientWidth;
@@ -332,6 +331,8 @@ export function RenderSlideStage({
       : transType && transType !== 'none'
       ? `ppt-trans-${transType}`
       : '';
+  const stageWrapperKey =
+    hasLiveObjectMorph || isDualPush || !transClass ? 'stable-stage' : transitionKey;
 
   // Run true 4-way dual-slide WAAPI Push (outgoing prevSlide + incoming curSlide move together as one connected canvas)
   useLayoutEffect(() => {
@@ -433,44 +434,44 @@ export function RenderSlideStage({
       const contentChanged = fromTextSig !== toTextSig;
       const widthDelta = Math.abs(fromEl.width - toEl.width);
 
-      // Text-based elements NEVER animate layout width/height so words never auto-wrap mid-animation
-      // or jump at animation end; they keep toEl's exact placed box and move purely via GPU transform.
+      // Pure GPU-compositor FLIP Morph (translate3d + scale) so 60fps fullscreen & screen recording
+      // never incur layout reflows, border jitter, or post-animation font snap.
+      const sx = sizeChanged && !isTextLayoutEl ? Math.max(0.08, Math.min(8, fromEl.width / Math.max(0.5, toEl.width))) : 1;
+      const sy = sizeChanged && !isTextLayoutEl ? Math.max(0.08, Math.min(8, fromEl.height / Math.max(0.5, toEl.height))) : 1;
+      const scaleChanged = Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005;
+
       if (sizeChanged && !isTextLayoutEl) {
-        const fromFrame: Keyframe = {
-          left: `${fromEl.x}%`,
-          top: `${fromEl.y}%`,
-          width: `${fromEl.width}%`,
-          height: `${fromEl.height}%`,
-          opacity: fromOp,
-        };
-        const toFrame: Keyframe = {
-          left: `${toEl.x}%`,
-          top: `${toEl.y}%`,
-          width: `${toEl.width}%`,
-          height: `${toEl.height}%`,
-          opacity: toOp,
-        };
-        if (rotChanged || has3d || fromRot !== 0 || toRot !== 0) {
-          fromFrame.transform = `${persp}translate3d(0, 0, 0) rotate(${fromRot}deg)${rot3dFrom}`;
-          fromFrame.transformOrigin = 'center center';
-          toFrame.transform = `${persp}translate3d(0, 0, 0) rotate(${toRot}deg)${rot3dTo}`;
-          toFrame.transformOrigin = 'center center';
-        }
+        const scaleFrom = scaleChanged ? ` scale(${sx.toFixed(4)}, ${sy.toFixed(4)})` : '';
+        const scaleTo = scaleChanged ? ' scale(1, 1)' : '';
         anims.push(
-          node.animate([fromFrame, toFrame], {
-            duration: morphDur,
-            easing: morphEasing,
-            fill: 'backwards',
-          })
+          node.animate(
+            [
+              {
+                transform: `${persp}translate3d(${dxPx}px, ${dyPx}px, 0)${scaleFrom} rotate(${fromRot}deg)${rot3dFrom}`,
+                transformOrigin: 'center center',
+                opacity: fromOp,
+              },
+              {
+                transform: `${persp}translate3d(0px, 0px, 0)${scaleTo} rotate(${toRot}deg)${rot3dTo}`,
+                transformOrigin: 'center center',
+                opacity: toOp,
+              },
+            ],
+            {
+              duration: morphDur,
+              easing: morphEasing,
+              fill: 'backwards',
+            }
+          )
         );
 
-        // When a card changes size significantly or swaps copy/variant, smoothly reveal settled text
-        // instead of wrapping text line-by-line on every intermediate width frame.
+        // When a card changes size significantly or swaps copy/variant, cross-fade settled content cleanly
+        // so typography never stretches horizontally/vertically during GPU scale.
         const cardContentNode = node.querySelector<HTMLElement>('[data-morph-card-content="true"]');
         if (cardContentNode && toOp > 0.05 && (widthDelta > 3 || contentChanged)) {
           anims.push(
             cardContentNode.animate(
-              [{ opacity: 0 }, { opacity: 0, offset: 0.34 }, { opacity: 1 }],
+              [{ opacity: 0 }, { opacity: 0, offset: 0.36 }, { opacity: 1 }],
               {
                 duration: morphDur,
                 easing: morphEasing,
@@ -648,16 +649,19 @@ export function RenderSlideStage({
       style={{
         background: bg,
         ['--ppt-trans-dur' as any]: `${transDur}ms`,
+        contain: 'layout paint',
       }}
       className={`relative w-full ${aspectClass} overflow-hidden`}
     >
       <div
-        key={transitionKey}
+        key={stageWrapperKey}
         style={{
           background: bg,
           ['--ppt-trans-dur' as any]: `${transDur}ms`,
           WebkitFontSmoothing: 'antialiased',
           transform: 'translate3d(0, 0, 0)',
+          backfaceVisibility: 'hidden',
+          willChange: transClass ? 'transform, opacity' : undefined,
         }}
         className={`relative w-full ${aspectClass} overflow-hidden ${transClass}`}
       >
@@ -685,7 +689,11 @@ export function RenderSlideStage({
         />
       )}
       {isDualPush && prevSlide && (
-        <div data-push-prev="true" className="pointer-events-none absolute inset-0 z-[1] overflow-hidden">
+        <div
+          data-push-prev="true"
+          style={{ willChange: 'transform', backfaceVisibility: 'hidden' }}
+          className="pointer-events-none absolute inset-0 z-[1] overflow-hidden"
+        >
           <SlideThumbnailPreview
             doc={doc}
             slide={prevSlide}
@@ -697,10 +705,14 @@ export function RenderSlideStage({
       )}
       <div
         data-push-curr={isDualPush ? 'true' : undefined}
-        style={{ background: isContentPush ? 'transparent' : bg }}
+        style={{
+          background: isContentPush ? 'transparent' : bg,
+          willChange: isDualPush ? 'transform' : undefined,
+          backfaceVisibility: 'hidden',
+        }}
         className="absolute inset-0 z-[2] overflow-hidden"
       >
-        <div ref={canonicalWrapRef} className="absolute inset-0 overflow-hidden">
+        <div className="absolute inset-0 overflow-hidden">
           <div
             style={{
               width: `${canonicalW}px`,
@@ -803,7 +815,7 @@ export function RenderSlideStage({
 
           return (
             <div
-              key={`${el.id}-${isTriggered ? 'on' : 'off'}`}
+              key={el.id}
               data-morph-id={isMorphMatched ? el.morphId : undefined}
               data-morph-enter={isMorphEnter ? 'true' : undefined}
               data-morph-ghost={isGhost ? 'true' : undefined}
@@ -1120,6 +1132,35 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
     }
   }, [steps, revealedCount]);
 
+  // Lock document scroll & preload deck images cleanly so fullscreen screen-recording never flashes or repaints
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const preloadedImgs: HTMLImageElement[] = [];
+    const seenUrls = new Set<string>();
+    const enqueueUrl = (u?: string) => {
+      if (!u || seenUrls.has(u)) return;
+      seenUrls.add(u);
+      const img = new window.Image();
+      img.decoding = 'async';
+      img.src = u;
+      preloadedImgs.push(img);
+    };
+    for (const s of visibleSlides) {
+      enqueueUrl(s.bgImage);
+      for (const el of s.elements) {
+        if (el.type === 'image') enqueueUrl(el.content);
+        if (el.cardData?.imageUrl) enqueueUrl(el.cardData.imageUrl);
+      }
+    }
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      preloadedImgs.length = 0;
+    };
+  }, [visibleSlides]);
+
   // Show bottom-left controls briefly when fullscreen presentation starts, then hide until bottom-left hover
   useEffect(() => {
     if (mode === 'presenter') return;
@@ -1399,7 +1440,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       <div className="w-full h-full flex items-center justify-center">
         <div
           style={{
-            width: 'min(100vw, calc(100vh * 16 / 9))',
+            width: `min(100vw, calc(100vh * ${doc.aspectRatio === '4:3' ? '4 / 3' : doc.aspectRatio === '16:10' ? '16 / 10' : '16 / 9'}))`,
             maxWidth: '100vw',
             maxHeight: '100vh',
           }}
@@ -1425,7 +1466,7 @@ export function PresenterOverlay({ doc, mode, initialSlideIndex, onClose }: Pres
       <div className="group/bl fixed bottom-0 left-0 z-50 p-4 pr-14 pt-12">
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`flex items-center gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 py-1.5 text-[11px] text-white/90 backdrop-blur-md transition-opacity duration-300 shadow-lg ${
+          className={`flex items-center gap-1 rounded-full border border-white/15 bg-black/80 px-2.5 py-1.5 text-[11px] text-white/90 transition-opacity duration-300 shadow-lg ${
             showBottomBarHint
               ? 'opacity-100 pointer-events-auto'
               : 'opacity-0 pointer-events-none group-hover/bl:opacity-100 group-hover/bl:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto'

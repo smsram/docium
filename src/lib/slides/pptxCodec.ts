@@ -135,14 +135,24 @@ function toHex6(color?: string, fallback = '171C19'): string {
   return parseColorWithAlpha(color, fallback).hex;
 }
 
-function buildOoxmlSolidFill(color?: string, fallbackHex = '171C19'): string {
-  const { hex, alphaVal } = parseColorWithAlpha(color, fallbackHex);
-  if (alphaVal === 0) return '<a:noFill/>';
-  const alphaTag = alphaVal !== undefined ? `<a:alpha val="${alphaVal}"/>` : '';
-  return `<a:solidFill><a:srgbClr val="${hex}">${alphaTag}</a:srgbClr></a:solidFill>`;
+function applyOpacityMultiplier(
+  hexAndAlpha: { hex: string; alphaVal?: number },
+  elOpacity = 1
+): { hex: string; alphaVal?: number } {
+  const clampedOp = Math.max(0, Math.min(1, elOpacity));
+  if (clampedOp >= 0.995) return hexAndAlpha;
+  const baseA = hexAndAlpha.alphaVal !== undefined ? hexAndAlpha.alphaVal / 100000 : 1;
+  return { hex: hexAndAlpha.hex, alphaVal: Math.round(baseA * clampedOp * 100000) };
 }
 
-function buildOoxmlGradFillFromCss(gradientCss?: string): string | null {
+function buildOoxmlSolidFill(color?: string, fallbackHex = '171C19', elOpacity = 1): string {
+  const parsed = applyOpacityMultiplier(parseColorWithAlpha(color, fallbackHex), elOpacity);
+  if (parsed.alphaVal === 0) return '<a:noFill/>';
+  const alphaTag = parsed.alphaVal !== undefined ? `<a:alpha val="${parsed.alphaVal}"/>` : '';
+  return `<a:solidFill><a:srgbClr val="${parsed.hex}">${alphaTag}</a:srgbClr></a:solidFill>`;
+}
+
+function buildOoxmlGradFillFromCss(gradientCss?: string, elOpacity = 1): string | null {
   if (!gradientCss || !gradientCss.includes('linear-gradient')) return null;
   const stops = gradientCss.match(/rgba?\([^)]+\)|#[0-9a-fA-F]{3,8}/g);
   if (!stops || stops.length < 2) return null;
@@ -154,9 +164,9 @@ function buildOoxmlGradFillFromCss(gradientCss?: string): string | null {
   const gsXml = stops
     .map((clr, idx) => {
       const pos = Math.round((idx / Math.max(1, stops.length - 1)) * 100000);
-      const { hex, alphaVal } = parseColorWithAlpha(clr, '0F172A');
-      const alphaTag = alphaVal !== undefined ? `<a:alpha val="${alphaVal}"/>` : '';
-      return `<a:gs pos="${pos}"><a:srgbClr val="${hex}">${alphaTag}</a:srgbClr></a:gs>`;
+      const parsed = applyOpacityMultiplier(parseColorWithAlpha(clr, '0F172A'), elOpacity);
+      const alphaTag = parsed.alphaVal !== undefined ? `<a:alpha val="${parsed.alphaVal}"/>` : '';
+      return `<a:gs pos="${pos}"><a:srgbClr val="${parsed.hex}">${alphaTag}</a:srgbClr></a:gs>`;
     })
     .join('');
   return `<a:gradFill flip="none" rotWithShape="1"><a:gsLst>${gsXml}</a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`;
@@ -211,7 +221,6 @@ function mapShapeToOoxmlPreset(kind?: SlideElement['shapeKind']): string {
     case 'connector':
       return 'bentConnector3';
     case 'donut_ring':
-      return 'donut';
     case 'dashed_ring':
       return 'ellipse';
     case 'arc_segment':
@@ -234,99 +243,248 @@ function mapAnimationPresetToOoxml(anim: NonNullable<SlideElement['animation']>)
   presetClass: 'entr' | 'emph' | 'exit' | 'path';
   presetID: number;
   presetSubtype: number;
-  filter?: string;
+  filter: string;
 } {
   const dirSub =
     anim.direction === 'from_left' ? 8 : anim.direction === 'from_right' ? 2 : anim.direction === 'from_top' ? 1 : 4;
+  const wipeFilter =
+    anim.direction === 'from_left'
+      ? 'wipe(right)'
+      : anim.direction === 'from_right'
+      ? 'wipe(left)'
+      : anim.direction === 'from_top'
+      ? 'wipe(down)'
+      : 'wipe(up)';
   if (anim.category === 'emphasis') {
-    if (anim.effect === 'spin') return { presetClass: 'emph', presetID: 8, presetSubtype: 0 };
-    if (anim.effect === 'grow_shrink') return { presetClass: 'emph', presetID: 6, presetSubtype: 0 };
-    return { presetClass: 'emph', presetID: 26, presetSubtype: 0 }; // Pulse
+    if (anim.effect === 'spin') return { presetClass: 'emph', presetID: 8, presetSubtype: 0, filter: 'fade' };
+    if (anim.effect === 'grow_shrink') return { presetClass: 'emph', presetID: 6, presetSubtype: 0, filter: 'fade' };
+    if (anim.effect === 'teeter') return { presetClass: 'emph', presetID: 28, presetSubtype: 0, filter: 'fade' };
+    return { presetClass: 'emph', presetID: 26, presetSubtype: 0, filter: 'fade' };
   }
   if (anim.category === 'exit') {
-    if (anim.effect === 'fly_out') return { presetClass: 'exit', presetID: 2, presetSubtype: dirSub };
-    if (anim.effect === 'zoom_out') return { presetClass: 'exit', presetID: 53, presetSubtype: 16 };
+    if (anim.effect === 'disappear') return { presetClass: 'exit', presetID: 1, presetSubtype: 0, filter: '' };
+    if (anim.effect === 'fly_out' || anim.effect === 'float_out' || anim.effect === 'bounce_out') {
+      return { presetClass: 'exit', presetID: 2, presetSubtype: dirSub, filter: 'fade' };
+    }
+    if (anim.effect === 'wipe_out') return { presetClass: 'exit', presetID: 22, presetSubtype: dirSub, filter: wipeFilter };
+    if (anim.effect === 'split_out') return { presetClass: 'exit', presetID: 16, presetSubtype: 1, filter: 'split(inHorizontal)' };
+    if (anim.effect === 'shape_out') return { presetClass: 'exit', presetID: 49, presetSubtype: 1, filter: 'circle(out)' };
+    if (anim.effect === 'zoom_out' || anim.effect === 'shrink_turn') {
+      return { presetClass: 'exit', presetID: 53, presetSubtype: 16, filter: 'fade' };
+    }
     return { presetClass: 'exit', presetID: 10, presetSubtype: 0, filter: 'fade' };
   }
   if (anim.category === 'motion') {
-    return { presetClass: 'path', presetID: 0, presetSubtype: 0 };
+    return { presetClass: 'path', presetID: 0, presetSubtype: 0, filter: '' };
   }
-  // Entrance presets (native PowerPoint presetIDs)
   switch (anim.effect) {
-    case 'appear': return { presetClass: 'entr', presetID: 1, presetSubtype: 0 };
+    case 'appear':
+      return { presetClass: 'entr', presetID: 1, presetSubtype: 0, filter: '' };
     case 'fly_in':
     case 'float_in':
     case 'rise_up':
-      return { presetClass: 'entr', presetID: 2, presetSubtype: dirSub };
-    case 'wipe': return { presetClass: 'entr', presetID: 22, presetSubtype: dirSub, filter: 'wipe(right)' };
+    case 'drop':
+      return { presetClass: 'entr', presetID: 2, presetSubtype: dirSub, filter: 'fade' };
+    case 'wipe':
+      return { presetClass: 'entr', presetID: 22, presetSubtype: dirSub, filter: wipeFilter };
+    case 'split':
+      return { presetClass: 'entr', presetID: 16, presetSubtype: 1, filter: 'split(outHorizontal)' };
+    case 'shape':
+      return { presetClass: 'entr', presetID: 49, presetSubtype: 1, filter: 'circle(in)' };
     case 'zoom':
     case 'expand':
-      return { presetClass: 'entr', presetID: 53, presetSubtype: 16 };
-    case 'wheel': return { presetClass: 'entr', presetID: 21, presetSubtype: 1, filter: 'wheel(1)' };
-    case 'bounce': return { presetClass: 'entr', presetID: 26, presetSubtype: 0 };
+    case 'grow_turn':
+    case 'swivel':
+      return { presetClass: 'entr', presetID: 53, presetSubtype: 16, filter: 'fade' };
+    case 'wheel':
+      return { presetClass: 'entr', presetID: 21, presetSubtype: 1, filter: 'wheel(1)' };
+    case 'bounce':
+      return { presetClass: 'entr', presetID: 26, presetSubtype: 0, filter: 'fade' };
     default:
       return { presetClass: 'entr', presetID: 10, presetSubtype: 0, filter: 'fade' };
   }
 }
 
+function buildDirectionalOffset(anim: NonNullable<SlideElement['animation']>, magnitude = 0.08): { dx: number; dy: number } {
+  const dir = anim.direction || (anim.effect === 'drop' ? 'from_top' : 'from_bottom');
+  if (dir === 'from_left') return { dx: -magnitude, dy: 0 };
+  if (dir === 'from_right') return { dx: magnitude, dy: 0 };
+  if (dir === 'from_top') return { dx: 0, dy: -magnitude };
+  if (dir === 'from_bottom_left') return { dx: -magnitude * 0.75, dy: magnitude * 0.75 };
+  if (dir === 'from_bottom_right') return { dx: magnitude * 0.75, dy: magnitude * 0.75 };
+  return { dx: 0, dy: magnitude };
+}
+
 /**
- * Generates native PowerPoint OOXML <p:timing> XML for animated elements on a slide,
- * preserving on_click / with_previous / after_previous triggers, delays, durations,
- * Entrance/Emphasis/Exit presets, and Motion Paths inside exported .pptx files.
+ * Generates native PowerPoint OOXML <p:timing> + <p:bldLst> XML matching the web engine's
+ * click-groups, after_previous/with_previous sequencing, durations, delays, and preset motions.
  */
 function buildOoxmlTimingXml(bindings: SlideAnimBinding[]): string {
   if (!bindings.length) return '';
   const ordered = [...bindings].sort((a, b) => (a.anim.order || 0) - (b.anim.order || 0));
-  let tnId = 2;
+  let tnId = 3;
 
-  const effectPars = ordered.map((b, idx) => {
-    const info = mapAnimationPresetToOoxml(b.anim);
-    const dur = Math.max(150, Math.round(b.anim.durationMs || 550));
-    const delay = Math.max(0, Math.round(b.anim.delayMs || 0));
-    const nodeType =
-      idx === 0 && b.anim.trigger === 'on_click'
-        ? 'clickEffect'
-        : b.anim.trigger === 'on_click'
-        ? 'clickEffect'
-        : b.anim.trigger === 'after_previous'
-        ? 'afterEffect'
-        : 'withEffect';
+  // Group into click/sequence buckets so consecutive with_previous / after_previous belong to the active group
+  const groups: SlideAnimBinding[][] = [];
+  for (const b of ordered) {
+    const trig = b.anim.trigger || 'on_click';
+    if (groups.length === 0 || trig === 'on_click') {
+      groups.push([b]);
+    } else {
+      groups[groups.length - 1].push(b);
+    }
+  }
 
+  const entrBuildIds = new Set<number>();
+
+  const clickGroupsXml = groups.map((group) => {
+    const firstTrigger = group[0].anim.trigger || 'on_click';
     const outerParId = tnId++;
     const innerParId = tnId++;
-    const effParId = tnId++;
-    const setId = tnId++;
-    const animId = tnId++;
+    const outerDelay = firstTrigger === 'on_click' ? 'indefinite' : '0';
 
-    let behaviorXml = '';
-    if (info.presetClass === 'path') {
-      const dx = ((b.anim.motionX ?? 18) / 100).toFixed(3);
-      const dy = ((b.anim.motionY ?? 0) / 100).toFixed(3);
-      behaviorXml = `<p:animMotion origin="layout" path="M 0 0 L ${dx} ${dy} " pathEditMode="relative"><p:cBhvr><p:cTn id="${animId}" dur="${dur}" fill="hold"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr></p:animMotion>`;
-    } else if (info.presetClass === 'entr') {
-      behaviorXml = `<p:set><p:cBhvr><p:cTn id="${setId}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set><p:animEffect transition="in" filter="${info.filter || 'fade'}"><p:cBhvr><p:cTn id="${animId}" dur="${dur}"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr></p:animEffect>`;
-    } else if (info.presetClass === 'exit') {
-      behaviorXml = `<p:animEffect transition="out" filter="${info.filter || 'fade'}"><p:cBhvr><p:cTn id="${animId}" dur="${dur}"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr></p:animEffect>`;
-    } else {
-      behaviorXml = `<p:animScale><p:cBhvr><p:cTn id="${animId}" dur="${dur}" autoRev="1"/><p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl></p:cBhvr><p:by x="106000" y="106000"/></p:animScale>`;
-    }
+    let cumDelayMs = 0;
+    const effPars = group.map((b, i) => {
+      const info = mapAnimationPresetToOoxml(b.anim);
+      const dur = Math.max(120, Math.round(b.anim.durationMs || 520));
+      const delay = Math.max(0, Math.round(b.anim.delayMs || 0));
+      const trig = b.anim.trigger || 'on_click';
+      const nodeType =
+        i === 0
+          ? firstTrigger === 'on_click'
+            ? 'clickEffect'
+            : firstTrigger === 'after_previous'
+            ? 'afterEffect'
+            : 'withEffect'
+          : trig === 'after_previous'
+          ? 'afterEffect'
+          : 'withEffect';
 
-    const stDelay = nodeType === 'clickEffect' ? 'indefinite' : String(delay);
-    return `<p:par><p:cTn id="${outerParId}" fill="hold"><p:stCondLst><p:cond delay="${stDelay}"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${innerParId}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${effParId}" presetID="${info.presetID}" presetClass="${info.presetClass}" presetSubtype="${info.presetSubtype}" fill="hold" nodeType="${nodeType}"><p:stCondLst><p:cond delay="${delay}"/></p:stCondLst><p:childTnLst>${behaviorXml}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
+      const stepDelay = i === 0 ? delay : trig === 'after_previous' ? cumDelayMs + delay : delay;
+      cumDelayMs = stepDelay + dur;
+
+      if (info.presetClass === 'entr') {
+        entrBuildIds.add(b.spId);
+      }
+
+      const effParId = tnId++;
+      const tgt = `<p:tgtEl><p:spTgt spid="${b.spId}"/></p:tgtEl>`;
+      let behaviorXml = '';
+
+      if (info.presetClass === 'path') {
+        const dx = ((b.anim.motionX ?? 20) / 100).toFixed(3);
+        const dy = ((b.anim.motionY ?? 0) / 100).toFixed(3);
+        const mId = tnId++;
+        behaviorXml = `<p:animMotion origin="layout" path="M 0 0 L ${dx} ${dy} " pathEditMode="relative"><p:cBhvr><p:cTn id="${mId}" dur="${dur}" fill="hold"/>${tgt}</p:cBhvr></p:animMotion>`;
+      } else if (info.presetClass === 'entr') {
+        const setId = tnId++;
+        const showVis = `<p:set><p:cBhvr><p:cTn id="${setId}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>`;
+
+        if (b.anim.effect === 'appear') {
+          behaviorXml = showVis;
+        } else if (
+          b.anim.effect === 'fly_in' ||
+          b.anim.effect === 'float_in' ||
+          b.anim.effect === 'rise_up' ||
+          b.anim.effect === 'drop' ||
+          b.anim.effect === 'bounce'
+        ) {
+          const { dx, dy } = buildDirectionalOffset(b.anim, b.anim.effect === 'float_in' ? 0.045 : 0.095);
+          const fadeId = tnId++;
+          const extraAnims: string[] = [
+            `<p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="${fadeId}" dur="${Math.min(280, dur)}"/>${tgt}</p:cBhvr></p:animEffect>`,
+          ];
+          if (dx !== 0) {
+            const axId = tnId++;
+            extraAnims.push(
+              `<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="${axId}" dur="${dur}" fill="hold"/>${tgt}<p:attrNameLst><p:attrName>ppt_x</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="#ppt_x+(${dx.toFixed(3)})"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="#ppt_x"/></p:val></p:tav></p:tavLst></p:anim>`
+            );
+          }
+          if (dy !== 0) {
+            const ayId = tnId++;
+            extraAnims.push(
+              `<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="${ayId}" dur="${dur}" fill="hold"/>${tgt}<p:attrNameLst><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="#ppt_y+(${dy.toFixed(3)})"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="#ppt_y"/></p:val></p:tav></p:tavLst></p:anim>`
+            );
+          }
+          behaviorXml = `${showVis}${extraAnims.join('')}`;
+        } else if (
+          b.anim.effect === 'zoom' ||
+          b.anim.effect === 'expand' ||
+          b.anim.effect === 'grow_turn' ||
+          b.anim.effect === 'swivel'
+        ) {
+          const fadeId = tnId++;
+          const scaleId = tnId++;
+          const fromX = b.anim.effect === 'expand' || b.anim.effect === 'swivel' ? 15000 : 45000;
+          const fromY = b.anim.effect === 'expand' || b.anim.effect === 'swivel' ? 100000 : 45000;
+          const rotXml =
+            b.anim.effect === 'grow_turn'
+              ? `<p:animRot><p:cBhvr><p:cTn id="${tnId++}" dur="${dur}"/>${tgt}</p:cBhvr><p:from val="-6600000"/><p:to val="0"/></p:animRot>`
+              : '';
+          behaviorXml = `${showVis}<p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="${fadeId}" dur="${Math.min(300, dur)}"/>${tgt}</p:cBhvr></p:animEffect><p:animScale><p:cBhvr><p:cTn id="${scaleId}" dur="${dur}"/>${tgt}</p:cBhvr><p:from x="${fromX}" y="${fromY}"/><p:to x="100000" y="100000"/></p:animScale>${rotXml}`;
+        } else {
+          const animId = tnId++;
+          behaviorXml = `${showVis}<p:animEffect transition="in" filter="${info.filter || 'fade'}"><p:cBhvr><p:cTn id="${animId}" dur="${dur}"/>${tgt}</p:cBhvr></p:animEffect>`;
+        }
+      } else if (info.presetClass === 'exit') {
+        const hideId = tnId++;
+        const hideSet = `<p:set><p:cBhvr><p:cTn id="${hideId}" dur="1" fill="hold"><p:stCondLst><p:cond delay="${b.anim.effect === 'disappear' ? 0 : dur}"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/></p:to></p:set>`;
+        if (b.anim.effect === 'disappear') {
+          behaviorXml = hideSet;
+        } else if (b.anim.effect === 'fly_out' || b.anim.effect === 'float_out') {
+          const { dx, dy } = buildDirectionalOffset(b.anim, 0.095);
+          const animParts: string[] = [];
+          if (dx !== 0) {
+            animParts.push(
+              `<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="${tnId++}" dur="${dur}" fill="hold"/>${tgt}<p:attrNameLst><p:attrName>ppt_x</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="#ppt_x"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="#ppt_x+(${dx.toFixed(3)})"/></p:val></p:tav></p:tavLst></p:anim>`
+            );
+          }
+          if (dy !== 0) {
+            animParts.push(
+              `<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="${tnId++}" dur="${dur}" fill="hold"/>${tgt}<p:attrNameLst><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="#ppt_y"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="#ppt_y+(${dy.toFixed(3)})"/></p:val></p:tav></p:tavLst></p:anim>`
+            );
+          }
+          behaviorXml = `<p:animEffect transition="out" filter="fade"><p:cBhvr><p:cTn id="${tnId++}" dur="${dur}"/>${tgt}</p:cBhvr></p:animEffect>${animParts.join('')}${hideSet}`;
+        } else {
+          behaviorXml = `<p:animEffect transition="out" filter="${info.filter || 'fade'}"><p:cBhvr><p:cTn id="${tnId++}" dur="${dur}"/>${tgt}</p:cBhvr></p:animEffect>${hideSet}`;
+        }
+      } else {
+        // Emphasis presets
+        const emphId = tnId++;
+        if (b.anim.effect === 'spin') {
+          behaviorXml = `<p:animRot><p:cBhvr><p:cTn id="${emphId}" dur="${dur}"/>${tgt}</p:cBhvr><p:by val="21600000"/></p:animRot>`;
+        } else if (b.anim.effect === 'teeter') {
+          behaviorXml = `<p:animRot><p:cBhvr><p:cTn id="${emphId}" dur="${dur}" autoRev="1"/>${tgt}</p:cBhvr><p:by val="-360000"/></p:animRot>`;
+        } else if (b.anim.effect === 'grow_shrink') {
+          behaviorXml = `<p:animScale><p:cBhvr><p:cTn id="${emphId}" dur="${dur}" autoRev="1"/>${tgt}</p:cBhvr><p:by x="122000" y="122000"/></p:animScale>`;
+        } else {
+          behaviorXml = `<p:animScale><p:cBhvr><p:cTn id="${emphId}" dur="${dur}" autoRev="1"/>${tgt}</p:cBhvr><p:by x="109000" y="109000"/></p:animScale>`;
+        }
+      }
+
+      return `<p:par><p:cTn id="${effParId}" presetID="${info.presetID}" presetClass="${info.presetClass}" presetSubtype="${info.presetSubtype}" fill="hold" nodeType="${nodeType}"><p:stCondLst><p:cond delay="${stepDelay}"/></p:stCondLst><p:childTnLst>${behaviorXml}</p:childTnLst></p:cTn></p:par>`;
+    });
+
+    return `<p:par><p:cTn id="${outerParId}" fill="hold"><p:stCondLst><p:cond delay="${outerDelay}"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${innerParId}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${effPars.join('')}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
   });
 
-  const seqId = tnId++;
-  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="${seqId}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${effectPars.join('')}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`;
+  const bldLstXml =
+    entrBuildIds.size > 0
+      ? `<p:bldLst>${Array.from(entrBuildIds)
+          .map((spid) => `<p:bldP spid="${spid}" grpId="0"/>`)
+          .join('')}</p:bldLst>`
+      : '';
+
+  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${clickGroupsXml.join('')}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>${bldLstXml}</p:timing>`;
 }
 
 function mapTransitionTag(slide: SlidePage): string {
   const tr = slide.transition;
   if (!tr || tr.type === 'none') return '';
-  const spd = tr.durationMs <= 300 ? 'fast' : tr.durationMs <= 600 ? 'med' : 'slow';
-  // OOXML side direction (ST_TransitionSideDirectionType) is the direction the transition
-  // MOVES: dir="u" enters from the bottom edge moving upward (PowerPoint "Push From Bottom"),
-  // dir="d" from the top, dir="l" from the right, dir="r" from the left. This matches the app's
-  // motion-toward semantics (direction 'top' = content moves up) 1:1.
+  const durMs = Math.max(150, Math.round(tr.durationMs || 650));
+  const spd = durMs <= 300 ? 'fast' : durMs <= 650 ? 'med' : 'slow';
+  const advAttr = tr.advanceAfterMs && tr.advanceAfterMs > 0 ? ` advTm="${Math.round(tr.advanceAfterMs)}"` : '';
+  const p14Attr = ` xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" p14:dur="${durMs}"`;
   const ooxmlDir =
     tr.direction === 'right'
       ? 'r'
@@ -335,34 +493,35 @@ function mapTransitionTag(slide: SlidePage): string {
       : tr.direction === 'bottom'
       ? 'd'
       : 'l';
+  const wrap = (inner: string) => `<p:transition spd="${spd}"${advAttr}${p14Attr}>${inner}</p:transition>`;
   switch (tr.type) {
-    case 'cut': return `<p:transition spd="${spd}"><p:cut/></p:transition>`;
+    case 'cut': return wrap('<p:cut/>');
     case 'morph':
-      return `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p16="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p16"><p:transition spd="${spd}"><p16:morph option="byObject"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="${spd}"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>`;
+      return `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p16="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p16"><p:transition spd="${spd}"${advAttr}${p14Attr}><p16:morph option="byObject"/></p:transition></mc:Choice><mc:Fallback>${wrap('<p:fade/>')}</mc:Fallback></mc:AlternateContent>`;
     case 'fade':
     case 'flash':
-      return `<p:transition spd="${spd}"><p:fade/></p:transition>`;
-    case 'push': return `<p:transition spd="${spd}"><p:push dir="${ooxmlDir}"/></p:transition>`;
-    case 'wipe': return `<p:transition spd="${spd}"><p:wipe dir="${ooxmlDir}"/></p:transition>`;
+      return wrap('<p:fade/>');
+    case 'push': return wrap(`<p:push dir="${ooxmlDir}"/>`);
+    case 'wipe': return wrap(`<p:wipe dir="${ooxmlDir}"/>`);
     case 'split':
     case 'curtain':
     case 'door':
-      return `<p:transition spd="${spd}"><p:split/></p:transition>`;
+      return wrap('<p:split/>');
     case 'reveal':
     case 'uncover':
-      return `<p:transition spd="${spd}"><p:pull dir="${ooxmlDir}"/></p:transition>`;
-    case 'cover': return `<p:transition spd="${spd}"><p:cover dir="${ooxmlDir}"/></p:transition>`;
-    case 'random_bars': return `<p:transition spd="${spd}"><p:randomBar/></p:transition>`;
+      return wrap(`<p:pull dir="${ooxmlDir}"/>`);
+    case 'cover': return wrap(`<p:cover dir="${ooxmlDir}"/>`);
+    case 'random_bars': return wrap('<p:randomBar/>');
     case 'shape':
     case 'circular_reveal':
-      return `<p:transition spd="${spd}"><p:circle/></p:transition>`;
-    case 'zoom': return `<p:transition spd="${spd}"><p:zoom/></p:transition>`;
-    case 'dissolve': return `<p:transition spd="${spd}"><p:dissolve/></p:transition>`;
-    case 'blinds': return `<p:transition spd="${spd}"><p:blinds/></p:transition>`;
+      return wrap('<p:circle/>');
+    case 'zoom': return wrap('<p:zoom/>');
+    case 'dissolve': return wrap('<p:dissolve/>');
+    case 'blinds': return wrap('<p:blinds/>');
     case 'clock':
     case 'flip':
     case 'cube':
-      return `<p:transition spd="${spd}"><p:wheel/></p:transition>`;
+      return wrap('<p:wheel/>');
     default:
       return '';
   }
@@ -374,12 +533,13 @@ async function resolveLocalImageToDataUri(
 ): Promise<string | undefined> {
   if (!src || src.startsWith('data:image/')) return src;
   const isTemplateMedia = src.startsWith('/templates-media/');
-  const isStoredAsset = src.startsWith('/api/assets/asset-');
-  if (!isTemplateMedia && !isStoredAsset) return src;
+  const isStoredAsset = src.startsWith('/api/assets/');
+  const isHttpUrl = /^https?:\/\//i.test(src);
+  if (!isTemplateMedia && !isStoredAsset && !isHttpUrl && !src.startsWith('/')) return src;
   const cached = cache.get(src);
   if (cached) return cached;
 
-  const extRaw = src.split('.').pop()?.toLowerCase() || 'png';
+  const extRaw = src.split('?')[0].split('.').pop()?.toLowerCase() || 'png';
   const mime =
     extRaw === 'jpg' || extRaw === 'jpeg'
       ? 'image/jpeg'
@@ -391,20 +551,53 @@ async function resolveLocalImageToDataUri(
       ? 'image/svg+xml'
       : 'image/png';
 
+  const toDataUriFromResponse = async (res: Response): Promise<string | null> => {
+    if (!res.ok) return null;
+    const actualMime = (res.headers.get('content-type') || mime).split(';')[0].trim();
+    if (!actualMime.startsWith('image/')) return null;
+    const ab = await res.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return `data:${actualMime};base64,${btoa(bin)}`;
+  };
+
   try {
     if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
-      const res = await fetch(src);
-      if (!res.ok) return src;
-      const actualMime = res.headers.get('content-type') || mime;
-      const ab = await res.arrayBuffer();
-      const bytes = new Uint8Array(ab);
-      let bin = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const fetchTarget = isHttpUrl ? `/api/assets/proxy?url=${encodeURIComponent(src)}` : src;
+      const res = await fetch(fetchTarget);
+      const dataUri = await toDataUriFromResponse(res);
+      if (dataUri) {
+        cache.set(src, dataUri);
+        return dataUri;
       }
-      const dataUri = `data:${actualMime};base64,${btoa(bin)}`;
-      cache.set(src, dataUri);
-      return dataUri;
+      if (isHttpUrl) {
+        const directRes = await fetch(src).catch(() => null);
+        if (directRes) {
+          const directUri = await toDataUriFromResponse(directRes);
+          if (directUri) {
+            cache.set(src, directUri);
+            return directUri;
+          }
+        }
+      }
+      return src;
+    }
+
+    if (isHttpUrl && typeof fetch !== 'undefined') {
+      const directRes = await fetch(src).catch(() => null);
+      if (directRes) {
+        const ab = await directRes.arrayBuffer();
+        const actualMime = (directRes.headers.get('content-type') || mime).split(';')[0].trim();
+        if (actualMime.startsWith('image/')) {
+          const dataUri = `data:${actualMime};base64,${Buffer.from(ab).toString('base64')}`;
+          cache.set(src, dataUri);
+          return dataUri;
+        }
+      }
+      return src;
     }
 
     // Node/MCP server runtime only: use process.getBuiltinModule so Turbopack never
@@ -467,18 +660,94 @@ async function resolveLocalImageToDataUri(
   return src;
 }
 
+function buildOoxmlChartSpaceXml(
+  chart: NonNullable<SlideElement['chartData']>,
+  theme: ReturnType<typeof getThemeDefinition>
+): string {
+  const cats = chart.categories?.length ? chart.categories : ['Q1', 'Q2', 'Q3', 'Q4'];
+  const pal = chart.palette?.length ? chart.palette : theme.chartPalette;
+  const seriesList = chart.series?.length ? chart.series : [{ name: 'Series 1', values: [25, 50, 75, 100], color: pal[0] }];
+  const txtHex = toHex6(chart.textColor || theme.chartTextColor, '171C19');
+  const gridHex = toHex6(chart.gridColor || theme.chartGridColor, 'CBD5E1');
+  const bgHex = toHex6(chart.bgColor || theme.chartBg, 'FFFFFF');
+  const cType = chart.chartType || 'column';
+
+  const catPts = cats
+    .map((c, idx) => `<c:pt idx="${idx}"><c:v>${escapeXml(String(c))}</c:v></c:pt>`)
+    .join('');
+
+  const buildSerXml = (s: { name?: string; values?: number[]; color?: string }, sIdx: number, isPieOrDoughnut: boolean) => {
+    const vals = s.values?.length ? s.values : [25, 50, 75, 100];
+    const serColor = toHex6(s.color || pal[sIdx % pal.length], toHex6(theme.accentColor));
+    const valPts = vals
+      .map((v, idx) => `<c:pt idx="${idx}"><c:v>${Number.isFinite(v) ? v : 0}</c:v></c:pt>`)
+      .join('');
+    const dPtXml = isPieOrDoughnut
+      ? vals
+          .map(
+            (_, idx) =>
+              `<c:dPt><c:idx val="${idx}"/><c:spPr><a:solidFill><a:srgbClr val="${toHex6(pal[idx % pal.length], serColor)}"/></a:solidFill></c:spPr></c:dPt>`
+          )
+          .join('')
+      : `<c:spPr><a:solidFill><a:srgbClr val="${serColor}"/></a:solidFill>${cType === 'line' ? `<a:ln w="25400"><a:solidFill><a:srgbClr val="${serColor}"/></a:solidFill></a:ln>` : '<a:ln><a:noFill/></a:ln>'}</c:spPr>`;
+    return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml(s.name || `Series ${sIdx + 1}`)}</c:v></c:tx>${dPtXml}<c:cat><c:strLit><c:ptCount val="${cats.length}"/>${catPts}</c:strLit></c:cat><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${valPts}</c:numLit></c:val></c:ser>`;
+  };
+
+  let plotInnerXml = '';
+  const axesXml = `<c:catAx><c:axId val="1001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="1002"/></c:catAx><c:valAx><c:axId val="1002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="${gridHex}"><a:alpha val="45000"/></a:srgbClr></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="1001"/></c:valAx>`;
+
+  if (cType === 'pie') {
+    const serXml = buildSerXml(seriesList[0], 0, true);
+    plotInnerXml = `<c:pieChart><c:varyColors val="1"/>${serXml}</c:pieChart>`;
+  } else if (cType === 'line') {
+    const sers = seriesList.map((s, idx) => buildSerXml(s, idx, false)).join('');
+    plotInnerXml = `<c:lineChart><c:grouping val="standard"/>${sers}<c:marker val="1"/><c:axId val="1001"/><c:axId val="1002"/></c:lineChart>${axesXml}`;
+  } else if (cType === 'area') {
+    const sers = seriesList.map((s, idx) => buildSerXml(s, idx, false)).join('');
+    plotInnerXml = `<c:areaChart><c:grouping val="standard"/>${sers}<c:axId val="1001"/><c:axId val="1002"/></c:areaChart>${axesXml}`;
+  } else {
+    // Website SlideChartVisual renders 'bar' as vertical columns, so match with barDir="col" unless horizontal requested
+    const barDir = (cType as string) === 'horizontal_bar' ? 'bar' : 'col';
+    const sers = seriesList.map((s, idx) => buildSerXml(s, idx, false)).join('');
+    plotInnerXml = `<c:barChart><c:barDir val="${barDir}"/><c:grouping val="clustered"/><c:varyColors val="1"/>${sers}<c:axId val="1001"/><c:axId val="1002"/></c:barChart>${axesXml}`;
+  }
+
+  const titleXml = chart.title
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1200" b="1"><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:defRPr></a:pPr><a:r><a:rPr lang="en-US" sz="1200" b="1"><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(chart.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`
+    : '<c:autoTitleDeleted val="1"/>';
+
+  const legendXml =
+    seriesList.length > 1 || cType === 'pie'
+      ? `<c:legend><c:legendPos val="b"/><c:overlay val="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:legend>`
+      : '';
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <c:spPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>
+  <c:chart>
+    ${titleXml}
+    <c:plotArea><c:layout/>${plotInnerXml}</c:plotArea>
+    ${legendXml}
+    <c:plotVisOnly val="1"/>
+  </c:chart>
+</c:chartSpace>`;
+}
+
 /**
  * Pure-JS PowerPoint (.pptx) Exporter via JSZip.
- * Exports slides, positioned shapes, formatted typography, tables, charts (summary table/box),
- * embedded images, slide backgrounds, speaker notes, and OOXML slide transitions.
+ * Exports slides, positioned shapes, formatted typography, tables, native vector charts,
+ * embedded images (including remote/asset URLs), backgrounds, speaker notes, OOXML transitions,
+ * Morph IDs, opacity/ghost layers, and full PowerPoint <p:timing> animation choreography.
  */
 export async function exportPresentationToPptx(doc: PresentationItem): Promise<Blob> {
   const JSZip = (await import('jszip')).default;
   const zip = new JSZip();
   const dims = getSlideDimsEmu(doc.aspectRatio);
   const mediaFiles: { path: string; base64: string; ext: string }[] = [];
+  const chartFiles: { path: string; xml: string }[] = [];
   const slideRels: string[][] = [];
   const slideMediaCounter = { count: 0 };
+  const slideChartCounter = { count: 0 };
 
   const mediaCache = new Map<string, string>();
   const resolvedSlides = await Promise.all(
@@ -562,10 +831,14 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
       const x = Math.round((el.x / 100) * dims.cx);
       const y = Math.round((el.y / 100) * dims.cy);
       const cx = Math.max(91440, Math.round((Math.max(1, el.width) / 100) * dims.cx));
-      const cy = Math.max(32000, Math.round((Math.max(0.5, el.height) / 100) * dims.cy));
+      const cy = Math.max(12700, Math.round((Math.max(0.5, el.height) / 100) * dims.cy));
       const spId = nextSpId++;
-      if (el.animation && el.opacity !== 0) {
-        animBindings.push({ spId, anim: el.animation });
+      const elOpacity = el.opacity ?? 1;
+      const animList = el.animations?.length ? el.animations : el.animation ? [el.animation] : [];
+      if (animList.length > 0 && elOpacity !== 0) {
+        for (const a of animList) {
+          animBindings.push({ spId, anim: a });
+        }
       }
       let jumpLinkXml = '';
       if (typeof el.slideJumpIndex === 'number' && el.slideJumpIndex >= 0 && el.slideJumpIndex < doc.slides.length) {
@@ -579,7 +852,7 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
       const shapeName = (fallback: string) =>
         el.morphId ? `!!${escapeXml(el.morphId)}` : escapeXml(fallback);
 
-      // Images (data URI) with native OOXML shape masking (`clipShape`) & `!!morphId`
+      // Images (data URI) with native OOXML shape masking (`clipShape`), opacity (`alphaModFix`), & `!!morphId`
       if (el.type === 'image' && el.content?.startsWith('data:image/')) {
         const mimeMatch = el.content.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
         if (mimeMatch) {
@@ -592,9 +865,10 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
             `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../${mFile}"/>`
           );
           const geom = mapClipShapeToOoxmlGeom(el.clipShape, el.borderRadius);
+          const picAlphaTag = elOpacity < 0.995 ? `<a:alphaModFix amt="${Math.round(elOpacity * 100000)}"/>` : '';
           shapesXml.push(`<p:pic>
             <p:nvPicPr><p:cNvPr id="${spId}" name="${shapeName(`Picture ${spId}`)}">${jumpLinkXml}</p:cNvPr><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
-            <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+            <p:blipFill><a:blip r:embed="${rId}">${picAlphaTag}</a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>
             <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>${geom}</p:spPr>
           </p:pic>`);
           return;
@@ -683,53 +957,59 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
         return;
       }
 
-      // Unified Designer Card (rounded surface + multi-styled paragraphs + accent bar)
+      // Unified Designer Card (rounded surface + gradient + opacity + multi-styled paragraphs + accent bar)
       if (el.type === 'card') {
         const card = el.cardData || {};
         const accent = card.accentColor || theme.accentColor;
         const accentHex = toHex6(accent, toHex6(theme.accentColor));
-        const fillXml = buildOoxmlSolidFill(el.bgColor || theme.surfaceBg, toHex6(theme.cardBg));
-        const bdrClr = parseColorWithAlpha(el.borderColor || theme.surfaceBorder, toHex6(theme.accentColor));
+        const fillXml =
+          buildOoxmlGradFillFromCss(el.gradient, elOpacity) ||
+          buildOoxmlSolidFill(el.bgColor || theme.surfaceBg, toHex6(theme.cardBg), elOpacity);
+        const bdrClr = applyOpacityMultiplier(
+          parseColorWithAlpha(el.borderColor || theme.surfaceBorder, toHex6(theme.accentColor)),
+          elOpacity
+        );
         const lineXml =
-          bdrClr.alphaVal === 0
+          bdrClr.alphaVal === 0 || el.borderWidth === 0
             ? '<a:ln><a:noFill/></a:ln>'
-            : `<a:ln w="12700"><a:solidFill><a:srgbClr val="${bdrClr.hex}">${bdrClr.alphaVal !== undefined ? `<a:alpha val="${bdrClr.alphaVal}"/>` : ''}</a:srgbClr></a:solidFill></a:ln>`;
+            : `<a:ln w="${Math.round((el.borderWidth ?? 1) * 12700)}"><a:solidFill><a:srgbClr val="${bdrClr.hex}">${bdrClr.alphaVal !== undefined ? `<a:alpha val="${bdrClr.alphaVal}"/>` : ''}</a:srgbClr></a:solidFill></a:ln>`;
         const fontTitle = (resolveFontFamilyValue(el.fontFamily || theme.fontTitle).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
         const fontBody = (resolveFontFamilyValue(el.fontFamily || theme.fontBody).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
         const algn = card.align === 'center' ? 'ctr' : 'l';
         const titleHex = toHex6(el.color || theme.titleColor);
         const bodyHex = toHex6(card.variant === 'kpi' ? theme.mutedColor : theme.bodyColor);
+        const textAlphaTag = elOpacity < 0.995 ? `<a:alpha val="${Math.round(elOpacity * 100000)}"/>` : '';
         const isPill = card.variant === 'pill';
-        const roundAdj = isPill ? '50000' : '8500';
+        const roundAdj = isPill ? '50000' : el.borderRadius ? String(Math.min(50000, Math.round(el.borderRadius * 480))) : '8500';
 
         const cardParas: string[] = [];
         if (card.eyebrow) {
           cardParas.push(
-            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="950" b="1"><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(card.eyebrow.toUpperCase())}</a:t></a:r></a:p>`
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="950" b="1"><a:solidFill><a:srgbClr val="${accentHex}">${textAlphaTag}</a:srgbClr></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(card.eyebrow.toUpperCase())}</a:t></a:r></a:p>`
           );
         }
         if (card.badge && !isPill) {
           cardParas.push(
-            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="900" b="1"><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(card.badge)}</a:t></a:r></a:p>`
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="900" b="1"><a:solidFill><a:srgbClr val="${accentHex}">${textAlphaTag}</a:srgbClr></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(card.badge)}</a:t></a:r></a:p>`
           );
         }
         if (card.value) {
           const valSz = Math.round((el.fontSize || (card.variant === 'kpi' ? 30 : 24)) * 100);
           cardParas.push(
-            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${valSz}" b="1"><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontTitle)}"/></a:rPr><a:t>${escapeXml(card.value)}</a:t></a:r></a:p>`
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${valSz}" b="1"><a:solidFill><a:srgbClr val="${accentHex}">${textAlphaTag}</a:srgbClr></a:solidFill><a:latin typeface="${escapeXml(fontTitle)}"/></a:rPr><a:t>${escapeXml(card.value)}</a:t></a:r></a:p>`
           );
         }
         if (card.title) {
           const tSz = card.variant === 'kpi' ? 1300 : card.variant === 'quote' ? 1800 : 1500;
           cardParas.push(
-            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${tSz}" b="1"${card.variant === 'quote' ? ' i="1"' : ''}><a:solidFill><a:srgbClr val="${titleHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontTitle)}"/></a:rPr><a:t>${escapeXml(card.title)}</a:t></a:r></a:p>`
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${tSz}" b="1"${card.variant === 'quote' ? ' i="1"' : ''}><a:solidFill><a:srgbClr val="${titleHex}">${textAlphaTag}</a:srgbClr></a:solidFill><a:latin typeface="${escapeXml(fontTitle)}"/></a:rPr><a:t>${escapeXml(card.title)}</a:t></a:r></a:p>`
           );
         }
         const bodyTxt = card.body || (!card.value && !card.title && !card.eyebrow ? el.content : '');
         if (bodyTxt) {
           bodyTxt.split(/\r?\n/).forEach((line) => {
             cardParas.push(
-              `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="1150"><a:solidFill><a:srgbClr val="${bodyHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+              `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="1150"><a:solidFill><a:srgbClr val="${bodyHex}">${textAlphaTag}</a:srgbClr></a:solidFill><a:latin typeface="${escapeXml(fontBody)}"/></a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
             );
           });
         }
@@ -742,7 +1022,6 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
         const effectiveTitleHex = isBgPhoto ? 'FFFFFF' : titleHex;
         const effectiveBodyHex = isBgPhoto ? 'E2E8F0' : bodyHex;
 
-        // Re-tint title/body paragraphs for dark-scrimmed background photo cards
         const finalCardParas = isBgPhoto
           ? cardParas.map((p) => p.replaceAll(`val="${titleHex}"`, `val="${effectiveTitleHex}"`).replaceAll(`val="${bodyHex}"`, `val="${effectiveBodyHex}"`))
           : cardParas;
@@ -765,18 +1044,18 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
         const accentPos = card.accentPosition ?? (card.variant === 'kpi' ? 'top' : card.variant === 'quote' ? 'left' : 'none');
         const lIns = accentPos === 'left' && !cardImgRelId ? 210000 : 150000;
         const tIns = isTopPhoto && cardImgRelId ? Math.round(cy * 0.48) : accentPos === 'top' ? 140000 : isPill ? 45000 : 110000;
+        const cardAlphaAttr = elOpacity < 0.995 ? `<a:alphaModFix amt="${Math.round(elOpacity * 100000)}"/>` : '';
 
         if (cardImgRelId && isBgPhoto) {
-          // Full-bleed background photo + dark scrim + text card
           const picId = nextSpId++;
           shapesXml.push(`<p:pic>
             <p:nvPicPr><p:cNvPr id="${picId}" name="Card Photo ${picId}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
-            <p:blipFill><a:blip r:embed="${cardImgRelId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+            <p:blipFill><a:blip r:embed="${cardImgRelId}">${cardAlphaAttr}</a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>
             <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${roundAdj}"/></a:avLst></a:prstGeom></p:spPr>
           </p:pic>`);
           shapesXml.push(`<p:sp>
             <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Card ${spId}`)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${roundAdj}"/></a:avLst></a:prstGeom><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="070C18"><a:alpha val="25000"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="070C18"><a:alpha val="92000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/></a:gradFill>${lineXml}</p:spPr>
+            <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${roundAdj}"/></a:avLst></a:prstGeom><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="070C18"><a:alpha val="${Math.round(25000 * elOpacity)}"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="070C18"><a:alpha val="${Math.round(92000 * elOpacity)}"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/></a:gradFill>${lineXml}</p:spPr>
             <p:txBody><a:bodyPr anchor="b" wrap="square" lIns="${lIns}" rIns="150000" tIns="120000" bIns="130000"/><a:lstStyle/>${finalCardParas.join('')}</p:txBody>
           </p:sp>`);
         } else {
@@ -791,13 +1070,13 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
             const imgCy = Math.round(cy * 0.45);
             shapesXml.push(`<p:pic>
               <p:nvPicPr><p:cNvPr id="${picId}" name="Card Photo ${picId}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
-              <p:blipFill><a:blip r:embed="${cardImgRelId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+              <p:blipFill><a:blip r:embed="${cardImgRelId}">${cardAlphaAttr}</a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>
               <p:spPr><a:xfrm${rotAttr}><a:off x="${x + 12000}" y="${y + 12000}"/><a:ext cx="${Math.max(45000, cx - 24000)}" cy="${imgCy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 6000"/></a:avLst></a:prstGeom></p:spPr>
             </p:pic>`);
           }
         }
 
-        if ((accentPos === 'top' || accentPos === 'left') && !cardImgRelId) {
+        if ((accentPos === 'top' || accentPos === 'left') && !cardImgRelId && elOpacity > 0) {
           const cornerR = Math.round(Math.min(cx, cy) * (isPill ? 0.5 : 0.085));
           const safeInsetY = Math.max(cornerR + 18000, 115000);
           const safeInsetX = Math.max(cornerR + 18000, 115000);
@@ -806,91 +1085,76 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
           const barY = accentPos === 'top' ? y + 18000 : y + safeInsetY;
           const barCx = accentPos === 'top' ? Math.max(45000, cx - 2 * safeInsetX) : 38000;
           const barCy = accentPos === 'top' ? 36000 : Math.max(45000, cy - 2 * safeInsetY);
+          const barAlpha = elOpacity < 0.995 ? `<a:alpha val="${Math.round(elOpacity * 100000)}"/>` : '';
           shapesXml.push(`<p:sp>
             <p:nvSpPr><p:cNvPr id="${barId}" name="Card Accent ${barId}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-            <p:spPr><a:xfrm><a:off x="${barX}" y="${barY}"/><a:ext cx="${barCx}" cy="${barCy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="${accentHex}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
+            <p:spPr><a:xfrm><a:off x="${barX}" y="${barY}"/><a:ext cx="${barCx}" cy="${barCy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="${accentHex}">${barAlpha}</a:srgbClr></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
           </p:sp>`);
         }
         return;
       }
 
-      // Visual Chart Export (themed container card + visual OOXML bars & labels)
+      // Native OOXML Vector Chart Export (column, bar, line, area, pie, doughnut)
       if (el.type === 'chart' && el.chartData) {
-        const chart = el.chartData;
-        const chartBgXml = buildOoxmlSolidFill(chart.bgColor || el.bgColor || theme.chartBg, toHex6(theme.cardBg));
-        const chartBdr = parseColorWithAlpha(el.borderColor || theme.surfaceBorder, toHex6(theme.accentColor));
-        const chartLineXml = `<a:ln w="12700"><a:solidFill><a:srgbClr val="${chartBdr.hex}">${chartBdr.alphaVal !== undefined ? `<a:alpha val="${chartBdr.alphaVal}"/>` : ''}</a:srgbClr></a:solidFill></a:ln>`;
-        const chartTxtHex = toHex6(chart.textColor || theme.chartTextColor);
-        const chartMutedHex = toHex6(theme.chartMutedColor);
-        const pal = chart.palette?.length ? chart.palette : theme.chartPalette;
-        const vals = chart.series?.[0]?.values || [];
-        const cats = chart.categories || [];
-        const maxV = Math.max(1, ...vals);
-
-        // Container + title
-        shapesXml.push(`<p:sp>
-          <p:nvSpPr><p:cNvPr id="${spId}" name="Chart Frame ${spId}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-          <p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 6500"/></a:avLst></a:prstGeom>${chartBgXml}${chartLineXml}</p:spPr>
-          <p:txBody><a:bodyPr anchor="t" lIns="140000" tIns="110000"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1200" b="1"><a:solidFill><a:srgbClr val="${chartTxtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(chart.title || 'Chart')}</a:t></a:r></a:p></p:txBody>
-        </p:sp>`);
-
-        // Visual bars & category labels inside chart frame
-        const count = Math.max(1, vals.length);
-        const plotX = x + Math.round(cx * 0.08);
-        const plotW = Math.round(cx * 0.84);
-        const plotTop = y + Math.round(cy * 0.26);
-        const plotH = Math.round(cy * 0.56);
-        const slotW = Math.round(plotW / count);
-        const barW = Math.min(Math.round(slotW * 0.58), 550000);
-
-        vals.forEach((v, i) => {
-          const bh = Math.max(36000, Math.round((Math.max(0, v) / maxV) * plotH));
-          const bx = plotX + i * slotW + Math.round((slotW - barW) / 2);
-          const by = plotTop + plotH - bh;
-          const barClr = toHex6(pal[i % pal.length], toHex6(theme.accentColor));
-          const bId = nextSpId++;
-          shapesXml.push(`<p:sp>
-            <p:nvSpPr><p:cNvPr id="${bId}" name="Bar ${bId}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-            <p:spPr><a:xfrm><a:off x="${bx}" y="${by}"/><a:ext cx="${barW}" cy="${bh}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 12000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="${barClr}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>
-          </p:sp>`);
-          const lblId = nextSpId++;
-          shapesXml.push(`<p:sp>
-            <p:nvSpPr><p:cNvPr id="${lblId}" name="Bar Value ${lblId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-            <p:spPr><a:xfrm><a:off x="${plotX + i * slotW}" y="${Math.max(y + 180000, by - 210000)}"/><a:ext cx="${slotW}" cy="200000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
-            <p:txBody><a:bodyPr anchor="b" lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="900" b="1"><a:solidFill><a:srgbClr val="${chartTxtHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(String(v))}</a:t></a:r></a:p></p:txBody>
-          </p:sp>`);
-          const catId = nextSpId++;
-          shapesXml.push(`<p:sp>
-            <p:nvSpPr><p:cNvPr id="${catId}" name="Bar Category ${catId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-            <p:spPr><a:xfrm><a:off x="${plotX + i * slotW}" y="${plotTop + plotH + 30000}"/><a:ext cx="${slotW}" cy="210000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
-            <p:txBody><a:bodyPr anchor="t" lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="900"><a:solidFill><a:srgbClr val="${chartMutedHex}"/></a:solidFill></a:rPr><a:t>${escapeXml((cats[i] || `C${i + 1}`).slice(0, 12))}</a:t></a:r></a:p></p:txBody>
-          </p:sp>`);
-        });
+        slideChartCounter.count++;
+        const chartIdx = slideChartCounter.count;
+        const chartXml = buildOoxmlChartSpaceXml(el.chartData, theme);
+        chartFiles.push({ path: `ppt/charts/chart${chartIdx}.xml`, xml: chartXml });
+        const chartRelId = `rId${nextRelId++}`;
+        relsForSlide.push(
+          `<Relationship Id="${chartRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${chartIdx}.xml"/>`
+        );
+        shapesXml.push(`<p:graphicFrame>
+          <p:nvGraphicFramePr><p:cNvPr id="${spId}" name="${shapeName(`Chart ${spId}`)}"><a:extLst/></p:cNvPr><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+          <p:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></p:xfrm>
+          <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${chartRelId}"/></a:graphicData></a:graphic>
+        </p:graphicFrame>`);
         return;
       }
 
-      // Text boxes, Titles, Subtitles, Shapes, Equations, Code
+      // Text boxes, Titles, Subtitles, Shapes (gradients, rings, lines/arrows), Equations, Code, Lists
       const isShape = el.type === 'shape';
       const prst = isShape ? mapShapeToOoxmlPreset(el.shapeKind) : 'rect';
+      const isLineShape = isShape && (prst === 'line' || prst === 'bentConnector3');
       const isHollowRing =
         isShape &&
         (el.shapeKind === 'donut_ring' || el.shapeKind === 'dashed_ring' || el.shapeKind === 'arc_segment');
-      const fillXml = isHollowRing
+      const fillXml = isHollowRing || isLineShape
         ? '<a:noFill/>'
-        : el.bgColor && el.bgColor !== 'transparent'
-        ? buildOoxmlSolidFill(el.bgColor, toHex6(theme.accentColor))
-        : '<a:noFill/>';
+        : buildOoxmlGradFillFromCss(el.gradient, elOpacity) ||
+          (el.bgColor && el.bgColor !== 'transparent'
+            ? buildOoxmlSolidFill(el.bgColor, toHex6(theme.accentColor), elOpacity)
+            : '<a:noFill/>');
       const dashTag = el.shapeKind === 'dashed_ring' ? '<a:prstDash val="dash"/>' : '';
+      const lineHeadXml =
+        el.shapeKind === 'line_left_arrow' || el.shapeKind === 'line_double_arrow'
+          ? '<a:headEnd type="triangle"/>'
+          : '';
+      const lineTailXml =
+        el.shapeKind === 'line_arrow' || el.shapeKind === 'line_double_arrow'
+          ? '<a:tailEnd type="triangle"/>'
+          : '';
       const lineXml =
-        (el.borderColor && (el.borderWidth ?? 0) > 0) || isHollowRing
-          ? `<a:ln w="${Math.round((el.borderWidth || (isHollowRing ? 3 : 1)) * 12700)}">${buildOoxmlSolidFill(el.borderColor || el.bgColor || theme.accentColor, toHex6(theme.accentColor))}${dashTag}</a:ln>`
+        (el.borderColor && (el.borderWidth ?? 0) > 0) || isHollowRing || isLineShape
+          ? `<a:ln w="${Math.round((el.borderWidth || (isHollowRing ? 3 : 2)) * 12700)}">${buildOoxmlSolidFill(el.borderColor || el.bgColor || theme.accentColor, toHex6(theme.accentColor), elOpacity)}${dashTag}${lineHeadXml}${lineTailXml}</a:ln>`
           : '<a:ln><a:noFill/></a:ln>';
 
       const fontName = (resolveFontFamilyValue(el.fontFamily || (el.type === 'title' ? theme.fontTitle : theme.fontBody)).split(',')[0] || 'Calibri').replace(/['"]/g, '').trim();
       const fontSz = Math.round((el.fontSize || (el.type === 'title' ? 32 : 16)) * 100);
-      const txtHex = toHex6(el.color || (el.type === 'title' ? theme.titleColor : theme.bodyColor));
+      const txtClr = applyOpacityMultiplier(
+        parseColorWithAlpha(el.color || (el.type === 'title' ? theme.titleColor : theme.bodyColor), '171C19'),
+        elOpacity
+      );
+      const txtAlphaTag = txtClr.alphaVal !== undefined ? `<a:alpha val="${txtClr.alphaVal}"/>` : '';
       const algn = el.textAlign === 'center' ? 'ctr' : el.textAlign === 'right' ? 'r' : el.textAlign === 'justify' ? 'just' : 'l';
       const vAnch = el.verticalAlign === 'middle' ? 'ctr' : el.verticalAlign === 'bottom' ? 'b' : 't';
+      const hasBullets = el.listType === 'bullet' || el.listType === 'numbered';
+      const pPrBulletXml =
+        el.listType === 'numbered'
+          ? ` marL="228600" indent="-228600"><a:buAutoNum type="arabicPeriod"/>`
+          : el.listType === 'bullet'
+          ? ` marL="228600" indent="-228600"><a:buChar char="•"/>`
+          : `/>`;
 
       const bodyText =
         el.type === 'equation'
@@ -899,16 +1163,20 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
 
       const paras = bodyText
         .split(/\r?\n/)
-        .map(
-          (line) =>
-            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${fontSz}"${el.bold ? ' b="1"' : ''}${el.italic ? ' i="1"' : ''}${el.underline ? ' u="sng"' : ''}${el.strikethrough ? ' strike="sngStrike"' : ''}><a:solidFill><a:srgbClr val="${txtHex}"/></a:solidFill><a:latin typeface="${escapeXml(fontName)}"/></a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
-        )
+        .map((rawLine) => {
+          const line = hasBullets ? rawLine.replace(/^\s*(?:•|\d+\.)\s*/, '') : rawLine;
+          return `<a:p><a:pPr algn="${algn}"${pPrBulletXml}${hasBullets ? '</a:pPr>' : ''}<a:r><a:rPr lang="en-US" sz="${fontSz}"${el.bold || el.type === 'title' ? ' b="1"' : ''}${el.italic ? ' i="1"' : ''}${el.underline ? ' u="sng"' : ''}${el.strikethrough ? ' strike="sngStrike"' : ''}><a:solidFill><a:srgbClr val="${txtClr.hex}">${txtAlphaTag}</a:srgbClr></a:solidFill><a:latin typeface="${escapeXml(fontName)}"/></a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`;
+        })
         .join('');
+
+      const txBodyXml = isLineShape
+        ? '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>'
+        : `<p:txBody><a:bodyPr anchor="${vAnch}" wrap="square" lIns="${el.padding === 0 ? 0 : 91440}" rIns="${el.padding === 0 ? 0 : 91440}" tIns="45720" bIns="45720"/><a:lstStyle/>${paras}</p:txBody>`;
 
       shapesXml.push(`<p:sp>
         <p:nvSpPr><p:cNvPr id="${spId}" name="${shapeName(`Object ${spId}`)}">${jumpLinkXml}</p:cNvPr><p:cNvSpPr${isShape ? '' : ' txBox="1"'}/><p:nvPr/></p:nvSpPr>
         <p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}${lineXml}</p:spPr>
-        <p:txBody><a:bodyPr anchor="${vAnch}" wrap="square" lIns="${el.padding === 0 ? 0 : 91440}" rIns="${el.padding === 0 ? 0 : 91440}" tIns="45720" bIns="45720"/><a:lstStyle/>${paras}</p:txBody>
+        ${txBodyXml}
       </p:sp>`);
     });
 
@@ -985,9 +1253,12 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
     );
   });
 
-  // Media assets
+  // Media & Chart assets
   for (const mf of mediaFiles) {
     zip.file(mf.path, mf.base64, { base64: true });
+  }
+  for (const cf of chartFiles) {
+    zip.file(cf.path, cf.xml);
   }
 
   // Master, Layout, Theme
@@ -1080,6 +1351,12 @@ export async function exportPresentationToPptx(doc: PresentationItem): Promise<B
   <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
   <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>
   <Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
+  ${chartFiles
+    .map(
+      (cf) =>
+        `<Override PartName="/${cf.path}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`
+    )
+    .join('')}
   ${doc.slides
     .map(
       (sl, idx) =>

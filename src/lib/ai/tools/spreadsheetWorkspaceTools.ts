@@ -6,14 +6,197 @@
 import { ToolExecutionContext, ToolResult } from './types';
 import { ToolCatalogEntry } from './catalog';
 import { useWorkspaceStore } from '@/lib/store';
-import { sheetRegistry } from '@/lib/sheets/sheetRegistry';
+import {
+  executeSheetActionOnDoc,
+  sheetRegistry,
+  summarizeWorkbookDoc,
+} from '@/lib/sheets/sheetRegistry';
 import { evaluateWorkbook } from '@/lib/sheets/formulaEngine';
 import { formatCoord, normalizeRange, parseRange } from '@/lib/sheets/cellUtils';
 import { formatCellValue } from '@/lib/sheets/numberFormat';
 import { resolveGeneratedImageAsset, fetchAndVerifyRemoteImageAsDataUrl } from './imageGenTools';
+import { findDiskItemById } from '@/lib/storage/workspaceDiskStore';
+import type { CellData, SheetData, SpreadsheetItem } from '@/lib/types';
 
 function generateActionId(prefix = 'sheet-act'): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Server-Side Live Shadow Workbook Cache (keeps server & browser 100% synced)
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface SheetShadowEntry {
+  doc: SpreadsheetItem;
+  touchedAt: number;
+}
+
+function getShadowWorkbookMap(): Map<string, SheetShadowEntry> {
+  const g = globalThis as unknown as { __dociumSheetShadowWorkbooks?: Map<string, SheetShadowEntry> };
+  if (!g.__dociumSheetShadowWorkbooks) {
+    g.__dociumSheetShadowWorkbooks = new Map<string, SheetShadowEntry>();
+  }
+  return g.__dociumSheetShadowWorkbooks;
+}
+
+function getShadowKey(sheetDocId: string, context: ToolExecutionContext): string {
+  const scope = context.requestId || context.conversationId || 'default';
+  return `${scope}::${sheetDocId}`;
+}
+
+function hydrateSheetCellsFromPayload(rawCells: unknown): Record<string, CellData> {
+  if (!rawCells || typeof rawCells !== 'object') return {};
+  const out: Record<string, CellData> = {};
+  for (const [coord, entry] of Object.entries(rawCells as Record<string, any>)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if ('v' in entry && !('value' in entry)) {
+      out[coord] = {
+        value: typeof entry.v === 'string' ? entry.v : String(entry.v ?? ''),
+        ...(entry.f ? { format: entry.f as CellData['format'] } : {}),
+        ...(typeof entry.b === 'boolean' ? { bold: entry.b } : {}),
+        ...(entry.style && typeof entry.style === 'object' ? (entry.style as Partial<CellData>) : {}),
+      };
+    } else {
+      out[coord] = entry as CellData;
+    }
+  }
+  return out;
+}
+
+function getOrHydrateShadowWorkbook(sheetDocId: string, context: ToolExecutionContext): SpreadsheetItem | null {
+  const map = getShadowWorkbookMap();
+  const key = getShadowKey(sheetDocId, context);
+  const existing = map.get(key);
+  if (existing) {
+    existing.touchedAt = Date.now();
+    return existing.doc;
+  }
+
+  // 1. Hydrate from live activeDocument.content passed from browser client at request start
+  if (context.activeDocument?.content) {
+    try {
+      const parsed = JSON.parse(context.activeDocument.content);
+      if (parsed && Array.isArray(parsed.liveSheets) && parsed.liveSheets.length > 0) {
+        const sheets: SheetData[] = parsed.liveSheets.map((s: any, idx: number) => ({
+          id: String(s.id || `sheet-${idx + 1}`),
+          name: String(s.name || `Sheet ${idx + 1}`),
+          rowCount: Number(s.rowCount || 100),
+          colCount: Number(s.colCount || 26),
+          cells: hydrateSheetCellsFromPayload(s.cells),
+          ...(s.colProps ? { colProps: s.colProps } : {}),
+          ...(s.rowProps ? { rowProps: s.rowProps } : {}),
+          ...(s.frozenPanes ? { frozenPanes: s.frozenPanes } : {}),
+          ...(s.conditionalFormats ? { conditionalFormats: s.conditionalFormats } : {}),
+          ...(s.mergedRanges ? { mergedRanges: s.mergedRanges } : {}),
+          ...(s.charts ? { charts: s.charts } : {}),
+          ...(s.floatingElements ? { floatingElements: s.floatingElements } : {}),
+          ...(s.namedRanges ? { namedRanges: s.namedRanges } : {}),
+          ...(s.autoFilterRange ? { autoFilterRange: s.autoFilterRange } : {}),
+          ...(s.activeFilters ? { activeFilters: s.activeFilters } : {}),
+          ...(typeof s.gridlinesVisible === 'boolean' ? { gridlinesVisible: s.gridlinesVisible } : {}),
+          ...(typeof s.headingsVisible === 'boolean' ? { headingsVisible: s.headingsVisible } : {}),
+          ...(typeof s.protected === 'boolean' ? { protected: s.protected } : {}),
+          ...(s.tabColor ? { tabColor: s.tabColor } : {}),
+          ...(typeof s.hidden === 'boolean' ? { hidden: s.hidden } : {}),
+        }));
+        const hydrated: SpreadsheetItem = {
+          id: sheetDocId,
+          type: 'sheet',
+          title: parsed.title || context.activeDocument.title || 'Untitled Spreadsheet',
+          activeSheetId: parsed.activeSheetId || sheets[0]?.id || 's1',
+          sheets,
+          namedRanges: parsed.namedRanges || {},
+          createdAt: parsed.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          owner: parsed.owner || 'You',
+        };
+        if (map.size > 40) {
+          const oldest = map.keys().next().value;
+          if (oldest) map.delete(oldest);
+        }
+        map.set(key, { doc: hydrated, touchedAt: Date.now() });
+        return hydrated;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Fallback to authoritative disk SQLite store (user-created workbooks not in Zustand sample defaults)
+  const diskDoc = findDiskItemById(sheetDocId);
+  if (diskDoc && diskDoc.type === 'sheet') {
+    const cloned = JSON.parse(JSON.stringify(diskDoc)) as SpreadsheetItem;
+    map.set(key, { doc: cloned, touchedAt: Date.now() });
+    return cloned;
+  }
+
+  // 3. Fallback to Zustand store (sample sheets or direct test execution)
+  const fromStore = useWorkspaceStore.getState().sheets.find((s) => s.id === sheetDocId);
+  if (fromStore) {
+    const cloned = JSON.parse(JSON.stringify(fromStore)) as SpreadsheetItem;
+    map.set(key, { doc: cloned, touchedAt: Date.now() });
+    return cloned;
+  }
+
+  return null;
+}
+
+function saveShadowWorkbook(sheetDocId: string, context: ToolExecutionContext, nextDoc: SpreadsheetItem) {
+  const map = getShadowWorkbookMap();
+  const key = getShadowKey(sheetDocId, context);
+  map.set(key, { doc: nextDoc, touchedAt: Date.now() });
+}
+
+function buildDeterministicSheetPayload(
+  action: string,
+  payload: Record<string, unknown>,
+  actionId: string
+): Record<string, unknown> {
+  const next = { ...payload };
+  const shortTag = actionId.replace(/[^a-zA-Z0-9-]/g, '').slice(-10);
+  if (action === 'insert_sheet_chart' && !next.deleteChartId && !next.updateChartId && !next.chartId) {
+    next.chartId = `sc-${shortTag}`;
+  }
+  if (action === 'insert_sheet_floating_element' && !next.deleteElementId && !next.updateElementId && !next.elementId) {
+    next.elementId = `sf-${shortTag}`;
+  }
+  return next;
+}
+
+async function resolveSheetImageSrc(
+  rawSrc: unknown,
+  rawSourceId: unknown,
+  context: ToolExecutionContext
+): Promise<{ ok: true; src: string } | { ok: false; error: string }> {
+  let src = String(rawSrc || '').trim();
+  const sourceId = String(rawSourceId || src || '').trim();
+  const genResolved = resolveGeneratedImageAsset(src);
+  if (genResolved !== src) {
+    src = genResolved;
+  }
+  if (!src.startsWith('data:image/') && !src.startsWith('http') && !src.startsWith('/api/assets/')) {
+    const matched = (context.attachedSources || []).find(
+      (s) => s.id === sourceId || s.title.toLowerCase().includes(sourceId.toLowerCase())
+    );
+    if (matched?.sourceUrl) src = matched.sourceUrl;
+  }
+  if (!src || /^docium-embedded:\/\//i.test(src) || /^generated:/i.test(src)) {
+    return {
+      ok: false,
+      error: `Image reference "${String(rawSrc || '')}" could not be resolved. Pass a valid image URL, data URI, or use search_web_images / generate_image.`,
+    };
+  }
+  if (/^https?:\/\//i.test(src) || /^\/api\/assets\//i.test(src)) {
+    const fetched = await fetchAndVerifyRemoteImageAsDataUrl(src, context.abortSignal);
+    if (!fetched.ok) {
+      return {
+        ok: false,
+        error: `Image URL "${src}" failed validation or is unreachable (${fetched.error}). Use another verified image or generate_image instead.`,
+      };
+    }
+    src = fetched.dataUrl;
+  }
+  return { ok: true, src };
 }
 
 async function dispatchSheetAction(
@@ -31,33 +214,57 @@ async function dispatchSheetAction(
 
   const sheetDocId = context.activeDocument?.id || context.workspaceId;
   const actionId = generateActionId();
+  const preparedPayload = buildDeterministicSheetPayload(action, payload, actionId);
 
-  // If browser client hook is present via onEditorAction, also emit event so live UI updates + records undo
+  // Execute against server live shadow workbook FIRST so multi-round reads/tool calls see updated cells/charts/title
+  let shadowDoc = getOrHydrateShadowWorkbook(sheetDocId, context);
+  let shadowRes: ReturnType<typeof executeSheetActionOnDoc> | null = null;
+  if (shadowDoc) {
+    shadowRes = executeSheetActionOnDoc(shadowDoc, action, preparedPayload, (nextDoc) => {
+      shadowDoc = nextDoc;
+      saveShadowWorkbook(sheetDocId, context, nextDoc);
+    });
+    if (!shadowRes.success) {
+      return {
+        success: false,
+        error: shadowRes.error || 'Spreadsheet action failed validation.',
+        activitySummary: shadowRes.error || 'Spreadsheet action failed',
+      };
+    }
+    if ((action === 'rename_spreadsheet' || action === 'rename_workbook') && shadowDoc.title && context.activeDocument) {
+      context.activeDocument.title = shadowDoc.title;
+    }
+  }
+
+  // Forward deterministic payload to client browser editor if SSE bridge is active
   if (context.onEditorAction) {
     await context.onEditorAction({
       actionId,
       action,
-      payload: { ...payload, documentId: sheetDocId },
+      payload: { ...preparedPayload, documentId: sheetDocId },
     });
+    return {
+      success: true,
+      data: shadowRes?.data || { applied: true, action, ...preparedPayload },
+      activitySummary: shadowRes?.summary || `Applied ${action}`,
+      editorAction: { actionId, action, payload: { ...preparedPayload, documentId: sheetDocId } },
+    };
   }
 
-  // Also execute canonically when on server or store-accessible
-  const res = sheetRegistry.executeSheetAction(action, payload, sheetDocId);
-  if (!res.success && !context.onEditorAction) {
+  // Direct store mode (e.g. client-side execution or automated unit tests)
+  const res = sheetRegistry.executeSheetAction(action, preparedPayload, sheetDocId);
+  if (!res.success && !shadowRes?.success) {
     return {
       success: false,
-      error: res.error || 'Spreadsheet action failed.',
+      error: res.error || shadowRes?.error || 'Spreadsheet action failed.',
       activitySummary: res.error || 'Spreadsheet action failed',
     };
   }
 
   return {
     success: true,
-    data: res.data || { applied: true, action, ...payload },
-    activitySummary: res.summary || `Applied ${action}`,
-    editorAction: context.onEditorAction
-      ? { actionId, action, payload: { ...payload, documentId: sheetDocId } }
-      : undefined,
+    data: res.data || shadowRes?.data || { applied: true, action, ...preparedPayload },
+    activitySummary: res.summary || shadowRes?.summary || `Applied ${action}`,
   };
 }
 
@@ -66,15 +273,24 @@ export const getWorkbookOverviewTool: ToolCatalogEntry = {
   id: 'get_workbook_overview',
   name: 'get_workbook_overview',
   label: 'Get Workbook Overview',
-  description: 'Inspect the active Excel/Sheets workbook: sheet tab names, row1 headers, populated cell counts, charts, frozen panes, named ranges, and filters.',
+  description: 'Inspect the active Excel/Sheets workbook: title, sheet tab names, row1 headers, populated cell counts, charts (with IDs/positions/sizes), floating elements, frozen panes, named ranges, and filters.',
   category: 'spreadsheet',
   workspace: ['sheet'],
   risk: 'read_only',
   availability: 'implemented',
-  keywords: ['workbook', 'sheets', 'overview', 'tabs', 'structure', 'headers'],
+  keywords: ['workbook', 'sheets', 'overview', 'tabs', 'structure', 'headers', 'charts', 'floating'],
   parameters: { type: 'object', properties: {} },
   execute: async (_args, context) => {
     const id = context.activeDocument?.id || context.workspaceId;
+    const shadow = getOrHydrateShadowWorkbook(id, context);
+    if (shadow) {
+      const overview = summarizeWorkbookDoc(shadow);
+      return {
+        success: true,
+        data: overview,
+        activitySummary: `Inspected workbook "${overview.title}" (${overview.sheets.length} sheet(s))`,
+      };
+    }
     const storeOverview = sheetRegistry.summarizeActiveWorkbook(id);
     if (storeOverview) {
       return {
@@ -115,48 +331,15 @@ export const readActiveSheetRangeTool: ToolCatalogEntry = {
     type: 'object',
     properties: {
       sheetName: { type: 'string', description: 'Optional worksheet tab name (defaults to active sheet).' },
-      range: { type: 'string', description: 'Cell range in A1 notation (default "A1:M30").' },
+      range: { type: 'string', description: 'Cell range in A1 notation (default "A1:M40").' },
     },
   },
   execute: async (args, context) => {
     const id = context.activeDocument?.id || context.workspaceId;
-    if (context.activeDocument?.content) {
-      try {
-        const parsed = JSON.parse(context.activeDocument.content);
-        const sheetsList: any[] = parsed.liveSheets || [];
-        const targetName = typeof args.sheetName === 'string' ? args.sheetName.trim().toLowerCase() : '';
-        const targetSheet =
-          (targetName ? sheetsList.find((s) => s.name?.toLowerCase() === targetName || s.id === targetName) : undefined) ||
-          sheetsList.find((s) => s.id === parsed.activeSheetId) ||
-          sheetsList[0];
+    const shadowDoc = getOrHydrateShadowWorkbook(id, context);
+    const storeDoc = useWorkspaceStore.getState().sheets.find((s) => s.id === id);
+    const doc = shadowDoc || storeDoc;
 
-        if (targetSheet && targetSheet.cells) {
-          const rangeStr = String(args.range || 'A1:M40');
-          const rangeObj = parseRange(rangeStr) || { start: { col: 0, row: 1 }, end: { col: 12, row: 40 } };
-          const norm = normalizeRange(rangeObj.start, rangeObj.end);
-          const cells: Record<string, { raw: string; display: string; format?: string }> = {};
-          for (let r = norm.start.row; r <= Math.min(norm.end.row, norm.start.row + 150); r++) {
-            for (let c = norm.start.col; c <= Math.min(norm.end.col, norm.start.col + 40); c++) {
-              const coord = formatCoord(c, r);
-              const entry = targetSheet.cells[coord];
-              if (entry) {
-                cells[coord] = { raw: entry.v ?? '', display: entry.d ?? '', format: entry.f };
-              }
-            }
-          }
-          return {
-            success: true,
-            data: { sheetName: targetSheet.name, range: rangeStr, populatedCount: Object.keys(cells).length, cells },
-            activitySummary: `Read ${Object.keys(cells).length} cell(s) from "${targetSheet.name}" (${rangeStr})`,
-          };
-        }
-      } catch {
-        // fall through to canonical store lookup
-      }
-    }
-
-    const store = useWorkspaceStore.getState();
-    const doc = store.sheets.find((s) => s.id === id);
     if (!doc) {
       return { success: false, error: 'Active spreadsheet not found.' };
     }
@@ -465,13 +648,14 @@ export const addConditionalFormattingTool: ToolCatalogEntry = {
 export const insertSheetChartTool: ToolCatalogEntry = {
   id: 'insert_sheet_chart',
   name: 'insert_sheet_chart',
-  label: 'Insert Interactive Spreadsheet Chart',
-  description: 'Insert a live interactive ECharts chart (column, bar, line, area, pie, doughnut, scatter) linked to a cell range on the active sheet.',
+  label: 'Insert or Position Spreadsheet Chart',
+  description:
+    'Insert, move, resize, update, or remove a live interactive ECharts chart (column, bar, line, area, pie, doughnut, scatter) placed anywhere on the worksheet using anchorCell (e.g. "H6") or explicit pixel coordinates (x, y, width, height).',
   category: 'spreadsheet',
   workspace: ['sheet'],
   risk: 'modifying',
   availability: 'implemented',
-  keywords: ['chart', 'graph', 'bar', 'column', 'line', 'pie', 'doughnut', 'scatter', 'visualize'],
+  keywords: ['chart', 'graph', 'bar', 'column', 'line', 'pie', 'doughnut', 'scatter', 'visualize', 'position', 'resize', 'move'],
   parameters: {
     type: 'object',
     properties: {
@@ -481,11 +665,84 @@ export const insertSheetChartTool: ToolCatalogEntry = {
       palette: { type: 'string', enum: ['forest', 'corporate', 'vibrant'] },
       showLegend: { type: 'boolean' },
       showDataLabels: { type: 'boolean' },
+      anchorCell: { type: 'string', description: 'Optional top-left anchor cell coordinate on the sheet e.g. "H6" or "B21" to place the chart precisely.' },
+      x: { type: 'number', description: 'Optional explicit X pixel coordinate on the sheet canvas (overrides anchorCell X).' },
+      y: { type: 'number', description: 'Optional explicit Y pixel coordinate on the sheet canvas (overrides anchorCell Y).' },
+      width: { type: 'number', description: 'Chart card width in pixels (200–1400, default 460).' },
+      height: { type: 'number', description: 'Chart card height in pixels (140–900, default 310).' },
+      updateChartId: { type: 'string', description: 'Existing chart ID (from get_workbook_overview) to move, resize, or update in place.' },
+      deleteChartId: { type: 'string', description: 'Existing chart ID to remove from the sheet.' },
       sheetName: { type: 'string' },
     },
-    required: ['chartType', 'dataRange'],
+    required: [],
   },
-  execute: async (args, context) => dispatchSheetAction('insert_sheet_chart', args, context),
+  execute: async (args, context) => {
+    if (!args.deleteChartId && !args.updateChartId && (!args.chartType || !args.dataRange)) {
+      return {
+        success: false,
+        error: 'Provide chartType and dataRange to insert a chart, or provide updateChartId / deleteChartId.',
+      };
+    }
+    return dispatchSheetAction('insert_sheet_chart', args, context);
+  },
+};
+
+export const insertSheetFloatingElementTool: ToolCatalogEntry = {
+  id: 'insert_sheet_floating_element',
+  name: 'insert_sheet_floating_element',
+  label: 'Insert Floating Card, Shape, Callout, or Image',
+  description:
+    'Place, move, resize, or delete floating visual elements (kpi_card, callout, text_box, shape, or floating image) anywhere over the spreadsheet grid using anchorCell (e.g. "H3") or explicit x/y/width/height pixels.',
+  category: 'spreadsheet',
+  workspace: ['sheet'],
+  risk: 'modifying',
+  availability: 'implemented',
+  keywords: ['floating', 'card', 'kpi', 'callout', 'shape', 'text box', 'banner', 'badge', 'image', 'overlay', 'position', 'resize'],
+  parameters: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['kpi_card', 'callout', 'text_box', 'shape', 'image'], description: 'Type of floating element.' },
+      shape: { type: 'string', enum: ['rectangle', 'rounded', 'pill', 'circle', 'diamond', 'arrow_right', 'banner', 'badge'] },
+      title: { type: 'string', description: 'Header/metric title (e.g. "$2.66M" for kpi_card or card heading).' },
+      subtitle: { type: 'string', description: 'Secondary label or delta badge (e.g. "+18.4% YoY").' },
+      text: { type: 'string', description: 'Body copy or shape label.' },
+      src: { type: 'string', description: 'For kind="image": image URL, data URI, or generated assetRef.' },
+      alt: { type: 'string', description: 'Image alt text.' },
+      fit: { type: 'string', enum: ['contain', 'cover'] },
+      anchorCell: { type: 'string', description: 'Top-left anchor cell e.g. "H3" or "N12".' },
+      x: { type: 'number', description: 'Explicit X pixel coordinate on sheet canvas.' },
+      y: { type: 'number', description: 'Explicit Y pixel coordinate on sheet canvas.' },
+      width: { type: 'number', description: 'Width in pixels (80–1400).' },
+      height: { type: 'number', description: 'Height in pixels (40–900).' },
+      bg: { type: 'string', description: 'Background hex color (e.g. "#0F172A").' },
+      color: { type: 'string', description: 'Text hex color (e.g. "#FFFFFF").' },
+      borderColor: { type: 'string', description: 'Border hex color.' },
+      borderWidth: { type: 'number' },
+      borderRadius: { type: 'number' },
+      fontSize: { type: 'number' },
+      bold: { type: 'boolean' },
+      align: { type: 'string', enum: ['left', 'center', 'right'] },
+      opacity: { type: 'number' },
+      zIndex: { type: 'number' },
+      updateElementId: { type: 'string', description: 'Existing floating element ID to move, resize, or edit.' },
+      deleteElementId: { type: 'string', description: 'Existing floating element ID to remove.' },
+      sheetName: { type: 'string' },
+    },
+    required: [],
+  },
+  execute: async (args, context) => {
+    const payload = { ...args };
+    if (args.kind === 'image' && !args.deleteElementId) {
+      const resolved = await resolveSheetImageSrc(args.src, (args as any).sourceId, context);
+      if (!resolved.ok) {
+        return { success: false, error: resolved.error };
+      }
+      payload.src = resolved.src;
+    } else if (!args.deleteElementId && !args.updateElementId && !args.kind) {
+      return { success: false, error: 'Specify kind ("kpi_card", "callout", "text_box", "shape", or "image") when inserting a floating element.' };
+    }
+    return dispatchSheetAction('insert_sheet_floating_element', payload, context);
+  },
 };
 
 export const insertCellImageTool: ToolCatalogEntry = {
@@ -512,36 +769,33 @@ export const insertCellImageTool: ToolCatalogEntry = {
     required: ['coord'],
   },
   execute: async (args, context) => {
-    let src = String(args.src || '').trim();
-    const sourceId = String((args as any).sourceId || src || '').trim();
-    const genResolved = resolveGeneratedImageAsset(src);
-    if (genResolved !== src) {
-      src = genResolved;
+    const resolved = await resolveSheetImageSrc(args.src, (args as any).sourceId, context);
+    if (!resolved.ok) {
+      return { success: false, error: resolved.error };
     }
-    if (!src.startsWith('data:image/') && !src.startsWith('http') && !src.startsWith('/api/assets/')) {
-      const matched = (context.attachedSources || []).find(
-        (s) => s.id === sourceId || s.title.toLowerCase().includes(sourceId.toLowerCase())
-      );
-      if (matched?.sourceUrl) src = matched.sourceUrl;
-    }
-    if (!src || /^docium-embedded:\/\//i.test(src) || /^generated:/i.test(src)) {
-      return {
-        success: false,
-        error: `Image reference "${String(args.src || '')}" could not be resolved. Pass a valid image URL, data URI, or use search_web_images / generate_image.`,
-      };
-    }
-    if (/^https?:\/\//i.test(src) || /^\/api\/assets\//i.test(src)) {
-      const fetched = await fetchAndVerifyRemoteImageAsDataUrl(src, context.abortSignal);
-      if (!fetched.ok) {
-        return {
-          success: false,
-          error: `Image URL "${src}" failed validation or is unreachable (${fetched.error}). Use another verified image or generate_image instead.`,
-        };
-      }
-      src = fetched.dataUrl;
-    }
-    return dispatchSheetAction('insert_cell_image', { ...args, src }, context);
+    return dispatchSheetAction('insert_cell_image', { ...args, src: resolved.src }, context);
   },
+};
+
+export const renameSpreadsheetTool: ToolCatalogEntry = {
+  id: 'rename_spreadsheet',
+  name: 'rename_spreadsheet',
+  label: 'Rename Spreadsheet Workbook',
+  description: 'Set or rename the active spreadsheet workbook title (top-level file/workbook name shown in the header and used for exports, not sheet tab names).',
+  category: 'spreadsheet',
+  workspace: ['sheet'],
+  risk: 'modifying',
+  availability: 'implemented',
+  aliases: ['rename workbook', 'set spreadsheet title', 'rename spreadsheet file', 'set workbook title'],
+  keywords: ['rename', 'title', 'workbook title', 'spreadsheet title', 'name'],
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: 'New workbook / spreadsheet title.' },
+    },
+    required: ['title'],
+  },
+  execute: async (args, context) => dispatchSheetAction('rename_spreadsheet', args, context),
 };
 
 export const insertSparklineTool: ToolCatalogEntry = {
@@ -740,6 +994,7 @@ export const exportWorkbookTool: ToolCatalogEntry = {
 export const SPREADSHEET_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   getWorkbookOverviewTool,
   readActiveSheetRangeTool,
+  renameSpreadsheetTool,
   setSheetCellsTool,
   clearSheetRangeTool,
   formatSheetRangeTool,
@@ -751,6 +1006,7 @@ export const SPREADSHEET_WORKSPACE_TOOLS: ToolCatalogEntry[] = [
   filterSheetColumnTool,
   addConditionalFormattingTool,
   insertSheetChartTool,
+  insertSheetFloatingElementTool,
   insertCellImageTool,
   insertSparklineTool,
   manageSheetTabsTool,

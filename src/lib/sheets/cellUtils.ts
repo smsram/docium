@@ -321,3 +321,100 @@ export function rangeToTsv(
   return rows.join('\n');
 }
 
+export const DEFAULT_COL_WIDTH = 104;
+export const DEFAULT_ROW_HEIGHT = 26;
+export const ROW_HEADER_WIDTH = 46;
+export const COL_HEADER_HEIGHT = 26;
+
+/**
+ * Convert a cell coordinate (e.g. "H6") to its top-left pixel coordinates
+ * inside the scrollable SpreadsheetGrid container, accounting for hidden
+ * rows/cols, custom widths/heights, and row/column headings.
+ */
+export function resolveCellPixelPosition(
+  sheet: SheetData,
+  coordStr: string
+): { x: number; y: number } | null {
+  const parsed = parseCoord(coordStr);
+  if (!parsed) return null;
+  const showHeadings = sheet.headingsVisible !== false;
+  let x = showHeadings ? ROW_HEADER_WIDTH : 0;
+  for (let c = 0; c < parsed.col; c++) {
+    const colLetter = colIndexToLetter(c);
+    const cp = sheet.colProps?.[colLetter];
+    if (cp?.hidden) continue;
+    x += cp?.width || DEFAULT_COL_WIDTH;
+  }
+  let y = showHeadings ? COL_HEADER_HEIGHT : 0;
+  for (let r = 1; r < parsed.row; r++) {
+    const rp = sheet.rowProps?.[r];
+    if (rp?.hidden) continue;
+    y += rp?.height || DEFAULT_ROW_HEIGHT;
+  }
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+/**
+ * Find a non-overlapping canvas position for a new floating chart or element,
+ * placing it cleanly beside populated data columns or tiling neatly alongside
+ * existing charts/floating elements without stacking on top of them.
+ */
+export function computeNonOverlappingFloatingPosition(
+  sheet: SheetData,
+  width: number,
+  height: number
+): { x: number; y: number } {
+  const existingBoxes: Array<{ x: number; y: number; w: number; h: number }> = [
+    ...(sheet.charts || []).map((c) => ({
+      x: c.x ?? 420,
+      y: c.y ?? 60,
+      w: c.width ?? 460,
+      h: c.height ?? 310,
+    })),
+    ...(sheet.floatingElements || []).map((el) => ({
+      x: el.x,
+      y: el.y,
+      w: el.width,
+      h: el.height,
+    })),
+  ];
+
+  // Start to the right of populated columns (at least col G or past max populated col + 1)
+  let maxPopCol = 5;
+  for (const [k, cell] of Object.entries(sheet.cells || {})) {
+    if (!cell?.value && !cell?.image && !cell?.sparkline) continue;
+    const c = parseCoord(k);
+    if (c && c.col > maxPopCol) maxPopCol = Math.min(c.col, 14);
+  }
+  const anchorPos = resolveCellPixelPosition(sheet, formatCoord(maxPopCol + 1, 2));
+  const baseX = anchorPos ? anchorPos.x + 12 : 420;
+  const headerTop = (sheet.headingsVisible !== false ? COL_HEADER_HEIGHT : 0) + 16;
+
+  if (existingBoxes.length === 0) {
+    return { x: baseX, y: headerTop };
+  }
+
+  const overlaps = (cx: number, cy: number) =>
+    existingBoxes.some(
+      (b) =>
+        cx < b.x + b.w + 16 &&
+        cx + width + 16 > b.x &&
+        cy < b.y + b.h + 16 &&
+        cy + height + 16 > b.y
+    );
+
+  // Try a 2-column grid of candidate slots starting at (baseX, headerTop)
+  for (let rowSlot = 0; rowSlot < 12; rowSlot++) {
+    for (let colSlot = 0; colSlot < 2; colSlot++) {
+      const cx = baseX + colSlot * (Math.max(width, 320) + 24);
+      const cy = headerTop + rowSlot * 190;
+      if (!overlaps(cx, cy)) {
+        return { x: cx, y: cy };
+      }
+    }
+  }
+
+  const lowestBottom = existingBoxes.reduce((m, b) => Math.max(m, b.y + b.h), headerTop);
+  return { x: baseX, y: lowestBottom + 24 };
+}
+

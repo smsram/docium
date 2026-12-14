@@ -347,22 +347,40 @@ export function printSpreadsheet({
     });
   }
 
-  const root = document.createElement('div');
-  root.id = 'docium-sheet-print-root';
-  root.innerHTML = `
-    <div style="font-family:Calibri,Arial,sans-serif;color:#171C19;background:#ffffff;width:100%">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid #245C45;padding-bottom:6px;margin-bottom:10px">
-        <div style="font-size:13pt;font-weight:700;color:#171C19">${escapeHtml(title || 'Workbook')} — ${escapeHtml(sheet.name)}</div>
-        <div style="font-size:8.5pt;color:#6A756D">${sheet.printArea ? `Print Area: ${escapeHtml(sheet.printArea)}` : `Range: ${colIndexToLetter(range.startCol)}${range.startRow}:${colIndexToLetter(range.endCol)}${range.endRow}`}</div>
-      </div>
-      <div style="overflow:visible;max-width:100%">
-        <table style="border-collapse:collapse;table-layout:fixed;width:${totalWidthPx}px;max-width:100%;background:#ffffff">
-          <tbody>${rowsHtml.join('')}</tbody>
-        </table>
-      </div>
-      ${chartSnapshots.length > 0 ? `<div style="margin-top:14px">${chartSnapshots.join('')}</div>` : ''}
-    </div>
-  `;
+      const floatingSnapshots: string[] = [];
+      for (const el of sheet.floatingElements || []) {
+        if (el.kind === 'image' && el.src) {
+          floatingSnapshots.push(
+            `<div style="margin-top:12px;page-break-inside:avoid;border:1px solid #E1E5DF;border-radius:8px;padding:8px;display:inline-block;background:#fff"><img src="${escapeHtml(el.src)}" alt="${escapeHtml(el.alt || 'Floating image')}" style="max-width:320px;max-height:220px;object-fit:contain;display:block"/></div>`
+          );
+        } else {
+          floatingSnapshots.push(
+            `<div style="margin-top:12px;page-break-inside:avoid;border:1px solid ${escapeHtml(el.borderColor || '#E1E5DF')};border-radius:8px;padding:10px 14px;display:inline-block;min-width:180px;background:${escapeHtml(el.bg || '#ffffff')};color:${escapeHtml(el.color || '#171C19')}">${
+              el.subtitle ? `<div style="font-size:8pt;opacity:0.75;text-transform:uppercase">${escapeHtml(el.subtitle)}</div>` : ''
+            }${el.title ? `<div style="font-size:12pt;font-weight:700;margin-top:2px">${escapeHtml(el.title)}</div>` : ''}${
+              el.text ? `<div style="font-size:9pt;margin-top:4px;white-space:pre-wrap">${escapeHtml(el.text)}</div>` : ''
+            }</div>`
+          );
+        }
+      }
+
+      const root = document.createElement('div');
+      root.id = 'docium-sheet-print-root';
+      root.innerHTML = `
+        <div style="font-family:Calibri,Arial,sans-serif;color:#171C19;background:#ffffff;width:100%">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid #245C45;padding-bottom:6px;margin-bottom:10px">
+            <div style="font-size:13pt;font-weight:700;color:#171C19">${escapeHtml(title || 'Workbook')} — ${escapeHtml(sheet.name)}</div>
+            <div style="font-size:8.5pt;color:#6A756D">${sheet.printArea ? `Print Area: ${escapeHtml(sheet.printArea)}` : `Range: ${colIndexToLetter(range.startCol)}${range.startRow}:${colIndexToLetter(range.endCol)}${range.endRow}`}</div>
+          </div>
+          <div style="overflow:visible;max-width:100%">
+            <table style="border-collapse:collapse;table-layout:fixed;width:${totalWidthPx}px;max-width:100%;background:#ffffff">
+              <tbody>${rowsHtml.join('')}</tbody>
+            </table>
+          </div>
+          ${floatingSnapshots.length > 0 ? `<div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:12px">${floatingSnapshots.join('')}</div>` : ''}
+          ${chartSnapshots.length > 0 ? `<div style="margin-top:14px">${chartSnapshots.join('')}</div>` : ''}
+        </div>
+      `;
 
   document.body.appendChild(root);
   document.body.classList.add('docium-sheet-printing');

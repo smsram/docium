@@ -533,8 +533,35 @@ function humanReadableToolLabel(toolName: string, args?: Record<string, unknown>
       return 'Managing workspace files';
     case 'list_sheets':
     case 'read_sheet_range':
+    case 'get_workbook_overview':
+    case 'read_active_sheet_range':
     case 'calculate_statistics':
       return 'Analyzing spreadsheet data';
+    case 'rename_spreadsheet':
+      return 'Renaming spreadsheet workbook';
+    case 'insert_sheet_chart':
+      return 'Placing spreadsheet chart';
+    case 'insert_sheet_floating_element':
+      return 'Placing floating element on sheet';
+    case 'set_sheet_cells':
+    case 'clear_sheet_range':
+    case 'format_sheet_range':
+    case 'format_as_excel_table':
+    case 'autofill_sheet_range':
+    case 'insert_or_delete_rows_cols':
+    case 'merge_or_unmerge_cells':
+    case 'sort_sheet_range':
+    case 'filter_sheet_column':
+    case 'add_conditional_formatting':
+    case 'insert_cell_image':
+    case 'insert_sparkline':
+    case 'manage_sheet_tabs':
+    case 'manage_named_ranges':
+    case 'set_sheet_view_settings':
+    case 'set_data_validation':
+    case 'find_and_replace_in_sheet':
+    case 'remove_duplicates':
+      return 'Updating spreadsheet worksheet';
     case 'list_slides':
     case 'read_slide_content':
     case 'get_deck_overview':
@@ -1731,6 +1758,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'insert_image',
       'list_document_images',
       'replace_image',
+      'rename_document',
       // Formatting
       'apply_text_formatting',
       'set_line_spacing',
@@ -1883,6 +1911,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
     const coreSheetTools = [
       'get_workbook_overview',
       'read_active_sheet_range',
+      'rename_spreadsheet',
       'set_sheet_cells',
       'clear_sheet_range',
       'format_sheet_range',
@@ -1894,6 +1923,7 @@ export async function* runAgentOrchestrator(params: AgentRunParams): AsyncIterab
       'filter_sheet_column',
       'add_conditional_formatting',
       'insert_sheet_chart',
+      'insert_sheet_floating_element',
       'insert_cell_image',
       'insert_sparkline',
       'manage_sheet_tabs',

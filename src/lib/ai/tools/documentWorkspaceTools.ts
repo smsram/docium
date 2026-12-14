@@ -5971,14 +5971,24 @@ export const renameDocumentTool: ToolCatalogEntry = {
   execute: async (args, context) => {
     const val = validateActiveDoc(context);
     if (!val.ok) return { success: false, error: val.error };
-    const title = String(args.title || '').trim();
+    const title = String((args as any).title || (args as any).newTitle || '').trim();
     if (!title) return { success: false, error: 'A non-empty title is required.' };
-    const res = await editorRegistry.executeAction('rename_current_document', { title }, val.docId);
-    if (!res.success) return { success: false, error: res.error || 'Failed to rename document.' };
+    const actionResult = await dispatchOrExecuteEditorAction(
+      context,
+      'rename_current_document',
+      { newTitle: title, title },
+      val.docId,
+      `Renamed document to "${title}"`
+    );
+    if (!actionResult.success) return { success: false, error: actionResult.error || 'Failed to rename document.' };
+    if (context.activeDocument) {
+      context.activeDocument.title = title;
+    }
     return {
       success: true,
       data: { title },
       activitySummary: `Renamed document to "${title}"`,
+      editorAction: actionResult.editorAction,
     };
   },
 };

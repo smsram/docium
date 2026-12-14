@@ -1,23 +1,28 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { CellData, SheetChart, SheetData } from '@/lib/types';
+import { CellData, SheetChart, SheetData, SheetFloatingElement } from '@/lib/types';
 import {
   CellCoord,
   CellRange,
+  COL_HEADER_HEIGHT,
   colIndexToLetter,
+  DEFAULT_COL_WIDTH,
+  DEFAULT_ROW_HEIGHT,
   expandRangeCoords,
   formatCoord,
   getMergeMap,
   isCoordInRange,
   normalizeRange,
   parseRange,
+  ROW_HEADER_WIDTH,
 } from '@/lib/sheets/cellUtils';
 import { extractNumericValue, formatCellValue, isNumericValue } from '@/lib/sheets/numberFormat';
 import { evaluateConditionalFormattingForCell } from '@/lib/sheets/conditionalFormat';
 import { extractCellReferences } from '@/lib/sheets/formulaEngine';
 import { resolveFontFamilyValue } from '@/lib/editor/fontCatalog';
 import { SheetChartCard } from './SheetChartCard';
+import { SheetFloatingElementCard } from './SheetFloatingElementCard';
 import {
   Filter,
   Scissors,
@@ -34,11 +39,6 @@ import {
   Eraser,
   Image as ImageIcon,
 } from 'lucide-react';
-
-const DEFAULT_COL_WIDTH = 104;
-const DEFAULT_ROW_HEIGHT = 26;
-const ROW_HEADER_WIDTH = 46;
-const COL_HEADER_HEIGHT = 26;
 
 const REF_HIGHLIGHT_COLORS = ['#2563EB', '#DC2626', '#7C3AED', '#D97706', '#059669', '#0891B2'];
 
@@ -65,6 +65,8 @@ interface SpreadsheetGridProps {
   onAutoFitCol: (colLetter: string) => void;
   onUpdateChart: (chartId: string, patch: Partial<SheetChart>) => void;
   onDeleteChart: (chartId: string) => void;
+  onUpdateFloatingElement: (elementId: string, patch: Partial<SheetFloatingElement>) => void;
+  onDeleteFloatingElement: (elementId: string) => void;
   onExpandGrid: (addRows: number, addCols: number) => void;
   onSetCellFilter: (colLetter: string, allowedValues: string[] | null) => void;
   onQuickSortCol: (colIndex: number, dir: 'asc' | 'desc') => void;
@@ -114,6 +116,8 @@ export function SpreadsheetGrid({
   onAutoFitCol,
   onUpdateChart,
   onDeleteChart,
+  onUpdateFloatingElement,
+  onDeleteFloatingElement,
   onExpandGrid,
   onSetCellFilter,
   onQuickSortCol,
@@ -503,6 +507,20 @@ export function SpreadsheetGrid({
     [visibleRowPlan]
   );
 
+  const floatingCanvasBounds = useMemo(() => {
+    let maxRight = totalTableWidth;
+    let maxBottom = 0;
+    for (const c of sheet.charts || []) {
+      maxRight = Math.max(maxRight, (c.x ?? 420) + (c.width ?? 460) + 40);
+      maxBottom = Math.max(maxBottom, (c.y ?? 60) + (c.height ?? 310) + 40);
+    }
+    for (const el of sheet.floatingElements || []) {
+      maxRight = Math.max(maxRight, (el.x ?? 420) + (el.width ?? 280) + 40);
+      maxBottom = Math.max(maxBottom, (el.y ?? 60) + (el.height ?? 140) + 40);
+    }
+    return { maxRight, maxBottom };
+  }, [sheet.charts, sheet.floatingElements, totalTableWidth]);
+
   return (
     <div
       ref={scrollContainerRef}
@@ -518,8 +536,9 @@ export function SpreadsheetGrid({
         style={{
           transform: zoomLevel !== 100 ? `scale(${zoomLevel / 100})` : undefined,
           transformOrigin: 'top left',
-          width: totalTableWidth,
-          minWidth: totalTableWidth,
+          width: floatingCanvasBounds.maxRight,
+          minWidth: floatingCanvasBounds.maxRight,
+          minHeight: floatingCanvasBounds.maxBottom > 0 ? floatingCanvasBounds.maxBottom : undefined,
         }}
         className="relative bg-[var(--surface)]"
       >
@@ -583,11 +602,12 @@ export function SpreadsheetGrid({
                         height: COL_HEADER_HEIGHT,
                         left: isFrozenCol ? colLeftOffsets[cIdx] : undefined,
                       }}
+                      title={isFrozenCol && cIdx === frozenCols - 1 ? 'Frozen column boundary (View -> Unfreeze Panes)' : undefined}
                       className={`sticky top-0 ${isFrozenCol ? 'z-30' : 'z-20'} relative border border-[var(--border)] font-mono text-[11px] font-semibold text-center cursor-pointer transition-colors ${
                         isColSelected
                           ? 'bg-[var(--primary-light)] text-[var(--primary)] border-b-2 border-b-[var(--primary)]'
                           : 'bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--accent)]'
-                      } ${isFrozenCol && cIdx === frozenCols - 1 ? 'border-r-2 border-r-[var(--primary)]' : ''}`}
+                      } ${isFrozenCol && cIdx === frozenCols - 1 ? 'border-r-2 border-r-slate-400/70' : ''}`}
                     >
                       {colLetter}
                       {/* Resize Divider */}
@@ -649,11 +669,12 @@ export function SpreadsheetGrid({
                         height: rowH,
                         top: isFrozenRow ? rowTopOffsets[rIdx] : undefined,
                       }}
+                      title={isFrozenRow && rowNum === frozenRows ? 'Frozen row boundary (View -> Unfreeze Panes)' : undefined}
                       className={`sticky left-0 ${isFrozenRow ? 'z-30' : 'z-10'} relative border border-[var(--border)] text-center font-mono text-[10px] cursor-pointer transition-colors ${
                         isRowSelected
                           ? 'bg-[var(--primary-light)] text-[var(--primary)] font-bold border-r-2 border-r-[var(--primary)]'
                           : 'bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:bg-[var(--accent)]'
-                      } ${isFrozenRow && rowNum === frozenRows ? 'border-b-2 border-b-[var(--primary)]' : ''}`}
+                      } ${isFrozenRow && rowNum === frozenRows ? 'border-b-2 border-b-slate-400/70' : ''}`}
                     >
                       {rowNum}
                       <div
@@ -726,9 +747,11 @@ export function SpreadsheetGrid({
                     const printRightEdge = Boolean(parsedPrintArea && inPrintArea && cIdx === parsedPrintArea.end.col);
 
                     const expTop = borderToCss(cell?.borderTop);
-                    const expBottom = (isFrozenRow && rowNum === frozenRows ? '2px solid var(--primary)' : undefined) || borderToCss(cell?.borderBottom);
+                    const expBottom = borderToCss(cell?.borderBottom);
                     const expLeft = borderToCss(cell?.borderLeft);
-                    const expRight = (cIdx < frozenCols && cIdx === frozenCols - 1 ? '2px solid var(--primary)' : undefined) || borderToCss(cell?.borderRight);
+                    const expRight = borderToCss(cell?.borderRight);
+                    const isFrozenBottomBoundary = isFrozenRow && rowNum === frozenRows;
+                    const isFrozenRightBoundary = cIdx < frozenCols && cIdx === frozenCols - 1;
 
                     const cellShadows = [
                       refHighlightColor ? `inset 0 0 0 2px ${refHighlightColor}` : '',
@@ -740,8 +763,10 @@ export function SpreadsheetGrid({
                       printBottomEdge ? 'inset 0 -1.5px 0 0 rgba(36, 92, 69, 0.55)' : '',
                       printLeftEdge ? 'inset 1.5px 0 0 0 rgba(36, 92, 69, 0.55)' : '',
                       printRightEdge ? 'inset -1.5px 0 0 0 rgba(36, 92, 69, 0.55)' : '',
-                      showGridlines && !expRight ? 'inset -1px 0 0 0 var(--sheet-gridline)' : '',
-                      showGridlines && !expBottom ? 'inset 0 -1px 0 0 var(--sheet-gridline)' : '',
+                      isFrozenBottomBoundary && !expBottom ? 'inset 0 -1.5px 0 0 rgba(100, 116, 139, 0.35)' : '',
+                      isFrozenRightBoundary && !expRight ? 'inset -1.5px 0 0 0 rgba(100, 116, 139, 0.35)' : '',
+                      showGridlines && !expRight && !isFrozenRightBoundary ? 'inset -1px 0 0 0 var(--sheet-gridline)' : '',
+                      showGridlines && !expBottom && !isFrozenBottomBoundary ? 'inset 0 -1px 0 0 var(--sheet-gridline)' : '',
                       showGridlines && !showHeadings && cIdx === 0 && !expLeft ? 'inset 1px 0 0 0 var(--sheet-gridline)' : '',
                       showGridlines && !showHeadings && rowNum === 1 && !expTop ? 'inset 0 1px 0 0 var(--sheet-gridline)' : '',
                     ]
@@ -1040,6 +1065,16 @@ export function SpreadsheetGrid({
             evaluatedMap={evaluatedMap}
             onUpdate={(patch) => onUpdateChart(chart.id, patch)}
             onDelete={() => onDeleteChart(chart.id)}
+          />
+        ))}
+
+        {/* Floating Visual Cards, Callouts, Shapes & Images */}
+        {(sheet.floatingElements || []).map((el) => (
+          <SheetFloatingElementCard
+            key={el.id}
+            element={el}
+            onUpdate={(patch) => onUpdateFloatingElement(el.id, patch)}
+            onDelete={() => onDeleteFloatingElement(el.id)}
           />
         ))}
       </div>

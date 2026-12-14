@@ -18,6 +18,46 @@ async function getSharp() {
   return mod.default || mod;
 }
 
+export function detectImageMimeFromBuffer(buffer: Buffer): string | null {
+  if (!buffer || buffer.length === 0) return null;
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff
+  ) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.slice(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (
+    buffer.length >= 6 &&
+    (buffer.slice(0, 6).toString('ascii') === 'GIF87a' ||
+      buffer.slice(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    return 'image/gif';
+  }
+  const head = buffer.slice(0, Math.min(256, buffer.length)).toString('utf8').trimStart();
+  if (/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(head)) {
+    return 'image/svg+xml';
+  }
+  return null;
+}
+
 /**
  * Optimizes large raster images before multimodal vision dispatch (keeps text sharp while
  * bounding max dimension to 1568px and size under ~900KB).
@@ -27,7 +67,8 @@ export async function optimizeImageBufferForVision(
   mimeType: string,
   options: { maxDimension?: number; maxBytes?: number; quality?: number } = {}
 ): Promise<{ buffer: Buffer; mimeType: string; compressed: boolean; width?: number; height?: number }> {
-  const cleanMime = (mimeType || 'image/jpeg').toLowerCase();
+  const sniffed = detectImageMimeFromBuffer(buffer);
+  const cleanMime = (sniffed || mimeType || 'image/jpeg').toLowerCase();
   if (!buffer || buffer.length === 0) {
     return { buffer, mimeType: cleanMime, compressed: false };
   }
@@ -176,31 +217,19 @@ export async function validateImageBuffer(
     };
   }
 
-  // 1. Signature checks
-  const isPngSig =
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47;
-
-  const isJpegSig =
-    buffer.length >= 3 &&
-    buffer[0] === 0xff &&
-    buffer[1] === 0xd8 &&
-    buffer[2] === 0xff;
-
-  const isWebpSig =
-    buffer.length >= 12 &&
-    buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.slice(8, 12).toString('ascii') === 'WEBP';
-
-  const isGifSig =
-    buffer.length >= 6 &&
-    (buffer.slice(0, 6).toString('ascii') === 'GIF87a' ||
-      buffer.slice(0, 6).toString('ascii') === 'GIF89a');
-
-  if (!isPngSig && !isJpegSig && !isWebpSig && !isGifSig) {
+  // 1. Signature checks (sniff ground-truth image format from magic bytes)
+  const sniffedMime = detectImageMimeFromBuffer(buffer);
+  if (!sniffedMime || sniffedMime === 'image/svg+xml') {
+    if (sniffedMime === 'image/svg+xml') {
+      const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+      return {
+        valid: true,
+        format: 'svg',
+        mimeType: 'image/svg+xml',
+        byteLength: buffer.length,
+        hash,
+      };
+    }
     return {
       valid: false,
       byteLength: buffer.length,
@@ -235,24 +264,10 @@ export async function validateImageBuffer(
         ? 'image/webp'
         : actualFormat === 'gif'
         ? 'image/gif'
-        : `image/${actualFormat}`;
+        : sniffedMime;
 
-    if (declaredMime && declaredMime.toLowerCase() !== actualMime) {
-      // Allow image/jpg vs image/jpeg equivalence
-      const d = declaredMime.toLowerCase().replace('image/jpg', 'image/jpeg');
-      if (d !== actualMime) {
-        return {
-          valid: false,
-          width: meta.width,
-          height: meta.height,
-          format: actualFormat,
-          mimeType: actualMime,
-          byteLength: buffer.length,
-          error: `Declared MIME type "${declaredMime}" does not match actual encoded format "${actualMime}"`,
-        };
-      }
-    }
-
+    // Note: if declaredMime differs from actualMime (e.g. a PNG file mislabeled as image/jpeg),
+    // return the verified actualMime so callers normalize the data URI instead of rejecting a valid image.
     const hash = crypto.createHash('sha256').update(buffer).digest('hex');
 
     return {

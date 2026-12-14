@@ -177,14 +177,22 @@ export async function executeVisionInspection(
           error: `Image validation failed for "${img.filename}": ${val.error}`,
         };
       }
+      const effectiveMime = val.mimeType || cleanMime;
+      const repairedDataUrl =
+        effectiveMime !== cleanMime
+          ? `data:${effectiveMime};base64,${match[1]}`
+          : normalizedDataUrl;
+      img.mimeType = effectiveMime;
       // Optimize oversized images before sending to vision provider
-      const opt = await optimizeImageBufferForVision(rawBuf, cleanMime, { maxDimension: 1568, maxBytes: 900 * 1024 });
+      const opt = await optimizeImageBufferForVision(rawBuf, effectiveMime, { maxDimension: 1568, maxBytes: 900 * 1024 });
       if (opt.compressed) {
         img.mimeType = opt.mimeType;
         img.dataUrl = `data:${opt.mimeType};base64,${opt.buffer.toString('base64')}`;
         img.byteLength = opt.buffer.length;
         continue;
       }
+      img.dataUrl = repairedDataUrl;
+      continue;
     }
 
     img.dataUrl = normalizedDataUrl;

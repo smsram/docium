@@ -267,8 +267,8 @@ export function SheetChartCard({
 
     const onMove = (ev: MouseEvent) => {
       onUpdate({
-        width: Math.max(280, Math.min(960, origW + (ev.clientX - startX))),
-        height: Math.max(210, Math.min(680, origH + (ev.clientY - startY))),
+        width: Math.max(200, Math.min(1400, origW + (ev.clientX - startX))),
+        height: Math.max(140, Math.min(900, origH + (ev.clientY - startY))),
       });
     };
     const onUp = () => {
