@@ -653,12 +653,37 @@ export async function initializeAuthoritativeWorkspace(): Promise<void> {
   initPromise = (async () => {
     try {
       useWorkspaceStore.setState({ backendStatus: 'initializing', backendError: null });
-      const res = await fetch('/api/workspace/state', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`Backend storage unavailable (HTTP ${res.status})`);
+      let res: Response | null = null;
+      let lastFetchErr: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          res = await fetch('/api/workspace/state', { cache: 'no-store' });
+          if (res.ok || res.status < 500 || attempt === 2) break;
+        } catch (fetchErr) {
+          lastFetchErr = fetchErr;
+          if (attempt === 2) break;
+        }
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      }
 
-      const data = (await res.json()) as { ok?: boolean; state?: ServerStatePayload; error?: string };
-      if (!data.ok || !data.state) {
-        throw new Error(data.error || 'Malformed canonical storage response');
+      if (!res) {
+        throw (lastFetchErr instanceof Error ? lastFetchErr : new Error('Unable to reach Docium local backend service.'));
+      }
+
+      let data: { ok?: boolean; state?: ServerStatePayload; error?: string } | null = null;
+      try {
+        data = (await res.json()) as { ok?: boolean; state?: ServerStatePayload; error?: string };
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        const detail = data?.error ? `: ${data.error}` : '';
+        throw new Error(`Backend storage unavailable (HTTP ${res.status})${detail}`);
+      }
+
+      if (!data?.ok || !data?.state) {
+        throw new Error(data?.error || 'Malformed canonical storage response');
       }
 
       let authoritative = data.state;

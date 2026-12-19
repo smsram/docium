@@ -43,9 +43,9 @@ function getInstanceIdentity(): { instanceId: string; startedAt: string } {
 
 export async function GET(req: NextRequest) {
   await connection();
+  const reqHost = req.headers.get('host') || '';
+  const { instanceId, startedAt } = getInstanceIdentity();
   try {
-    const reqHost = req.headers.get('host') || '';
-    const { instanceId, startedAt } = getInstanceIdentity();
     const revision = getCurrentRevision();
     return NextResponse.json({
       ok: true,
@@ -57,11 +57,24 @@ export async function GET(req: NextRequest) {
       host: reqHost,
       startedAt,
       storageRoot: getStorageRootDir(),
+      storageOk: true,
       revision,
     });
   } catch (err) {
     return NextResponse.json(
-      { ok: false, app: 'docium', error: err instanceof Error ? err.message : 'Health check failed' },
+      {
+        ok: false,
+        app: 'docium',
+        version: getAppVersion(),
+        instanceId,
+        pid: process.pid,
+        port: Number(process.env.DOCIUM_ACTIVE_PORT || process.env.PORT || 3000),
+        host: reqHost,
+        startedAt,
+        storageRoot: getStorageRootDir(),
+        storageOk: false,
+        error: err instanceof Error ? err.message : 'Health check failed',
+      },
       { status: 500 }
     );
   }

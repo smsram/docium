@@ -21,6 +21,49 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function setupLogTeeIfRequested() {
+  const logFile = process.env.DOCIUM_LOG_FILE?.trim();
+  if (!logFile) return;
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 5 * 1024 * 1024) {
+      try {
+        const bak = `${logFile}.old`;
+        if (fs.existsSync(bak)) fs.unlinkSync(bak);
+        fs.renameSync(logFile, bak);
+      } catch {
+        // non-fatal
+      }
+    }
+    const fd = fs.openSync(logFile, 'a');
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    const writeToFile = (chunk, encoding) => {
+      try {
+        if (Buffer.isBuffer(chunk)) {
+          fs.writeSync(fd, chunk);
+        } else {
+          fs.writeSync(fd, String(chunk), undefined, typeof encoding === 'string' ? encoding : 'utf8');
+        }
+      } catch {
+        // ignore log write errors
+      }
+    };
+    process.stdout.write = (chunk, encoding, cb) => {
+      writeToFile(chunk, encoding);
+      return origOut(chunk, encoding, cb);
+    };
+    process.stderr.write = (chunk, encoding, cb) => {
+      writeToFile(chunk, encoding);
+      return origErr(chunk, encoding, cb);
+    };
+  } catch {
+    // Fall back to standard stdio if log file cannot be opened
+  }
+}
+
+setupLogTeeIfRequested();
+
 const PREFERRED_START_PORT = 4747;
 const FALLBACK_END_PORT = 4797;
 
@@ -51,10 +94,27 @@ function resolveRuntimeDir() {
 
 function resolveStorageDir(appDir) {
   if (process.env.DOCIUM_STORAGE_DIR?.trim()) return path.resolve(process.env.DOCIUM_STORAGE_DIR.trim());
-  if (fs.existsSync(path.join(appDir, '.git')) && process.env.DOCIUM_USE_OS_APPDATA !== '1') {
+  const isInstalledPackage = fs.existsSync(path.join(appDir, '.docium-installer-type'));
+  if (!isInstalledPackage && fs.existsSync(path.join(appDir, '.git')) && process.env.DOCIUM_USE_OS_APPDATA !== '1') {
     return path.join(appDir, '.docium_storage');
   }
   return path.join(resolveRuntimeDir(), 'data');
+}
+
+async function selfWarmupEndpoints(baseUrl) {
+  for (const endpoint of ['/api/health', '/api/workspace/state']) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      await fetch(`${baseUrl}${endpoint}`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+    } catch {
+      // Non-fatal warmup
+    }
+  }
 }
 
 function buildPortCandidates(runtimeDir) {
@@ -244,6 +304,10 @@ async function main() {
     storageRoot: storageDir,
     startedAt: new Date().toISOString(),
   };
+
+  // Pre-warm /api/health and /api/workspace/state before advertising readiness in runtime.json
+  // so the first launcher probe responds immediately instead of colliding with cold chunk loading.
+  await selfWarmupEndpoints(runtimeInfo.url);
 
   const tmpRt = `${runtimePath}.${process.pid}.tmp`;
   fs.writeFileSync(tmpRt, JSON.stringify(runtimeInfo, null, 2), 'utf8');

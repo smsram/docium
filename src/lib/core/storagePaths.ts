@@ -21,7 +21,8 @@ export function getStorageRootDir(): string {
   }
 
   const cwd = process.cwd();
-  const isDevCheckout = fs.existsSync(/*turbopackIgnore: true*/ path.join(cwd, '.git'));
+  const isInstalledPackage = fs.existsSync(/*turbopackIgnore: true*/ path.join(cwd, '.docium-installer-type'));
+  const isDevCheckout = !isInstalledPackage && fs.existsSync(/*turbopackIgnore: true*/ path.join(cwd, '.git'));
   if (isDevCheckout && process.env.DOCIUM_USE_OS_APPDATA !== '1') {
     return path.resolve(cwd, '.docium_storage');
   }

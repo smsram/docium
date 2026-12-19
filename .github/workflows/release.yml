@@ -117,6 +117,10 @@ jobs:
             cp -R launcher/. "${APP_RES}/launcher/"
             cp package.json "${APP_RES}/"
             printf "macos-app" > "${APP_RES}/.docium-installer-type"
+            ICU_FILE=$(find "${APP_RES}/node_modules/@napi-rs" node_modules/@napi-rs -name icudtl.dat 2>/dev/null | head -n 1)
+            if [ -n "${ICU_FILE}" ]; then
+              cp "${ICU_FILE}" "${APP_RES}/runtime/bin/icudtl.dat" || true
+            fi
 
             if [ -f installer/docium-icon.png ]; then
               for SZ in 16 32 128 256 512; do
@@ -211,6 +215,10 @@ jobs:
           cp -R launcher/. "${STAGE}/launcher/"
           cp package.json "${STAGE}/"
           printf "linux-tarball" > "${STAGE}/.docium-installer-type"
+          ICU_FILE=$(find "${STAGE}/node_modules/@napi-rs" node_modules/@napi-rs -name icudtl.dat 2>/dev/null | head -n 1)
+          if [ -n "${ICU_FILE}" ]; then
+            cp "${ICU_FILE}" "${STAGE}/runtime/bin/icudtl.dat" || true
+          fi
           if [ -f installer/docium-icon.png ]; then cp installer/docium-icon.png "${STAGE}/docium-icon.png"; fi
 
           cat > "${STAGE}/docium.sh" << 'SH'

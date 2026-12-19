@@ -49,13 +49,37 @@ foreach ($ExtraDir in @(".git", ".docium_storage", "dist", "release")) {
   if (Test-Path $ExtraPath) { Remove-Item -Recurse -Force $ExtraPath }
 }
 
-# 3. Bundle portable node.exe if requested
+# 3. Bundle portable node.exe and Skia ICU data (icudtl.dat) if present
+$CanvasIcu = Get-ChildItem -Path (Join-Path $Root "node_modules\@napi-rs") -Filter "icudtl.dat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($CanvasIcu) {
+  $CanvasDestDir = Join-Path $OutDir "node_modules\@napi-rs\$($CanvasIcu.Directory.Name)"
+  if (Test-Path $CanvasDestDir) {
+    Copy-Item -Path $CanvasIcu.FullName -Destination (Join-Path $CanvasDestDir "icudtl.dat") -Force
+  }
+}
+
 if ($BundleNode) {
   $RuntimeDir = Join-Path $OutDir "runtime"
   New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
   $NodeCmd = (Get-Command node -ErrorAction Stop).Source
-  Write-Host "3. Bundling Node.js runtime from $NodeCmd..."
+  $NodeVerRaw = (& $NodeCmd -v).Trim()
+  Write-Host "3. Bundling Node.js $NodeVerRaw runtime from $NodeCmd..."
   Copy-Item -Path $NodeCmd -Destination (Join-Path $RuntimeDir "node.exe") -Force
+  if ($CanvasIcu) {
+    Copy-Item -Path $CanvasIcu.FullName -Destination (Join-Path $RuntimeDir "icudtl.dat") -Force
+  }
+}
+
+# Validate critical standalone runtime artifacts
+foreach ($RequiredArtifact in @(
+  (Join-Path $OutDir "launcher\server-wrapper.mjs"),
+  (Join-Path $OutDir ".next\required-server-files.json"),
+  (Join-Path $OutDir ".next\server\app\api\health\route.js"),
+  (Join-Path $OutDir ".next\server\app\api\workspace\state\route.js")
+)) {
+  if (-not (Test-Path $RequiredArtifact)) {
+    throw "Required desktop bundle file missing: $RequiredArtifact"
+  }
 }
 
 # 4. Compile DociumLauncher.exe using built-in .NET csc.exe
